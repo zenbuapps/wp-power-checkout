@@ -42,6 +42,7 @@ declare global {
 			is_admin: boolean
 			is_issued: boolean
 			invoice_number: string
+			checkout_defaults?: string[]
 			invoice_providers: {
 				id: string
 				icon: string
