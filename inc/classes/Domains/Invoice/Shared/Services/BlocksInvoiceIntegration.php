@@ -76,8 +76,8 @@ final class BlocksInvoiceIntegration {
 	 * @return void
 	 */
 	public static function register_asset_data(): void {
-		$registry_class = '\Automattic\WooCommerce\Blocks\Package';
-		$asset_class    = '\Automattic\WooCommerce\Blocks\Assets\AssetDataRegistry';
+		$registry_class = \Automattic\WooCommerce\Blocks\Package::class;
+		$asset_class    = \Automattic\WooCommerce\Blocks\Assets\AssetDataRegistry::class;
 		if (!\class_exists( $registry_class ) || !\class_exists( $asset_class )) {
 			return;
 		}
