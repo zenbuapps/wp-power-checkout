@@ -115,7 +115,13 @@ final class LinepayWoompCompatTest extends TestCase {
 	 * @param int $priority 優先序
 	 */
 	public function test_沒填金鑰暫留woomp( int $priority ): void {
-		$this->setup_linepay( [ 'mode' => 'prod', 'channel_id' => '', 'channel_secret' => '' ] );
+		$this->setup_linepay(
+			[
+				'mode'           => 'prod',
+				'channel_id'     => '',
+				'channel_secret' => '',
+			]
+		);
 		$this->assertInstanceOf( self::WOOMP, $this->boot( $priority ) );
 		$this->assertSame( [ self::WOOMP ], $this->registered() );
 		$this->assertNull( GatewayUtils::get_gateway( 'linepay' ) );
@@ -147,7 +153,12 @@ final class LinepayWoompCompatTest extends TestCase {
 	 * @group edge
 	 */
 	public function test_設定毀損仍留woomp(): void {
-		$this->setup_linepay( [ 'mode' => 'prod', 'channel_id' => 'legacy-abc' ] );
+		$this->setup_linepay(
+			[
+				'mode'       => 'prod',
+				'channel_id' => 'legacy-abc',
+			]
+		);
 		$this->assertInstanceOf( self::WOOMP, $this->boot() );
 	}
 
@@ -157,7 +168,12 @@ final class LinepayWoompCompatTest extends TestCase {
 	 * @group edge
 	 */
 	public function test_woomp不能收款或開關關閉(): void {
-		$this->setup_linepay( [ 'channel_id' => '', 'channel_secret' => '' ] );
+		$this->setup_linepay(
+			[
+				'channel_id'     => '',
+				'channel_secret' => '',
+			]
+		);
 		\update_option( 'linepay_channel_secret', '' );
 		$this->assertInstanceOf( LinepayGateway::class, $this->boot() );
 
@@ -172,7 +188,10 @@ final class LinepayWoompCompatTest extends TestCase {
 	 * @group smoke
 	 */
 	public function test_單獨安裝不變(): void {
-		$methods = [ 'a' => 'WC_Gateway_BACS', 7 => LinepayGateway::class ];
+		$methods = [
+			'a' => 'WC_Gateway_BACS',
+			7   => LinepayGateway::class,
+		];
 		$this->assertSame( $methods, WoompCompat::keep_single_linepay( $methods ) );
 		$this->assertSame( 'x', WoompCompat::keep_single_linepay( 'x' ) );
 	}
