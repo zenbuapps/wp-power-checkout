@@ -232,7 +232,8 @@ final class WoompCompat {
 		if ( '' === ( new LinepayMetaKeys( $order ) )->get_transaction_id() || self::is_woomp_order( $order ) ) {
 			return;
 		}
-		if ( \is_a( \wc_get_payment_gateway_by_order( $order ), self::WOOMP_GATEWAY_CLASS ) ) {
+		$current = \wc_get_payment_gateway_by_order( $order );
+		if ( \is_object( $current ) && \is_a( $current, self::WOOMP_GATEWAY_CLASS ) ) {
 			throw new \Exception( \esc_html__( '此訂單是用 Power Checkout 的 LINE Pay 付款，請先在 Power Checkout 完成 LINE Pay 設定（Channel 金鑰、正式模式）後再退款', 'power_checkout' ) );
 		}
 	}

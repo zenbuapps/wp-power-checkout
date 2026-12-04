@@ -4,6 +4,7 @@ declare ( strict_types = 1 );
 
 namespace J7\PowerCheckout\Domains\Payment;
 
+use J7\PowerCheckout\Domains\Payment\Shared\Abstracts\AbstractPaymentGateway;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\DTOs\Trade\Refund\CreateRefundDTO;
 use J7\PowerCheckout\Domains\Settings\Services\SettingTabService;
 use J7\PowerCheckout\Plugin;
@@ -105,7 +106,7 @@ final class ProviderRegister {
 			$all_gateways = $gateways->payment_gateways();
 			$gateway      = $all_gateways[ $gateway_id ] ?? null;
 			// 同 id 可能是其他外掛的 gateway，或 filter 已移除，只放自家的
-			if ( $gateway instanceof $gateway_service ) {
+			if ( $gateway instanceof AbstractPaymentGateway && $gateway instanceof $gateway_service ) {
 				ProviderUtils::$container[ $gateway_id ] = $gateway;
 			} else {
 				unset( ProviderUtils::$container[ $gateway_id ] );

@@ -9,7 +9,7 @@ use J7\PowerCheckout\Shared\Abstracts\BaseService;
 /** Provider Utils 整合 Utils，包含金流、物流、電子發票 */
 abstract class ProviderUtils {
 
-	/** @var array<string, BaseService> 存放【已啟用】服務的容器  */
+	/** @var array<string, BaseService|\WC_Payment_Gateway> 存放【已啟用】服務的容器（金流為 WC gateway 實例）  */
 	public static array $container = [];
 
 
