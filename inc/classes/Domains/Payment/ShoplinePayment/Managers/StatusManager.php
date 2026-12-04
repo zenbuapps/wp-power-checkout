@@ -2,9 +2,10 @@
 /**
  * StatusManager（SLP 付款狀態 → 訂單狀態）
  *
- * 兩條認列路徑共用：
+ * 三條認列路徑共用：
  *  1. 導回同步查詢（ReturnSyncManager，StatusSource::RETURN_SYNC）
  *  2. Webhook 非同步通知（WebHook，StatusSource::WEBHOOK）
+ *  3. 背景查詢（SlpReconcileJob，StatusSource::BACKGROUND）
  *
  * 因為同一筆付款會有兩條路徑進來，本類別必須具備冪等；
  * 又因導回路徑的 tradeOrderId 來自客戶瀏覽器，SUCCEEDED 前必須有已處理中 / 終態 / 幣別 / 金額四道守衛，
@@ -21,6 +22,7 @@ use J7\PowerCheckout\Domains\Payment\Shared\Enums\OrderStatus;
 use J7\PowerCheckout\Domains\Payment\Shared\Helpers\MetaKeys;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\DTOs\Trade\Payment\PaymentDTO;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Services\EmbeddedGateway;
+use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Services\RedirectGateway;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Shared\Enums\ResponseStatus;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Shared\Enums\StatusSource;
 
@@ -38,6 +40,9 @@ final class StatusManager {
 	 */
 	private const AMOUNT_TOLERANCE_CENTS = 1;
 
+	/** @var array<string, true> 防止同一連線的 WooCommerce hook 重入資料庫鎖。 */
+	private static array $locks = [];
+
 	/**
 	 * Constructor
 	 *
@@ -47,7 +52,7 @@ final class StatusManager {
 	 */
 	public function __construct(
 		private readonly PaymentDTO $_response_dto,
-		private readonly \WC_Order $order,
+		private \WC_Order $order,
 		private readonly StatusSource $source = StatusSource::WEBHOOK,
 	) {
 	}
@@ -63,6 +68,68 @@ final class StatusManager {
 	 * @return void
 	 */
 	public function update_order_status(): void {
+		$this->update_with_lock();
+	}
+
+	/**
+	 * 背景查詢可能在查詢期間遇到重新付款或取消，取鎖後重新核對。
+	 *
+	 * @param string $identity 排程時儲存的 session 或交易 ID。
+	 */
+	public function reconcile( string $identity ): void {
+		$this->update_with_lock( $identity );
+	}
+
+	/**
+	 * 每筆訂單序列化讀取、冪等判斷與認列，網路查詢在鎖外完成。
+	 *
+	 * @param string|null $identity 背景查詢所需核對的識別碼。
+	 * @throws \RuntimeException 無法取得認列鎖。
+	 */
+	private function update_with_lock( ?string $identity = null ): void {
+		global $wpdb;
+
+		$order_id = $this->order->get_id();
+		$method   = $this->order->get_payment_method();
+		$key      = 'pc_slp_' . \md5( (string) \constant( 'DB_NAME' ) . ':' . $wpdb->prefix . ':' . $order_id );
+		if ( isset( self::$locks[ $key ] ) ) {
+			return;
+		}
+
+		// MySQL / MariaDB 的連線鎖跨 PHP 請求，連線結束時也會自動釋放。
+		$locked = $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 10)', $key ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		if ( '1' !== (string) $locked ) {
+			throw new \RuntimeException( "無法取得 SLP 訂單認列鎖 #{$order_id}" );
+		}
+		self::$locks[ $key ] = true;
+		try {
+			// CPT / HPOS 均透過 WooCommerce 的 data store 重讀，不沿用等待鎖前載入的物件。
+			\wp_cache_delete( $order_id, 'posts' );
+			\wp_cache_delete( $order_id, 'post_meta' );
+			$data_store = $this->order->get_data_store();
+			if ( $data_store instanceof \WC_Data_Store && \method_exists( $data_store->get_current_class_name(), 'clear_cached_data' ) ) {
+				$data_store->clear_cached_data( [ $order_id ] ); // @phpstan-ignore method.notFound (WC_Data_Store::__call delegates to HPOS.)
+			}
+			$this->order = new \WC_Order( $order_id );
+
+			if ( $method !== $this->order->get_payment_method() ) {
+				return;
+			}
+			if ( null !== $identity && ( !SlpReconcileJob::can_query( $this->order ) || SlpReconcileJob::identity( $this->order ) !== $identity ) ) {
+				return;
+			}
+			if ( StatusSource::RETURN_SYNC === $this->source && RedirectGateway::ID === $method && !OrderResolver::matches_redirect_order( $this->order, $this->_response_dto ) ) {
+				return;
+			}
+			$this->apply_status();
+		} finally {
+			unset( self::$locks[ $key ] );
+			$wpdb->get_var( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $key ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		}
+	}
+
+	/** 驗證並認列付款結果。 */
+	private function apply_status(): void {
 		$meta_keys     = new MetaKeys($this->order);
 		$processed_key = $this->get_processed_key();
 
@@ -79,14 +146,31 @@ final class StatusManager {
 			return;
 		}
 
-		// ② 付款成功前的四道守衛：已處理中 / 終態 / 幣別 / 金額（任一不過 → 維持現狀）
-		if (ResponseStatus::SUCCEEDED === $status_enum && !$this->can_mark_as_paid()) {
+		if ( ResponseStatus::SUCCEEDED !== $status_enum && ( $this->order->is_paid() || $this->order->has_status( [ 'cancelled', 'refunded' ] ) ) ) {
 			return;
 		}
 
-		// ③ order note + 付款詳情
+		// ② 付款成功前的四道守衛：已處理中 / 終態 / 幣別 / 金額（任一不過 → 維持現狀）
+		if ( ResponseStatus::SUCCEEDED === $status_enum ) {
+			$rejection_key = $processed_key . ':rejected:' . \hash(
+				'sha256',
+				(string) \wp_json_encode(
+				[ $this->order->get_status(), $this->order->get_currency(), $this->order->get_total(), $this->get_notified_amount() ]
+			)
+				);
+			if ( $meta_keys->is_status_processed( $rejection_key ) ) {
+				return;
+			}
+			if ( !$this->can_mark_as_paid() ) {
+				if ( !$this->order->has_status( OrderStatus::PROCESSING->value ) ) {
+					$meta_keys->push_processed_status( $rejection_key );
+				}
+				return;
+			}
+		}
+
+		// ③ 狀態 hook 會讀取付款詳情，先儲存後再更新狀態。
 		$payment_detail_html = $this->get_payment_detail_html();
-		$this->order->add_order_note("{$this->source->label()} {$payment_detail_html}");
 		$meta_keys->update_payment_detail($this->_response_dto->to_array() );
 
 		// ④ 狀態轉換
@@ -105,15 +189,19 @@ final class StatusManager {
 			$this->order->set_transaction_id($this->_response_dto->tradeOrderId);
 
 			// 嵌入式可能有多次嘗試：identity 指回實際付款的那筆，供退款 / 主動查詢對到正確交易
-			if (EmbeddedGateway::ID === $this->order->get_payment_method()) {
-				$meta_keys->update_payment_identity($this->_response_dto->tradeOrderId);
-			}
+			$meta_keys->update_payment_identity($this->_response_dto->tradeOrderId);
+		} elseif ( RedirectGateway::ID === $this->order->get_payment_method() || '' === $meta_keys->get_payment_identity() ) {
+			// 已驗證的通知、導回查詢原本即會回填，現在與狀態更新共用同一把鎖。
+			$meta_keys->update_payment_identity( $this->_response_dto->tradeOrderId );
 		}
 
-		$this->order->update_status($order_status->value);
+		if ( !$this->order->update_status( $order_status->value ) ) {
+			throw new \RuntimeException( "SLP 訂單狀態更新失敗 #{$this->order->get_id()}" );
+		}
 
-		// ⑤ 記錄已處理，供下一條路徑跳過
+		// ⑤ 狀態確實更新後才加入付款備註，避免狀態寫入失敗重試時重複寫備註。
 		$meta_keys->push_processed_status($processed_key);
+		$this->order->add_order_note( "{$this->source->label()} {$payment_detail_html}" );
 	}
 
 
@@ -236,6 +324,10 @@ final class StatusManager {
 					$this->_response_dto->status
 				)
 			);
+			return false;
+		}
+
+		if ( $this->order->is_paid() ) {
 			return false;
 		}
 

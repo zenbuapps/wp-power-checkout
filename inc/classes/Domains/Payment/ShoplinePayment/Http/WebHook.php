@@ -90,7 +90,7 @@ final class WebHook extends ApiBase {
 			}
 
 			if ($webhook_data_dto instanceof Webhooks\Payment && $webhook_data_dto->is_successed_or_failed()) {
-				$order = OrderResolver::resolve(
+				$order = OrderResolver::resolve_for_payment(
 					$webhook_data_dto->tradeOrderId,
 					$webhook_data_dto->referenceOrderId,
 					isset($webhook_data_dto->sessionId) ? $webhook_data_dto->sessionId : ''
