@@ -9,6 +9,7 @@ declare( strict_types=1 );
 
 namespace Tests\Integration\Logistics;
 
+use J7\PowerCheckout\Domains\Checkout\Services\TwoColumnLayoutService;
 use J7\PowerCheckout\Domains\Logistics\Ecpay\Services\EcpayLogisticsProvider;
 use J7\PowerCheckout\Domains\Logistics\Ecpay\DTOs\EcpayLogisticsSettingsDTO;
 use J7\PowerCheckout\Domains\Logistics\Shared\Interfaces\ISupportsCheckoutStoreSelection;
@@ -120,6 +121,30 @@ final class CheckoutLogisticsIntegrationTest extends TestCase {
 
 		$this->assertArrayHasKey( WC_PayuniLogisticsShipping::METHOD_ID, $providers );
 		$this->assertArrayNotHasKey( 'ecpay_logistics', $providers, '綠界有自己的整合' );
+	}
+
+	/**
+	 * @test
+	 * @group happy
+	 */
+	public function test_新安裝預設啟用綠界共用流程_既有站再啟用維持舊流程(): void {
+		$marker = TwoColumnLayoutService::DEFAULT_RESOLVED_OPTION;
+		$option = EcpayLogisticsSettingsDTO::SHARED_FLOW_OPTION;
+		\delete_option( $marker );
+		\delete_option( $option );
+		\delete_option( ProviderUtils::get_option_name( EcpayLogisticsProvider::ID ) );
+
+		EcpayLogisticsSettingsDTO::activate_shared_flow();
+		$this->assertTrue( EcpayLogisticsSettingsDTO::uses_shared_flow() );
+
+		\delete_option( $option );
+		\update_option( $marker, 'yes' );
+		EcpayLogisticsSettingsDTO::activate_shared_flow();
+		$this->assertFalse( EcpayLogisticsSettingsDTO::uses_shared_flow() );
+
+		\update_option( $option, 'yes' );
+		EcpayLogisticsSettingsDTO::activate_shared_flow();
+		$this->assertTrue( EcpayLogisticsSettingsDTO::uses_shared_flow() );
 	}
 
 	/**
