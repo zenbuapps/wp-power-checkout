@@ -180,11 +180,15 @@ final class SlpReconcileJob {
 	 * @param int    $attempt 查詢輪次。
 	 */
 	private static function schedule_attempt( int $order_id, string $identity, int $attempt ): void {
-		if ( !\function_exists( 'as_schedule_single_action' ) ) {
+		if ( !\function_exists( 'as_schedule_single_action' ) || !\function_exists( 'as_has_scheduled_action' ) ) {
 			return;
 		}
 		try {
-			\as_schedule_single_action( \time() + self::DELAYS[ $attempt ], self::HOOK, [ $order_id, $identity, $attempt ], self::GROUP, true );
+			// Action Scheduler 的 unique 以 hook / group 為準，會擋掉其他訂單和正在執行工作所排的下一輪。
+			$args = [ $order_id, $identity, $attempt ];
+			if ( !\as_has_scheduled_action( self::HOOK, $args, self::GROUP ) ) {
+				\as_schedule_single_action( \time() + self::DELAYS[ $attempt ], self::HOOK, $args, self::GROUP );
+			}
 		} catch ( \Throwable $e ) {
 			Plugin::logger( "SLP 背景查詢排程失敗 #{$order_id}", 'warning', [ 'error' => $e->getMessage() ] );
 		}

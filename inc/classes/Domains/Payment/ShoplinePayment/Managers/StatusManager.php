@@ -52,7 +52,7 @@ final class StatusManager {
 	 */
 	public function __construct(
 		private readonly PaymentDTO $_response_dto,
-		private \WC_Order $order,
+		private readonly \WC_Order $order,
 		private readonly StatusSource $source = StatusSource::WEBHOOK,
 	) {
 	}
@@ -107,10 +107,15 @@ final class StatusManager {
 			\wp_cache_delete( $order_id, 'posts' );
 			\wp_cache_delete( $order_id, 'post_meta' );
 			$data_store = $this->order->get_data_store();
-			if ( $data_store instanceof \WC_Data_Store && \method_exists( $data_store->get_current_class_name(), 'clear_cached_data' ) ) {
+			if ( !$data_store instanceof \WC_Data_Store ) {
+				throw new \RuntimeException( "無法重讀 SLP 訂單 #{$order_id}" );
+			}
+			if ( \method_exists( $data_store->get_current_class_name(), 'clear_cached_data' ) ) {
 				$data_store->clear_cached_data( [ $order_id ] ); // @phpstan-ignore method.notFound (WC_Data_Store::__call delegates to HPOS.)
 			}
-			$this->order = new \WC_Order( $order_id );
+			$order = $this->order;
+			$data_store->read( $order );
+			$this->order->read_meta_data( true );
 
 			if ( $method !== $this->order->get_payment_method() ) {
 				return;
@@ -147,6 +152,8 @@ final class StatusManager {
 		}
 
 		if ( ResponseStatus::SUCCEEDED !== $status_enum && ( $this->order->is_paid() || $this->order->has_status( [ 'cancelled', 'refunded' ] ) ) ) {
+			$meta_keys->push_processed_status( $processed_key );
+			$this->order->add_order_note( "{$this->source->label()} {$this->get_payment_detail_html()}" );
 			return;
 		}
 

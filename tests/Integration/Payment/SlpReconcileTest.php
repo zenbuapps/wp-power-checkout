@@ -57,7 +57,7 @@ final class SlpReconcileTest extends TestCase {
 		$session['paymentDetails'] = [
 			[
 				'tradeOrderId'       => self::TRADE,
-				'status'             => 'SUCCEEDED',
+				'paymentStatus'      => 'SUCCEEDED',
 				'paymentSuccessTime' => \time() * 1000,
 				'paymentMethod'      => 'CreditCard',
 			],
@@ -91,6 +91,24 @@ final class SlpReconcileTest extends TestCase {
 		);
 		$gateway->dispatch( $order, [ 'pay_session' => 'opaque-test-session' ] );
 		$this->assert_scheduled( $order, self::TRADE, 0 );
+	}
+
+	/** @group edge */
+	public function test_distinct_orders_can_have_pending_actions_at_the_same_time(): void {
+		$first  = $this->make_slp_embedded_order( 1000, 'pending', self::TRADE );
+		$second = $this->make_slp_embedded_order( 1000, 'pending', 'TRADE_OTHER_ORDER' );
+		$store  = new \ReflectionProperty( \ActionScheduler_Store::class, 'store' );
+		$store->setAccessible( true );
+		$original = $store->getValue();
+		$store->setValue( null, new \ActionScheduler_DBStore() );
+		try {
+			SlpReconcileJob::schedule( $first, self::TRADE );
+			SlpReconcileJob::schedule( $second, 'TRADE_OTHER_ORDER' );
+			$this->assert_scheduled( $first, self::TRADE, 0 );
+			$this->assert_scheduled( $second, 'TRADE_OTHER_ORDER', 0 );
+		} finally {
+			$store->setValue( null, $original );
+		}
 	}
 
 	/** @group error */
@@ -127,11 +145,24 @@ final class SlpReconcileTest extends TestCase {
 
 	/** @group edge */
 	public function test_three_stale_settlement_instances_only_write_one_payment(): void {
-		$order   = $this->make_slp_embedded_order( 1000, 'pending', self::TRADE );
-		$payment = PaymentDTO::create( $this->slp_payment_payload( self::TRADE, (string) $order->get_id() ) );
-		$webhook = new StatusManager( $payment, new \WC_Order( $order->get_id() ), StatusSource::WEBHOOK );
-		$return  = new StatusManager( $payment, new \WC_Order( $order->get_id() ), StatusSource::RETURN_SYNC );
-		$webhook->update_order_status();
+		$order       = $this->make_slp_embedded_order( 1000, 'pending', self::TRADE );
+		$payment     = PaymentDTO::create( $this->slp_payment_payload( self::TRADE, (string) $order->get_id() ) );
+		$webhook     = new StatusManager( $payment, new \WC_Order( $order->get_id() ), StatusSource::WEBHOOK );
+		$return      = new StatusManager( $payment, new \WC_Order( $order->get_id() ), StatusSource::RETURN_SYNC );
+		$overlap     = false;
+		$before_save = static function ( \WC_Order $saving_order ) use ( $order, $return, &$overlap ): void {
+			if ( $saving_order->get_id() === $order->get_id() && !$overlap ) {
+				$overlap = true;
+				$return->update_order_status();
+			}
+		};
+		\add_action( 'woocommerce_before_order_object_save', $before_save );
+		try {
+			$webhook->update_order_status();
+		} finally {
+			\remove_action( 'woocommerce_before_order_object_save', $before_save );
+		}
+		$this->assertTrue( $overlap );
 		$return->update_order_status();
 		$this->assert_paid_once( $order );
 
