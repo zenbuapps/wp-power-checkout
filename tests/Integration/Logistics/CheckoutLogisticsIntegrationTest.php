@@ -2,7 +2,7 @@
 /**
  * 物流共用結帳整合（傳統 + Blocks）：子類型 rate、選店（session 權杖）、未選門市擋下單、下單寫 meta
  *
- * 以 PAYUNi 物流為實作者（ISupportsCheckoutStoreSelection）；綠界有自己的整合，不應被這層接手。
+ * 驗證 PAYUNi 與綠界物流的共用流程及綠界舊站切換。
  */
 
 declare( strict_types=1 );
@@ -10,6 +10,8 @@ declare( strict_types=1 );
 namespace Tests\Integration\Logistics;
 
 use J7\PowerCheckout\Domains\Logistics\Ecpay\Services\EcpayLogisticsProvider;
+use J7\PowerCheckout\Domains\Logistics\Ecpay\DTOs\EcpayLogisticsSettingsDTO;
+use J7\PowerCheckout\Domains\Logistics\Shared\Interfaces\ISupportsCheckoutStoreSelection;
 use J7\PowerCheckout\Domains\Logistics\Payuni\DTOs\PayuniLogisticsSettingsDTO;
 use J7\PowerCheckout\Domains\Logistics\Payuni\Http\PayuniLogisticsCallback;
 use J7\PowerCheckout\Domains\Logistics\Payuni\Services\PayuniLogisticsProvider;
@@ -118,6 +120,59 @@ final class CheckoutLogisticsIntegrationTest extends TestCase {
 
 		$this->assertArrayHasKey( WC_PayuniLogisticsShipping::METHOD_ID, $providers );
 		$this->assertArrayNotHasKey( 'ecpay_logistics', $providers, '綠界有自己的整合' );
+	}
+
+	/**
+	 * @test
+	 * @group happy
+	 */
+	public function test_綠界共用結帳驗證門市並保留建單需要的暫存物流單號(): void {
+		\update_option( 'power_checkout_ecpay_shared_logistics', 'yes' );
+		$this->enable_provider( EcpayLogisticsProvider::ID, [ 'enabled_methods' => [ 'FAMI', 'HOME' ] ] );
+		EcpayLogisticsSettingsDTO::reset();
+		try {
+			$provider = CheckoutLogisticsIntegration::find_provider( EcpayLogisticsProvider::ID );
+			$this->assertInstanceOf( ISupportsCheckoutStoreSelection::class, $provider );
+			$this->assertSame( [ 'FAMI' ], $provider->get_cvs_sub_types() );
+
+			\WC()->session->set( 'chosen_shipping_methods', [ 'ecpay_logistics:3:FAMI' ] );
+			$errors = new \WP_Error();
+			CheckoutLogisticsIntegration::validate_classic( [], $errors );
+			$this->assertContains( 'pc_logistics_store_required', $errors->get_error_codes() );
+
+			$token = CartLogisticsSession::issue_token();
+			$this->assertTrue(
+				CartLogisticsSession::store_by_token(
+					$token,
+					[
+						'temp_id'    => 'TEMP-123',
+						'store_id'   => '123456',
+						'store_name' => '測試門市',
+						'store_addr' => '測試地址',
+						'sub_type'   => 'FAMI',
+					]
+				)
+			);
+			$order = $this->create_wc_order( [ 'payment_method' => 'cod' ] );
+			$item  = new \WC_Order_Item_Shipping();
+			$item->set_method_id( EcpayLogisticsProvider::ID );
+			$item->add_meta_data( 'sub_type', 'FAMI' );
+			$order->add_item( $item );
+			$order->save();
+
+			CheckoutLogisticsIntegration::validate_blocks( $order );
+			CheckoutLogisticsIntegration::save_order_meta( $order );
+
+			$meta = new LogisticsMetaKeys( \wc_get_order( $order->get_id() ) );
+			$this->assertSame( 'TEMP-123', $meta->get_temp_id() );
+			$this->assertSame( '123456', $meta->get_store_id() );
+			$this->assertSame( 'cod', $meta->get_payment_scenario() );
+			$this->assertSame( EcpayLogisticsProvider::ID, $meta->get_provider_id() );
+			$this->assertNull( CartLogisticsSession::get_selected_store() );
+		} finally {
+			\delete_option( 'power_checkout_ecpay_shared_logistics' );
+			EcpayLogisticsSettingsDTO::reset();
+		}
 	}
 
 	/**

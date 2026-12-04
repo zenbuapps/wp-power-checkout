@@ -23,6 +23,7 @@ use J7\PowerCheckout\Domains\Logistics\Ecpay\DTOs\EcpayLogisticsSettingsDTO;
 use J7\PowerCheckout\Domains\Logistics\Ecpay\Http\LogisticsCallback;
 use J7\PowerCheckout\Domains\Logistics\Ecpay\Services\EcpayLogisticsProvider;
 use J7\PowerCheckout\Domains\Logistics\Shared\Helpers\LogisticsMetaKeys;
+use J7\PowerCheckout\Domains\Logistics\Shared\Services\ShipmentStatusPoller;
 use J7\PowerCheckout\Domains\Payment\Ecpg\Shared\Helpers\AesCrypto;
 use J7\PowerCheckout\Shared\Utils\ProviderUtils;
 use Tests\Integration\TestCase;
@@ -455,6 +456,9 @@ final class LogisticsStatusCallbackTest extends TestCase {
 		$meta->mark_processed( '1234567890', '300' );
 		// 先設一個不同的 status，用以驗證第二次不會更新
 		$meta->update_status( '100' );
+		$args = ShipmentStatusPoller::args( $order->get_id(), EcpayLogisticsProvider::ID );
+		\as_schedule_single_action( \time() + 300, ShipmentStatusPoller::HOOK, $args, ShipmentStatusPoller::GROUP );
+		$this->assertIsInt( \as_next_scheduled_action( ShipmentStatusPoller::HOOK, $args, ShipmentStatusPoller::GROUP ) );
 
 		$payload = $this->build_status_payload(
 			trans_code: 1,
@@ -474,6 +478,8 @@ final class LogisticsStatusCallbackTest extends TestCase {
 		// Then: 訂單 status 維持 100（未被重複更新）
 		$fresh_meta = new LogisticsMetaKeys( \wc_get_order( $order->get_id() ) );
 		$this->assertSame( '100', $fresh_meta->get_status(), '已處理過的貨態不應重複更新 status' );
+		$this->assertFalse( \as_next_scheduled_action( ShipmentStatusPoller::HOOK, $args, ShipmentStatusPoller::GROUP ) );
+		$this->assertNotEmpty( \wc_get_order( $order->get_id() )->get_meta( ShipmentStatusPoller::PUSH_META ) );
 	}
 
 	// ========== 任意 Throwable 仍回 AES-JSON（R2 核心防護） ==========
