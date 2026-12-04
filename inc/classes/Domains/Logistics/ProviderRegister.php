@@ -17,6 +17,7 @@ declare(strict_types=1);
 
 namespace J7\PowerCheckout\Domains\Logistics;
 
+use J7\PowerCheckout\Domains\Logistics\Ecpay\DTOs\EcpayLogisticsSettingsDTO;
 use J7\PowerCheckout\Domains\Logistics\Ecpay\Http\LogisticsCallback;
 use J7\PowerCheckout\Domains\Logistics\Ecpay\Services\BlocksLogisticsIntegration;
 use J7\PowerCheckout\Domains\Logistics\Ecpay\Services\EcpayLogisticsProvider;
@@ -98,10 +99,13 @@ final class ProviderRegister {
 		// 各 provider 的 callback 各自註冊（端點 namespace 不同：ecpay / payuni）
 		if (ProviderUtils::is_enabled( EcpayLogisticsProvider::ID )) {
 			LogisticsCallback::register_hooks();
-			// 綠界 block 結帳選店整合（enqueue + cart extensions + 下單寫 meta）
-			BlocksLogisticsIntegration::register_hooks();
-			// 綠界 classic 結帳選店按鈕（cart 級選店）
-			\add_action( 'wp_enqueue_scripts', [ WC_EcpayLogisticsShipping::class, 'enqueue_classic_assets' ], 20 );
+			if (EcpayLogisticsSettingsDTO::uses_shared_flow()) {
+				// 舊版 Store API 擴充仍供既有呼叫端使用。
+				\add_action( 'woocommerce_blocks_loaded', [ BlocksLogisticsIntegration::class, 'register_store_api' ] );
+			} else {
+				BlocksLogisticsIntegration::register_hooks();
+				\add_action( 'wp_enqueue_scripts', [ WC_EcpayLogisticsShipping::class, 'enqueue_classic_assets' ], 20 );
+			}
 		}
 		if (ProviderUtils::is_enabled( PayuniLogisticsProvider::ID )) {
 			PayuniLogisticsCallback::register_hooks();

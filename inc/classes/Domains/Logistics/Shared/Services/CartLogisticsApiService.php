@@ -109,10 +109,10 @@ final class CartLogisticsApiService extends ApiBase {
 	 * 解析委派的物流 provider（cart 級選店）
 	 *
 	 * @param \WP_REST_Request $request 請求
-	 * @return EcpayLogisticsProvider|ISupportsCheckoutStoreSelection
+	 * @return ISupportsCheckoutStoreSelection
 	 * @throws \Exception Provider 未啟用 / 不支援 cart 級選店
 	 */
-	private function resolve_provider( \WP_REST_Request $request ): EcpayLogisticsProvider|ISupportsCheckoutStoreSelection {
+	private function resolve_provider( \WP_REST_Request $request ): ISupportsCheckoutStoreSelection {
 		$requested = (string) ( $request->get_param( 'provider' ) ?? '' );
 
 		// 走共用結帳整合的 provider（實作 ISupportsCheckoutStoreSelection，例：payuni_logistics）

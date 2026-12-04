@@ -11,14 +11,14 @@
  *     - 傳統：`inc/assets/js/classic-pc-logistics.js`。
  *  3. 驗證：選了超商取貨但沒選門市 → 不讓下單（傳統 $errors / Blocks RouteException 400）。
  *  4. 下單：子類型 / 付款情境 / 門市寫進訂單 meta（LogisticsMetaKeys，HPOS 相容），清掉 session 暫存。
- *
- * 綠界有較早的專屬整合（BlocksLogisticsIntegration），不走這裡。
  */
 
 declare(strict_types=1);
 
 namespace J7\PowerCheckout\Domains\Logistics\Shared\Services;
 
+use J7\PowerCheckout\Domains\Logistics\Ecpay\DTOs\EcpayLogisticsSettingsDTO;
+use J7\PowerCheckout\Domains\Logistics\Ecpay\Services\EcpayLogisticsProvider;
 use J7\PowerCheckout\Domains\Logistics\ProviderRegister;
 use J7\PowerCheckout\Domains\Logistics\Shared\Enums\LogisticsPaymentScenario;
 use J7\PowerCheckout\Domains\Logistics\Shared\Helpers\CartLogisticsSession;
@@ -64,6 +64,9 @@ final class CheckoutLogisticsIntegration {
 	public static function providers(): array {
 		$providers = [];
 		foreach ( ProviderRegister::get_provider_ids() as $id ) {
+			if (EcpayLogisticsProvider::ID === $id && !EcpayLogisticsSettingsDTO::uses_shared_flow()) {
+				continue;
+			}
 			$provider = ProviderRegister::resolve_enabled_provider( $id );
 			if ($provider instanceof ISupportsCheckoutStoreSelection) {
 				$providers[ $provider->get_checkout_shipping_method_id() ] = $provider;
@@ -136,12 +139,16 @@ final class CheckoutLogisticsIntegration {
 	/**
 	 * 目前 session 已選門市是否屬於指定子類型
 	 *
-	 * @param string $sub_type 子類型
+	 * @param ISupportsCheckoutStoreSelection $provider 物流商
+	 * @param string                          $sub_type 子類型
 	 * @return array<string, string>|null
 	 */
-	private static function selected_store_for( string $sub_type ): ?array {
+	private static function selected_store_for( ISupportsCheckoutStoreSelection $provider, string $sub_type ): ?array {
 		$store = CartLogisticsSession::get_selected_store();
 		if (null === $store || '' === $store['store_id'] || $store['sub_type'] !== $sub_type) {
+			return null;
+		}
+		if ($provider instanceof EcpayLogisticsProvider && '' === $store['temp_id']) {
 			return null;
 		}
 		return $store;
@@ -194,7 +201,7 @@ final class CheckoutLogisticsIntegration {
 		if (null === $selection) {
 			return null;
 		}
-		if (null !== self::selected_store_for( $selection[1] )) {
+		if (null !== self::selected_store_for( ...$selection )) {
 			return null;
 		}
 		return (string) \__( '請先按「選擇門市」挑選取貨的超商門市，再送出訂單。', 'power_checkout' );
@@ -237,8 +244,11 @@ final class CheckoutLogisticsIntegration {
 				);
 
 				if (\in_array( $sub_type, $provider->get_cvs_sub_types(), true )) {
-					$store = self::selected_store_for( $sub_type );
+					$store = self::selected_store_for( $provider, $sub_type );
 					if (null !== $store) {
+						if ('' !== $store['temp_id']) {
+							$meta->update_temp_id( $store['temp_id'] );
+						}
 						$meta->update_store_id( $store['store_id'] );
 						$meta->update_store_name( $store['store_name'] );
 						$meta->update_store_addr( $store['store_addr'] );
