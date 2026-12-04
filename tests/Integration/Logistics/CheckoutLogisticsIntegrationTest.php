@@ -9,6 +9,8 @@ declare( strict_types=1 );
 
 namespace Tests\Integration\Logistics;
 
+use Automattic\WooCommerce\StoreApi\Schemas\ExtendSchema;
+use Automattic\WooCommerce\StoreApi\StoreApi;
 use J7\PowerCheckout\Domains\Checkout\Services\TwoColumnLayoutService;
 use J7\PowerCheckout\Domains\Logistics\Ecpay\Services\EcpayLogisticsProvider;
 use J7\PowerCheckout\Domains\Logistics\Ecpay\DTOs\EcpayLogisticsSettingsDTO;
@@ -121,6 +123,18 @@ final class CheckoutLogisticsIntegrationTest extends TestCase {
 
 		$this->assertArrayHasKey( WC_PayuniLogisticsShipping::METHOD_ID, $providers );
 		$this->assertArrayNotHasKey( 'ecpay_logistics', $providers, '綠界有自己的整合' );
+	}
+
+	/**
+	 * @test
+	 * @group happy
+	 */
+	public function test_Blocks已載入後啟動外掛仍註冊購物車擴充(): void {
+		$this->assertGreaterThan( 0, \did_action( 'woocommerce_blocks_loaded' ) );
+		CheckoutLogisticsIntegration::register_hooks();
+
+		$schema = StoreApi::container()->get( ExtendSchema::class );
+		$this->assertArrayHasKey( CheckoutLogisticsIntegration::NAMESPACE, (array) $schema->get_endpoint_schema( 'cart' ) );
 	}
 
 	/**

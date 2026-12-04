@@ -106,6 +106,9 @@ final class ProviderRegister {
 				BlocksLogisticsIntegration::register_hooks();
 				\add_action( 'wp_enqueue_scripts', [ WC_EcpayLogisticsShipping::class, 'enqueue_classic_assets' ], 20 );
 			}
+			if (\did_action( 'woocommerce_blocks_loaded' )) {
+				BlocksLogisticsIntegration::register_store_api();
+			}
 		}
 		if (ProviderUtils::is_enabled( PayuniLogisticsProvider::ID )) {
 			PayuniLogisticsCallback::register_hooks();

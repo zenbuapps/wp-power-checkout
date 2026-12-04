@@ -43,6 +43,9 @@ final class CheckoutLogisticsIntegration {
 	/** Register hooks @return void */
 	public static function register_hooks(): void {
 		\add_action( 'woocommerce_blocks_loaded', [ __CLASS__, 'register_store_api' ] );
+		if (\did_action( 'woocommerce_blocks_loaded' )) {
+			self::register_store_api();
+		}
 		\add_action( 'wp_enqueue_scripts', [ __CLASS__, 'enqueue_assets' ], 20 );
 
 		// 下單寫 meta：傳統（在各 provider 的 save_checkout_meta p10 之後）/ Blocks
