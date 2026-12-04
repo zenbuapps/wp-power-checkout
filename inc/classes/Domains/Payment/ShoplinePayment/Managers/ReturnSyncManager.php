@@ -26,12 +26,10 @@ declare(strict_types=1);
 namespace J7\PowerCheckout\Domains\Payment\ShoplinePayment\Managers;
 
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\OrderStatus;
-use J7\PowerCheckout\Domains\Payment\Shared\Helpers\MetaKeys;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Http\ApiClient;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Services\RedirectGateway;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Shared\Enums\ReturnSyncResult;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Shared\Enums\StatusSource;
-use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Shared\Helpers\EmbeddedReference;
 
 /** 導回同步查詢與認列 */
 final class ReturnSyncManager {
@@ -122,25 +120,14 @@ final class ReturnSyncManager {
 		// （兩筆訂單金額相同時），只有這裡擋得住。
 		// Session/SDK 流程由 SLP 回傳 RL 型 referenceOrderId，改用建立 session 時儲存的
 		// _pc_identity 驗證；舊版數字型 referenceOrderId 仍可直接對照訂單 ID。
-		$reference_order_id = $payment_dto->referenceOrderId;
-		$session_id         = isset($payment_dto->sessionId) ? $payment_dto->sessionId : '';
-		$stored_session_id  = ( new MetaKeys( $this->order ) )->get_identity();
-		$reference_matches  = $reference_order_id === (string) $this->order->get_id();
-		$session_matches    = '' !== $session_id && '' !== $stored_session_id
-		&& \hash_equals($stored_session_id, $session_id);
-		// 數字型 referenceOrderId 若明確指向別張訂單，sessionId 命中也不能覆蓋衝突。
-		// 嵌入式每次嘗試唯一的 reference（{order_id}-{attempt}-{hex}）只有在本訂單 reference 歷史內才屬於本訂單；
-		// 導轉式訂單沒有該歷史，因此這類 reference 一律視為衝突（導轉式自身的 RL / 數字型 reference 規則不變）。
-		$reference_conflicts = ( \ctype_digit($reference_order_id) && !$reference_matches )
-		|| ( EmbeddedReference::is_attempt_reference($reference_order_id) && !EmbeddedReference::belongs_to($this->order, $reference_order_id) );
-		if ($reference_conflicts || ( !$reference_matches && !$session_matches )) {
+		if ( ( $payment_dto->tradeOrderId ?? '' ) !== $trade_order_id || !OrderResolver::matches_redirect_order( $this->order, $payment_dto ) ) {
 			$this->gateway->logger(
 				"❌ {$this->gateway->title} 導回同步查詢結果不屬於本訂單 #{$this->order->get_id()}",
 				'error',
 				[
 					'tradeOrderId'     => $trade_order_id,
-					'referenceOrderId' => $reference_order_id,
-					'sessionId'        => $session_id,
+					'referenceOrderId' => $payment_dto->referenceOrderId ?? '',
+					'sessionId'        => $payment_dto->sessionId ?? '',
 				],
 				5
 			);
@@ -151,10 +138,7 @@ final class ReturnSyncManager {
 		// 而不是依賴呼叫端的外層 catch——never-throw 是這條路徑的核心安全屬性
 		// （thankyou 頁絕不可 500），也讓 sync() 能被 gateway 以外的呼叫端安全複用。
 		try {
-			// ⑦ 驗證通過才寫入付款識別碼（webhook 查單主鍵，未驗證即寫是 meta 汙染的攻擊入口）
-			( new MetaKeys( $this->order ) )->update_payment_identity( $trade_order_id );
-
-			// ⑧ 交由 StatusManager（第三道防線：金額 / 幣別 / 終態 / 冪等守衛都在裡面）
+			// 交由 StatusManager 驗證金額與幣別，並在同一把鎖下更新狀態與付款識別碼。
 			( new StatusManager( $payment_dto, $this->order, StatusSource::RETURN_SYNC ) )->update_order_status();
 		} catch (\Throwable $e) {
 			$this->gateway->logger(

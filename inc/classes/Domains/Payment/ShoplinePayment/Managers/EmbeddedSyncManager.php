@@ -95,10 +95,7 @@ final class EmbeddedSyncManager {
 
 		// 查詢結果必須屬於本訂單：新格式須在本訂單 reference 歷史內；舊版交易（升級前）為數字型 = 訂單 ID
 		$reference_order_id = isset( $payment_dto->referenceOrderId ) ? $payment_dto->referenceOrderId : '';
-		$belongs            = EmbeddedReference::is_attempt_reference( $reference_order_id )
-		? EmbeddedReference::belongs_to( $this->order, $reference_order_id )
-		: $reference_order_id === (string) $this->order->get_id();
-		if ( ! $belongs ) {
+		if ( !EmbeddedReference::matches_payment_reference( $this->order, $reference_order_id ) ) {
 			$this->gateway->logger(
 				"❌ {$this->gateway->title} 主動查詢結果不屬於本訂單 #{$this->order->get_id()}",
 				'error',

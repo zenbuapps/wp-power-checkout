@@ -23,6 +23,7 @@ use J7\PowerCheckout\Domains\Payment\ShoplinePayment\DTOs\Trade\Payment\PaymentD
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Http\ApiClient;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Http\WebHook;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Managers\EmbeddedSyncManager;
+use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Managers\SlpReconcileJob;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Shared\Abstracts\PaymentGateway;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Shared\Enums\ErrorCode as SlpErrorCode;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Shared\Enums\ResponseStatus;
@@ -307,6 +308,7 @@ final class EmbeddedGateway extends PaymentGateway implements IGateway, IEmbedde
 		if ( '' !== $result['trade_order_id'] ) {
 			// 建立後即寫入，供 webhook / order-received 主動查詢找單（伺服器端值，非前端帶入）
 			( new MetaKeys( $order ) )->update_payment_identity( $result['trade_order_id'] );
+			SlpReconcileJob::schedule( $order, $result['trade_order_id'] );
 			$order->add_order_note( "{$this->method_title} 交易已建立，等待顧客完成付款（tradeOrderId: {$result['trade_order_id']}）" );
 		}
 
