@@ -472,8 +472,9 @@ final class EcpayLogisticsProviderTest extends TestCase {
 	/**
 	 * @test
 	 * @group happy
+	 * @dataProvider polling_scenarios
 	 */
-	public function test_自動查詢遇到超商取件完成時保存貨態並停止排程(): void {
+	public function test_自動查詢只處理查詢開始時的物流單( bool $replace_shipment ): void {
 		$this->enable_logistics_b2c( [ 'status_polling' => 'yes' ] );
 		$order = $this->create_wc_order( [ 'status' => 'processing' ] );
 		$meta  = new LogisticsMetaKeys( $order );
@@ -486,11 +487,16 @@ final class EcpayLogisticsProviderTest extends TestCase {
 
 		$requests = 0;
 		$crypto   = new AesCrypto( self::B2C_HASH_KEY, self::B2C_HASH_IV );
-		$http     = static function ( mixed $response, array $request, string $url ) use ( $crypto, &$requests ): mixed {
+		$http     = static function ( mixed $response, array $request, string $url ) use ( $crypto, &$requests, $order, $replace_shipment ): mixed {
 			if (!\str_ends_with( $url, '/QueryLogisticsTradeInfo' )) {
 				return $response;
 			}
 			++$requests;
+			if ($replace_shipment) {
+				$replacement = \wc_get_order( $order->get_id() );
+				( new LogisticsMetaKeys( $replacement ) )->update_ref( '0987654321' );
+				ShipmentStatusPoller::schedule( $replacement, EcpayLogisticsProvider::ID );
+			}
 			return [
 				'body' => \wp_json_encode(
 					[
@@ -511,6 +517,18 @@ final class EcpayLogisticsProviderTest extends TestCase {
 		\add_filter( 'pre_http_request', $http, 10, 3 );
 		try {
 			ShipmentStatusPoller::run( $order->get_id(), EcpayLogisticsProvider::ID );
+
+			if ($replace_shipment) {
+				$replacement = \wc_get_order( $order->get_id() );
+				$fresh       = new LogisticsMetaKeys( $replacement );
+				$this->assertSame( 1, $requests );
+				$this->assertSame( '0987654321', $fresh->get_ref() );
+				$this->assertSame( '', $fresh->get_status() );
+				$this->assertSame( '0', $replacement->get_meta( ShipmentStatusPoller::ROUND_META ) );
+				$this->assertIsInt( \as_next_scheduled_action( ShipmentStatusPoller::HOOK, $args, ShipmentStatusPoller::GROUP ) );
+				return;
+			}
+
 			ShipmentStatusPoller::run( $order->get_id(), EcpayLogisticsProvider::ID );
 			ShipmentStatusPoller::schedule( $order, EcpayLogisticsProvider::ID );
 
@@ -522,7 +540,16 @@ final class EcpayLogisticsProviderTest extends TestCase {
 		} finally {
 			\remove_filter( 'pre_http_request', $http, 10 );
 			\putenv( false === $mode ? 'API_MODE' : 'API_MODE=' . $mode ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.runtime_configuration_putenv
+			ShipmentStatusPoller::stop( $order, EcpayLogisticsProvider::ID );
 		}
+	}
+
+	/** @return array<string, array{bool}> 查詢期間是否已換單 */
+	public static function polling_scenarios(): array {
+		return [
+			'超商取件完成' => [ false ],
+			'查詢期間換單' => [ true ],
+		];
 	}
 
 	// ========== 列印（print-document feature） ==========

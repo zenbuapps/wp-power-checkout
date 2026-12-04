@@ -148,11 +148,12 @@ final class ShipmentStatusPoller {
 		}
 
 		$round = (int) $order->get_meta( self::ROUND_META );
+		$ref   = EcpayLogisticsProvider::ID === $provider_id ? ( new LogisticsMetaKeys( $order ) )->get_ref() : null;
 
 		try {
 			$result = $provider->query_shipment( $order );
 		} catch ( \Throwable $e ) {
-			if (self::should_stop( $order, $provider_id )) {
+			if (self::should_stop( $order, $provider_id ) || self::shipment_replaced( $order, $ref )) {
 				return;
 			}
 			$failures = (int) $order->get_meta( self::FAILURES_META ) + 1;
@@ -177,11 +178,15 @@ final class ShipmentStatusPoller {
 		if (!$order instanceof \WC_Order) {
 			return;
 		}
+		$should_stop = self::should_stop( $order, $provider_id );
+		if (self::shipment_replaced( $order, $ref )) {
+			return;
+		}
 		$order->update_meta_data( self::FAILURES_META, '0' );
 		$order->update_meta_data( self::ROUND_META, (string) ( $round + 1 ) );
 		$order->save_meta_data();
 
-		if ($state->is_terminal() || self::should_stop( $order, $provider_id )) {
+		if ($state->is_terminal() || $should_stop) {
 			self::stop( $order, $provider_id );
 			return;
 		}
@@ -253,6 +258,17 @@ final class ShipmentStatusPoller {
 	// endregion
 
 	// region helpers
+
+	/**
+	 * 已送出查詢後換單時，保留新物流單的排程。
+	 *
+	 * @param \WC_Order   $order 訂單（已重讀 meta）
+	 * @param string|null $ref   開始查詢時的綠界物流單號
+	 * @return bool 是否已換單
+	 */
+	private static function shipment_replaced( \WC_Order $order, ?string $ref ): bool {
+		return null !== $ref && $ref !== ( new LogisticsMetaKeys( $order ) )->get_ref();
+	}
 
 	/**
 	 * 重讀訂單 meta 以涵蓋網路查詢期間收到的推播。
