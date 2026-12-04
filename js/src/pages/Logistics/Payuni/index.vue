@@ -6,6 +6,7 @@ import { merge, pick } from 'lodash-es'
 import { computed, reactive, ref, toRaw, watch } from 'vue'
 
 import apiClient from '@/api'
+import PayuniCredentialsGuide from '@/components/PayuniCredentialsGuide.vue'
 import TrimmedInput from '@/components/TrimmedInput.vue'
 import { env } from '@/index'
 import {
@@ -195,18 +196,7 @@ const rules = computed<FormRules<TFormData>>(() => {
 			</el-checkbox-group>
 		</el-form-item>
 
-		<el-form-item prop="cvs_lgs_type">
-			<template #label>
-				<span class="flex gap-x-2 items-center">
-					<span>超商物流型態</span>
-					<el-tooltip
-						content="B2C 大宗寄倉與 C2C 店到店；PAYUNi 兩者共用同一組憑證，僅切換 LgsType"
-						placement="top"
-					>
-						<el-icon><InfoFilled /></el-icon>
-					</el-tooltip>
-				</span>
-			</template>
+		<el-form-item prop="cvs_lgs_type" label="超商物流型態">
 			<el-radio-group v-model="form.cvs_lgs_type">
 				<el-radio
 					v-for="opt in PAYUNI_LGS_TYPE_OPTIONS"
@@ -216,6 +206,9 @@ const rules = computed<FormRules<TFormData>>(() => {
 					{{ opt.label }}
 				</el-radio>
 			</el-radio-group>
+			<p class="w-full mt-1 mb-0 text-sm leading-relaxed text-gray-600">
+				依 PAYUNi 合約開通的服務選擇。包裹先送物流中心、再配送到門市，選 B2C。自行拿包裹到超商寄件，選 C2C。若不確定開通了哪一種，請先向 PAYUNi 客服確認，避免建立物流單時失敗。
+			</p>
 		</el-form-item>
 
 		<template v-if="isHomeEnabled">
@@ -326,9 +319,11 @@ const rules = computed<FormRules<TFormData>>(() => {
 			show-icon
 		>
 			<template #title>
-				請到 PAYUNi
-				後台「物流設定」把貨態通知網址設成下面這個，訂單才會自動更新物流狀態：
+				設定貨態通知網址
 			</template>
+			<p class="my-1">
+				在 PAYUNi 商家後台點「物流中心 → 物流設定」，選擇商店及要設定的配送方式，將下方網址貼到貨態通知（Notify URL）欄位後儲存。PAYUNi 才能把物流進度傳回本站。
+			</p>
 			<code class="break-all select-all">{{ notifyUrl }}</code>
 		</el-alert>
 
@@ -355,14 +350,7 @@ const rules = computed<FormRules<TFormData>>(() => {
 			/>
 		</el-form-item>
 
-		<el-alert
-			v-if="!isTestMode"
-			title="正式模式請填入 PAYUNi 後台的商店代號 MerID、HashKey、HashIV，否則無法建立物流單"
-			type="info"
-			class="mb-4"
-			:closable="false"
-			show-icon
-		/>
+		<PayuniCredentialsGuide v-if="!isTestMode" logistics />
 
 		<el-form-item :required="!isTestMode" prop="mer_id">
 			<template #label>
