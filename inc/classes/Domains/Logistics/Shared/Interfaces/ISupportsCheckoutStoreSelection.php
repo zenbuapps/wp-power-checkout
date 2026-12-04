@@ -7,9 +7,6 @@
  *  - 運送方式以 rate meta `sub_type` 區分子類型（選哪個 rate 就決定 sub_type）。
  *  - 超商子類型在結帳頁顯示「選擇門市」，門市以 CartLogisticsSession 的 session 權杖綁定（下單前沒有訂單）。
  *  - 下單時把子類型 / 付款情境 / 門市搬進訂單 meta（LogisticsMetaKeys）。
- *
- * 綠界（ecpay_logistics）有自己較早的整合（BlocksLogisticsIntegration / classic-logistics.js），
- * 尚未改走這一層；新的物流廠商請實作本介面。
  */
 
 declare(strict_types=1);

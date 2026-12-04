@@ -50,4 +50,41 @@ enum LogisticsStatus: string {
 	public static function is_pickup_completed( string $status_code ): bool {
 		return \in_array( $status_code, self::PICKUP_COMPLETED_CODES, true );
 	}
+
+	/**
+	 * 綠界物流貨態對照共用狀態。新貨態碼維持輪詢，直到收到推播或到達查詢上限。
+	 *
+	 * @see https://developers.ecpay.com.tw/10200/
+	 * @param string $status_code 綠界原始碼
+	 * @param string $sub_type    訂單物流子類型（宅配與超商有重疊碼）
+	 * @return ShippingState
+	 */
+	public static function to_unified_state( string $status_code, string $sub_type ): ShippingState {
+		if (\in_array( $sub_type, [ LogisticsSubType::HOME->value, 'TCAT' ], true )) {
+			return match ( $status_code ) {
+				'300', '311'         => ShippingState::ACCEPTED,
+				'3001', '3006'       => ShippingState::IN_TRANSIT,
+				'3003', '3121'       => ShippingState::DELIVERED,
+				'3123'               => ShippingState::EXPIRED_UNCLAIMED,
+				'5004', '5005', '5008' => ShippingState::RETURNED,
+				'4444', '5002', '5006', '5007' => ShippingState::FAILED,
+				'7005', self::CANCELLED->value  => ShippingState::CANCELLED,
+				default              => ShippingState::PENDING,
+			};
+		}
+
+		if (self::is_pickup_completed( $status_code )) {
+			return ShippingState::PICKED_UP;
+		}
+		return match ( $status_code ) {
+			'300'                           => ShippingState::ACCEPTED,
+			'2030', '3024'                  => ShippingState::IN_TRANSIT,
+			'2063', '2073', '3018', '3029', '2098' => ShippingState::READY_FOR_PICKUP,
+			'2065', '2074', '3020'          => ShippingState::EXPIRED_UNCLAIMED,
+			'2044', '2070', '3023'          => ShippingState::RETURNED,
+			'4444'                          => ShippingState::FAILED,
+			self::CANCELLED->value          => ShippingState::CANCELLED,
+			default                         => ShippingState::PENDING,
+		};
+	}
 }

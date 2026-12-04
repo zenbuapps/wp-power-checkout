@@ -83,3 +83,4 @@ final class Plugin {
 }
 
 Plugin::instance();
+\register_activation_hook( __FILE__, [ Domains\Logistics\Ecpay\DTOs\EcpayLogisticsSettingsDTO::class, 'activate_shared_flow' ] );

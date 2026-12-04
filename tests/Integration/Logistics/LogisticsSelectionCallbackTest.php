@@ -20,6 +20,7 @@ namespace Tests\Integration\Logistics;
 use J7\PowerCheckout\Domains\Logistics\Ecpay\DTOs\EcpayLogisticsSettingsDTO;
 use J7\PowerCheckout\Domains\Logistics\Ecpay\Http\LogisticsCallback;
 use J7\PowerCheckout\Domains\Logistics\Ecpay\Services\EcpayLogisticsProvider;
+use J7\PowerCheckout\Domains\Logistics\Shared\Helpers\CartLogisticsSession;
 use J7\PowerCheckout\Domains\Logistics\Shared\Helpers\LogisticsMetaKeys;
 use J7\PowerCheckout\Domains\Payment\Ecpg\Shared\Helpers\AesCrypto;
 use J7\PowerCheckout\Shared\Utils\ProviderUtils;
@@ -95,6 +96,47 @@ final class LogisticsSelectionCallbackTest extends TestCase {
 	 */
 	private function get_callback(): LogisticsCallback {
 		return LogisticsCallback::instance();
+	}
+
+	/**
+	 * @test
+	 * @group happy
+	 */
+	public function test_共用結帳接收綠界三層選店結果並導回結帳(): void {
+		\update_option( 'power_checkout_ecpay_shared_logistics', 'yes' );
+		\WC()->initialize_session();
+		try {
+			$token   = CartLogisticsSession::issue_token();
+			$request = $this->make_selection_request(
+				[
+					'ResultData' => \wp_json_encode(
+						[
+							'MerchantID' => self::B2C_MERCHANT_ID,
+							'TransCode'  => '1',
+							'Data'       => $this->build_result_data(
+								[
+									'RtnCode'           => 1,
+									'TempLogisticsID'   => '1234567',
+									'LogisticsSubType'  => 'FAMI',
+									'ReceiverStoreID'   => '123456',
+									'ReceiverStoreName' => '測試門市',
+									'ReceiverAddress'   => '測試地址',
+								]
+							),
+						]
+					),
+				]
+			);
+			$request->set_query_params( [ 'pc_st' => $token ] );
+
+			$response = $this->get_callback()->post_logistics_selection_callback_callback( $request );
+			$this->assertSame( 303, $response->get_status() );
+			$this->assertSame( \wc_get_checkout_url(), $response->get_headers()['Location'] ?? '' );
+			$this->assertSame( '123456', CartLogisticsSession::get_selected_store()['store_id'] ?? null );
+		} finally {
+			CartLogisticsSession::clear();
+			\delete_option( 'power_checkout_ecpay_shared_logistics' );
+		}
 	}
 
 	// ========== 錯誤路徑 ==========

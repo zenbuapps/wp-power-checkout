@@ -23,6 +23,8 @@ namespace Tests\Integration\Logistics;
 use J7\PowerCheckout\Domains\Logistics\Ecpay\DTOs\EcpayLogisticsSettingsDTO;
 use J7\PowerCheckout\Domains\Logistics\Ecpay\Services\EcpayLogisticsProvider;
 use J7\PowerCheckout\Domains\Logistics\Shared\Helpers\LogisticsMetaKeys;
+use J7\PowerCheckout\Domains\Logistics\Shared\Services\ShipmentStatusPoller;
+use J7\PowerCheckout\Domains\Payment\Ecpg\Shared\Helpers\AesCrypto;
 use J7\PowerCheckout\Shared\Utils\ProviderUtils;
 use Tests\Integration\TestCase;
 
@@ -447,6 +449,7 @@ final class EcpayLogisticsProviderTest extends TestCase {
 	 * @group happy
 	 */
 	public function test_查詢_有ref時MOCK成功回傳物流資訊(): void {
+		$this->enable_logistics_b2c( [ 'status_polling' => 'yes' ] );
 		// Given: 訂單有 ref
 		$order = $this->create_wc_order( [ 'status' => 'processing' ] );
 		( new LogisticsMetaKeys( $order ) )->update_ref( '1234567890' );
@@ -462,6 +465,91 @@ final class EcpayLogisticsProviderTest extends TestCase {
 		$this->assertIsArray( $this->queryResult );
 		$this->assertArrayHasKey( 'logistics_id', $this->queryResult );
 		$this->assertArrayHasKey( 'status', $this->queryResult );
+		$this->assertSame( 'accepted', $this->queryResult['unified_state'] ?? null );
+		$this->assertSame( '300', ( new LogisticsMetaKeys( \wc_get_order( $order->get_id() ) ) )->get_status() );
+	}
+
+	/**
+	 * @test
+	 * @group happy
+	 * @dataProvider polling_scenarios
+	 */
+	public function test_自動查詢只處理查詢開始時的物流單( bool $replace_shipment ): void {
+		$this->enable_logistics_b2c( [ 'status_polling' => 'yes' ] );
+		$order = $this->create_wc_order( [ 'status' => 'processing' ] );
+		$meta  = new LogisticsMetaKeys( $order );
+		$meta->update_ref( '1234567890' );
+		$meta->update_sub_type( 'UNIMART' );
+		$meta->update_payment_scenario( 'cod' );
+		$args = ShipmentStatusPoller::args( $order->get_id(), EcpayLogisticsProvider::ID );
+		ShipmentStatusPoller::schedule( $order, EcpayLogisticsProvider::ID );
+		$this->assertIsInt( \as_next_scheduled_action( ShipmentStatusPoller::HOOK, $args, ShipmentStatusPoller::GROUP ) );
+
+		$requests = 0;
+		$crypto   = new AesCrypto( self::B2C_HASH_KEY, self::B2C_HASH_IV );
+		$http     = static function ( mixed $response, array $request, string $url ) use ( $crypto, &$requests, $order, $replace_shipment ): mixed {
+			if (!\str_ends_with( $url, '/QueryLogisticsTradeInfo' )) {
+				return $response;
+			}
+			++$requests;
+			if ($replace_shipment) {
+				$replacement = \wc_get_order( $order->get_id() );
+				( new LogisticsMetaKeys( $replacement ) )->update_ref( '0987654321' );
+				ShipmentStatusPoller::schedule( $replacement, EcpayLogisticsProvider::ID );
+			}
+			return [
+				'body' => \wp_json_encode(
+					[
+						'TransCode' => 1,
+						'Data'      => $crypto->encrypt(
+							[
+								'RtnCode'         => 1,
+								'LogisticsStatus' => '2067',
+							]
+						),
+					]
+				),
+			];
+		};
+		$mode     = \getenv( 'API_MODE' );
+		// 以 HTTP fixture 驗證真實回應解析，繞過內建 mock 的固定貨態。
+		\putenv( 'API_MODE=sandbox' ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.runtime_configuration_putenv
+		\add_filter( 'pre_http_request', $http, 10, 3 );
+		try {
+			ShipmentStatusPoller::run( $order->get_id(), EcpayLogisticsProvider::ID );
+
+			if ($replace_shipment) {
+				$replacement = \wc_get_order( $order->get_id() );
+				$fresh       = new LogisticsMetaKeys( $replacement );
+				$this->assertSame( 1, $requests );
+				$this->assertSame( '0987654321', $fresh->get_ref() );
+				$this->assertSame( '', $fresh->get_status() );
+				$this->assertSame( '0', $replacement->get_meta( ShipmentStatusPoller::ROUND_META ) );
+				$this->assertIsInt( \as_next_scheduled_action( ShipmentStatusPoller::HOOK, $args, ShipmentStatusPoller::GROUP ) );
+				return;
+			}
+
+			ShipmentStatusPoller::run( $order->get_id(), EcpayLogisticsProvider::ID );
+			ShipmentStatusPoller::schedule( $order, EcpayLogisticsProvider::ID );
+
+			$fresh = new LogisticsMetaKeys( \wc_get_order( $order->get_id() ) );
+			$this->assertSame( 1, $requests );
+			$this->assertSame( '2067', $fresh->get_status() );
+			$this->assertSame( 'yes', $fresh->get_collection_paid() );
+			$this->assertFalse( \as_next_scheduled_action( ShipmentStatusPoller::HOOK, $args, ShipmentStatusPoller::GROUP ) );
+		} finally {
+			\remove_filter( 'pre_http_request', $http, 10 );
+			\putenv( false === $mode ? 'API_MODE' : 'API_MODE=' . $mode ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.runtime_configuration_putenv
+			ShipmentStatusPoller::stop( $order, EcpayLogisticsProvider::ID );
+		}
+	}
+
+	/** @return array<string, array{bool}> 查詢期間是否已換單 */
+	public static function polling_scenarios(): array {
+		return [
+			'超商取件完成' => [ false ],
+			'查詢期間換單' => [ true ],
+		];
 	}
 
 	// ========== 列印（print-document feature） ==========
