@@ -10,6 +10,8 @@ use J7\PowerCheckout\Domains\Logistics\ProviderRegister as LogisticsProviderRegi
 use J7\PowerCheckout\Domains\Logistics\Shared\Services\LogisticsApiService;
 use J7\PowerCheckout\Domains\Receipt\ProviderRegister as ReceiptProviderRegister;
 use J7\PowerCheckout\Domains\Payment\Shared\Interfaces\IPaymentProvider;
+use J7\PowerCheckout\Domains\Payment\Linepay\Managers\WoompCompat;
+use J7\PowerCheckout\Domains\Payment\Linepay\Services\LinepayGateway;
 use J7\PowerCheckout\Domains\Payment\Shared\Utils\GatewayUtils;
 use J7\PowerCheckout\Shared\Utils\ProviderUtils;
 use J7\PowerCheckout\Shared\Utils\StrHelper;
@@ -67,6 +69,10 @@ final class SettingApiService extends ApiBase {
 	 */
 	public static function get_settings_callback( \WP_REST_Request $request ): \WP_REST_Response {
 		$gateways = GatewayUtils::get_gateways(false, true);
+		// 暫留 woomp 的 LINE Pay 時，Power Checkout 的沒有註冊到 WC，設定頁仍要列出來，否則無法填金鑰接手
+		if ( !isset( $gateways[ LinepayGateway::ID ] ) && WoompCompat::should_use_woomp() ) {
+			$gateways[ LinepayGateway::ID ] = new LinepayGateway();
+		}
 
 		return new \WP_REST_Response(
 			[

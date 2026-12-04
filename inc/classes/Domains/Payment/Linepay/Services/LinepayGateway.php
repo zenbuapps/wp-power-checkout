@@ -11,6 +11,7 @@ use J7\PowerCheckout\Domains\Payment\Linepay\Http\LinepayApiClient;
 use J7\PowerCheckout\Domains\Payment\Linepay\Http\LinepayReturnController;
 use J7\PowerCheckout\Domains\Payment\Linepay\Managers\LinepayReconcileJob;
 use J7\PowerCheckout\Domains\Payment\Linepay\Managers\StatusManager;
+use J7\PowerCheckout\Domains\Payment\Linepay\Managers\WoompCompat;
 use J7\PowerCheckout\Domains\Payment\Linepay\Shared\Enums\LinepayConfirmResult;
 use J7\PowerCheckout\Domains\Payment\Linepay\Shared\Enums\LinepayReturnCode;
 use J7\PowerCheckout\Domains\Payment\Linepay\Shared\Exceptions\LinepayApiException;
@@ -142,6 +143,7 @@ final class LinepayGateway extends AbstractPaymentGateway implements IGateway {
 		}
 
 		$meta->update_request( $lp_order, $tx, $params->amount, $web_url );
+		WoompCompat::expire_woomp_request( $order );
 		LinepayReconcileJob::schedule( $order->get_id() );
 		$order->add_order_note( "LINE Pay 已建立付款請求，orderId {$lp_order}，transactionId {$tx}，金額 {$params->amount} 元" );
 
@@ -157,7 +159,7 @@ final class LinepayGateway extends AbstractPaymentGateway implements IGateway {
 	 */
 	public static function render_thankyou( int $order_id ): void {
 		$order = \wc_get_order( $order_id );
-		if ( ! $order instanceof \WC_Order || self::ID !== $order->get_payment_method() || ! $order->needs_payment() ) {
+		if ( ! $order instanceof \WC_Order || self::ID !== $order->get_payment_method() || ! $order->needs_payment() || WoompCompat::is_woomp_order( $order ) ) {
 			return;
 		}
 
@@ -369,6 +371,9 @@ final class LinepayGateway extends AbstractPaymentGateway implements IGateway {
 		if ( $amount > (float) $order->get_total() ) {
 			return NormalizedError::from( ErrorCode::VALIDATION, \__( '退款金額不合法（超出可退餘額）', 'power_checkout' ), [ 'provider' => $this->id ] );
 		}
+		if ( WoompCompat::is_woomp_order( $order ) ) {
+			return WoompCompat::refund_via_woomp( $order, $amount, (string) $reason );
+		}
 		if ( '' === ( new LinepayMetaKeys( $order ) )->get_transaction_id() ) {
 			return NormalizedError::from( ErrorCode::VALIDATION, \__( '此訂單沒有 LINE Pay 交易序號，無法線上退款', 'power_checkout' ), [ 'provider' => $this->id ] );
 		}
@@ -390,6 +395,10 @@ final class LinepayGateway extends AbstractPaymentGateway implements IGateway {
 		$refund = \wc_get_order( $refund_id );
 		$order  = \wc_get_order( $order_id );
 		if ( ! $refund instanceof \WC_Order_Refund || ! $order instanceof \WC_Order || ! $refund->get_refunded_payment() ) {
+			return;
+		}
+		// woomp 建立的付款：錢已由 woomp 退完（process_refund 內），這裡不可再打 API，也不可當失敗刪掉退款紀錄
+		if ( WoompCompat::is_woomp_order( $order ) ) {
 			return;
 		}
 
@@ -445,7 +454,7 @@ final class LinepayGateway extends AbstractPaymentGateway implements IGateway {
 	 * @return array<string, string>
 	 */
 	public static function add_order_actions( array $actions, ?\WC_Order $order = null ): array {
-		if ( $order instanceof \WC_Order && self::ID === $order->get_payment_method() ) {
+		if ( $order instanceof \WC_Order && self::ID === $order->get_payment_method() && ! WoompCompat::is_woomp_order( $order ) ) {
 			$actions[ self::ACTION_QUERY ] = \__( 'LINE Pay 重新查詢付款狀態（補單）', 'power_checkout' );
 		}
 		return $actions;

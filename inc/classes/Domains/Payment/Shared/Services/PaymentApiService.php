@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace J7\PowerCheckout\Domains\Payment\Shared\Services;
 
+use J7\PowerCheckout\Domains\Payment\Linepay\Managers\WoompCompat;
 use J7\PowerCheckout\Domains\Payment\Shared\Abstracts\AbstractPaymentGateway;
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\OrderStatus;
 use J7\PowerCheckout\Shared\Errors\NormalizedError;
@@ -80,6 +81,10 @@ class PaymentApiService extends ApiBase {
 		if (\is_wp_error($refund)) {
 			// wc_refund_payment() 會把 gateway 的正規化 \WP_Error 壓平成 WP_Error('error', msg)，
 			// error_code / raw_code 丟失 → 重呼叫 process_refund（純能力檢查，無副作用）取回正規化錯誤。
+			// 例外：woomp 建立的 LINE Pay 訂單是在 process_refund 內直接打退款 API，不可重呼叫（可能重複退款）。
+			if ( WoompCompat::is_woomp_order( $order ) ) {
+				return self::error_response( $refund );
+			}
 			$recheck = $gateway->process_refund( $int_order_id, (float) $remaining_refund_amount );
 			return self::error_response( \is_wp_error( $recheck ) ? $recheck : $refund );
 		}

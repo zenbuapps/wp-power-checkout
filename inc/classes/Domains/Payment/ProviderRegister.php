@@ -78,6 +78,7 @@ final class ProviderRegister {
 		// （gateway 停用期間已送出的付款請求仍須能 confirm / 補單；block 整合由 GatewayUtils 守衛，未啟用時 no-op）。
 		Linepay\Http\LinepayReturnController::register_hooks();
 		Linepay\Managers\LinepayReconcileJob::register_hooks();
+		Linepay\Managers\WoompCompat::register_hooks();
 		if ( \did_action( 'woocommerce_blocks_loaded' ) ) {
 			Linepay\Services\LinepayGateway::register_checkout_blocks();
 		} else {
@@ -101,8 +102,14 @@ final class ProviderRegister {
 	public static function gateway_register_di( \WC_Payment_Gateways $gateways ): void {
 		foreach ( self::$gateway_services as $gateway_id => $gateway_service ) {
 			// 取得 WC_Payment_Gateways 單例
-			$all_gateways                            = $gateways?->payment_gateways();
-			ProviderUtils::$container[ $gateway_id ] = $all_gateways[ $gateway_id ];
+			$all_gateways = $gateways->payment_gateways();
+			$gateway      = $all_gateways[ $gateway_id ] ?? null;
+			// 同 id 可能是其他外掛的 gateway，或 filter 已移除，只放自家的
+			if ( $gateway instanceof $gateway_service ) {
+				ProviderUtils::$container[ $gateway_id ] = $gateway;
+			} else {
+				unset( ProviderUtils::$container[ $gateway_id ] );
+			}
 		}
 	}
 
