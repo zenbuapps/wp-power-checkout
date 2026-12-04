@@ -20,9 +20,14 @@ declare( strict_types=1 );
 
 namespace Tests\Integration\Invoice;
 
+use J7\PowerCheckout\Domains\Invoice\Amego\Services\AmegoProvider;
+use J7\PowerCheckout\Domains\Invoice\Ecpay\Services\EcpayInvoiceProvider;
+use J7\PowerCheckout\Domains\Invoice\Ezpay\Services\EzpayInvoiceProvider;
+use J7\PowerCheckout\Domains\Invoice\Paynow\Services\PaynowInvoiceProvider;
 use J7\PowerCheckout\Domains\Invoice\Shared\Helpers\CartInvoiceSession;
 use J7\PowerCheckout\Domains\Invoice\Shared\Helpers\MetaKeys;
 use J7\PowerCheckout\Domains\Invoice\Shared\Services\BlocksInvoiceIntegration;
+use J7\PowerCheckout\Shared\Utils\ProviderUtils;
 use Tests\Integration\TestCase;
 
 /** block 發票表單整合測試類別 */
@@ -46,6 +51,38 @@ final class BlocksInvoiceIntegrationTest extends TestCase {
 			$wc->initialize_session();
 		}
 		$wc->session->set_customer_session_cookie( true );
+	}
+
+	/**
+	 * @test
+	 * @group happy
+	 */
+	public function test_checkout_defaults_include_only_enabled_invoice_providers(): void {
+		$original  = ProviderUtils::$container;
+		$providers = [
+			AmegoProvider::ID         => AmegoProvider::instance(),
+			EcpayInvoiceProvider::ID  => EcpayInvoiceProvider::instance(),
+			EzpayInvoiceProvider::ID  => EzpayInvoiceProvider::instance(),
+			PaynowInvoiceProvider::ID => PaynowInvoiceProvider::instance(),
+		];
+
+		try {
+			ProviderUtils::$container = \array_diff_key( $original, $providers );
+			$this->assertSame( [], BlocksInvoiceIntegration::get_block_data()['checkout_defaults'] );
+
+			ProviderUtils::$container[ EzpayInvoiceProvider::ID ] = $providers[ EzpayInvoiceProvider::ID ];
+			$settings = BlocksInvoiceIntegration::get_block_data();
+			$this->assertSame( [ 'ezPay：B2C 雲端載具' ], $settings['checkout_defaults'] );
+			$this->assertSame( [], $settings['providers'] );
+
+			ProviderUtils::$container = $providers + ProviderUtils::$container;
+			$this->assertSame(
+				[ '光貿：沿用訂單基本資料', '綠界：個人雲端載具', 'ezPay：B2C 雲端載具', 'PayNow：B2C 紙本發票' ],
+				BlocksInvoiceIntegration::get_block_data()['checkout_defaults']
+			);
+		} finally {
+			ProviderUtils::$container = $original;
+		}
 	}
 
 	// ========== handle_update_callback：個人 / 公司 / 捐贈 ==========
