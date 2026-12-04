@@ -7,6 +7,7 @@ import { computed, reactive, ref, toRaw, watch } from 'vue'
 
 import apiClient from '@/api'
 import Checkbox from '@/components/Checkbox/index.vue'
+import PayuniCredentialsGuide from '@/components/PayuniCredentialsGuide.vue'
 import TrimmedInput from '@/components/TrimmedInput.vue'
 import { env } from '@/index'
 import { EPayuniUppPaymentMethod } from '@/pages/Payments/PayuniUpp/Shared/enums'
@@ -276,14 +277,7 @@ const rules = reactive<FormRules<TFormData>>({
 			/>
 		</el-form-item>
 
-		<el-alert
-			v-if="!isTestMode"
-			title="正式模式請填入 PAYUNi 統一金流商家後台的商店代號、HashKey、HashIV，否則無法付款"
-			type="info"
-			class="mb-4"
-			:closable="false"
-			show-icon
-		/>
+		<PayuniCredentialsGuide v-if="!isTestMode" />
 
 		<el-form-item :required="!isTestMode" prop="merchant_id">
 			<template #label>

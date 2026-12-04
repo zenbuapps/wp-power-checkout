@@ -161,7 +161,7 @@ const rules = reactive<FormRules<TFormData>>({
 		style="max-width: 40rem"
 	>
 		<el-alert
-			title="黑貓PAY（統一客樂得）：信用卡導向黑貓PAY 刷卡頁；ibon / ATM 於下單後取得繳費代碼。付款結果一律以向黑貓PAY 平台查詢的結果為準（APN 只當通知觸發）。"
+			title="信用卡會前往黑貓PAY 刷卡頁。選擇 ibon 或 ATM 時，顧客下單後會取得繳費代碼。黑貓PAY 通知本站後，本站會向黑貓PAY 確認付款結果。"
 			type="info"
 			class="mb-4"
 			:closable="false"
@@ -266,16 +266,21 @@ const rules = reactive<FormRules<TFormData>>({
 		<el-alert
 			:title="
 				isTestMode
-					? '測試環境（test.4128888card.com.tw）：請填入黑貓PAY 核發的「測試」帳密，正式與測試資料不互通。'
-					: '正式環境（cocs.4128888card.com.tw）：請填入黑貓PAY 核發的正式帳密。'
+					? '使用測試環境時，請填入黑貓PAY 核發的測試串接資料。'
+					: '使用正式環境時，請填入黑貓PAY 核發的正式串接資料。'
 			"
 			type="warning"
 			class="mb-4"
 			:closable="false"
 			show-icon
-		/>
+		>
+			<ol class="pl-4 my-1 list-decimal">
+				<li>打開黑貓PAY 的開通信，或登入黑貓PAY 商家後台查看串接資料。</li>
+				<li>複製金流代號、API 密碼和驗證金鑰，貼到下方對應欄位。找不到時，可向黑貓PAY 開通窗口確認。</li>
+			</ol>
+		</el-alert>
 
-		<el-form-item prop="cust_id" label="金流代號（cust_id）">
+		<el-form-item prop="cust_id" label="金流代號">
 			<TrimmedInput v-model="form.cust_id" clearable />
 		</el-form-item>
 		<el-form-item prop="api_password" label="API 密碼">
@@ -286,24 +291,16 @@ const rules = reactive<FormRules<TFormData>>({
 				clearable
 			/>
 		</el-form-item>
-		<el-form-item prop="hash_base">
-			<template #label>
-				<span class="flex gap-x-2 items-center">
-					<span>hash_base</span>
-					<el-tooltip
-						content="信用卡授權導回驗章（chk）用的密鑰；未填時導回頁不做即時更新，付款結果改由 APN / 查詢補單確認"
-						placement="top"
-					>
-						<el-icon><InfoFilled /></el-icon>
-					</el-tooltip>
-				</span>
-			</template>
+		<el-form-item prop="hash_base" label="驗證金鑰">
 			<TrimmedInput
 				v-model="form.hash_base"
 				type="password"
 				show-password
 				clearable
 			/>
+			<p class="mt-1 mb-0 text-sm leading-relaxed text-gray-600">
+				用於確認信用卡顧客從黑貓PAY 返回時的付款結果。留空仍可收款，訂單上的付款結果可能較晚更新。
+			</p>
 		</el-form-item>
 
 		<template v-if="hasCredit">
@@ -322,7 +319,7 @@ const rules = reactive<FormRules<TFormData>>({
 					<span class="flex gap-x-2 items-center">
 						<span>限定產品別</span>
 						<el-tooltip
-							content="例：payuni.normal|payuni.m3；留空表示允許合約內所有產品別（含分期）"
+							content="沒有特別需求時請留空，讓顧客使用合約已開通的付款選項。需要限制時，請向黑貓PAY 確認要填的產品代碼。"
 							placement="top"
 						>
 							<el-icon><InfoFilled /></el-icon>
@@ -333,11 +330,10 @@ const rules = reactive<FormRules<TFormData>>({
 			</el-form-item>
 		</template>
 
-		<el-form-item label="APN 網址">
+		<el-form-item label="付款通知網址">
 			<el-input :model-value="apnUrl" readonly />
 			<small class="text-gray-500"
-				>請在黑貓PAY
-				後台「APN-主動發送訊息網址」填入此網址（站台必須可由外部連線）</small
+				>複製上方網址，貼到黑貓PAY 後台「APN-主動發送訊息網址」並儲存。請確認黑貓PAY 可從外部連到本站。</small
 			>
 		</el-form-item>
 

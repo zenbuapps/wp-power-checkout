@@ -6,6 +6,7 @@ import { merge, pick } from 'lodash-es'
 import { computed, reactive, ref, toRaw, watch } from 'vue'
 
 import apiClient from '@/api'
+import PayuniCredentialsGuide from '@/components/PayuniCredentialsGuide.vue'
 import TrimmedInput from '@/components/TrimmedInput.vue'
 import { env } from '@/index'
 import { TFormData } from '@/pages/Payments/PayuniUniEmbed/Shared/types'
@@ -94,7 +95,7 @@ const rules = reactive<FormRules<TFormData>>({
 			validator: (_, value, callback) => {
 				// 未填允許（後端 fallback 由 site_url 衍生）；有填則必須含 https://
 				if (value && !String(value).startsWith('https://')) {
-					callback(new Error('IFrameDomain 必須以 https:// 開頭'))
+					callback(new Error('刷卡框所在網站必須以 https:// 開頭'))
 					return
 				}
 				callback()
@@ -226,14 +227,7 @@ const rules = reactive<FormRules<TFormData>>({
 			/>
 		</el-form-item>
 
-		<el-alert
-			v-if="!isTestMode"
-			title="正式模式請填入 PAYUNi 統一金流商家後台的商店代號、HashKey、HashIV，否則無法付款"
-			type="info"
-			class="mb-4"
-			:closable="false"
-			show-icon
-		/>
+		<PayuniCredentialsGuide v-if="!isTestMode" />
 
 		<el-form-item :required="!isTestMode" prop="merchant_id">
 			<template #label>
@@ -259,23 +253,15 @@ const rules = reactive<FormRules<TFormData>>({
 			<TrimmedInput v-model="form.hash_iv" :disabled="isTestMode" clearable />
 		</el-form-item>
 
-		<el-form-item prop="iframe_domain">
-			<template #label>
-				<span class="flex gap-x-2 items-center">
-					<span>IFrameDomain</span>
-					<el-tooltip
-						content="V3 內嵌元件來源網域（須含 https://，如 https://www.example.com）。留空則自動由本站網址推導。"
-						placement="top"
-					>
-						<el-icon><InfoFilled /></el-icon>
-					</el-tooltip>
-				</span>
-			</template>
+		<el-form-item prop="iframe_domain" label="刷卡框所在網站">
 			<TrimmedInput
 				v-model="form.iframe_domain"
-				placeholder="留空則自動由本站網址推導（須含 https://）"
+				placeholder="https://shop.example.com"
 				clearable
 			/>
+			<p class="mt-1 mb-0 text-sm leading-relaxed text-gray-600">
+				通常留空，會自動使用本站網域。只有結帳頁用不同網域時才需要填寫，例如 https://shop.example.com。請填到網域為止。
+			</p>
 		</el-form-item>
 
 		<el-form-item class="[&_.el-form-item\_\_content]:justify-center">
