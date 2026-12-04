@@ -495,13 +495,19 @@ final class EcpayLogisticsProviderTest extends TestCase {
 				'body' => \wp_json_encode(
 					[
 						'TransCode' => 1,
-						'Data'      => $crypto->encrypt( [ 'RtnCode' => 1, 'LogisticsStatus' => '2067' ] ),
+						'Data'      => $crypto->encrypt(
+							[
+								'RtnCode'         => 1,
+								'LogisticsStatus' => '2067',
+							]
+						),
 					]
 				),
 			];
 		};
-		$mode = \getenv( 'API_MODE' );
-		\putenv( 'API_MODE=sandbox' );
+		$mode     = \getenv( 'API_MODE' );
+		// 以 HTTP fixture 驗證真實回應解析，繞過內建 mock 的固定貨態。
+		\putenv( 'API_MODE=sandbox' ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.runtime_configuration_putenv
 		\add_filter( 'pre_http_request', $http, 10, 3 );
 		try {
 			ShipmentStatusPoller::run( $order->get_id(), EcpayLogisticsProvider::ID );
@@ -515,7 +521,7 @@ final class EcpayLogisticsProviderTest extends TestCase {
 			$this->assertFalse( \as_next_scheduled_action( ShipmentStatusPoller::HOOK, $args, ShipmentStatusPoller::GROUP ) );
 		} finally {
 			\remove_filter( 'pre_http_request', $http, 10 );
-			\putenv( false === $mode ? 'API_MODE' : 'API_MODE=' . $mode );
+			\putenv( false === $mode ? 'API_MODE' : 'API_MODE=' . $mode ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.runtime_configuration_putenv
 		}
 	}
 
