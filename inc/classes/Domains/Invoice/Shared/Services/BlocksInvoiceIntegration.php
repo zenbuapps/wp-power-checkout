@@ -27,6 +27,7 @@ declare(strict_types=1);
 
 namespace J7\PowerCheckout\Domains\Invoice\Shared\Services;
 
+use J7\PowerCheckout\Domains\Invoice\ProviderRegister;
 use J7\PowerCheckout\Domains\Invoice\Shared\Helpers\CartInvoiceSession;
 use J7\PowerCheckout\Domains\Invoice\Shared\Helpers\InvoiceParamsValidator;
 use J7\PowerCheckout\Domains\Invoice\Shared\Helpers\MetaKeys;
@@ -123,14 +124,15 @@ final class BlocksInvoiceIntegration {
 	}
 
 	/**
-	 * 取得 block 前端靜態設定（providers 清單 + nonce）
+	 * 取得 block 前端靜態設定（providers 清單、未填說明及 nonce）
 	 *
 	 * @return array<string, mixed>
 	 */
 	public static function get_block_data(): array {
 		return [
-			'providers' => self::get_enabled_providers(),
-			'nonce'     => \wp_create_nonce( 'wp_rest' ),
+			'providers'         => self::get_enabled_providers(),
+			'checkout_defaults' => ProviderRegister::get_checkout_defaults(),
+			'nonce'             => \wp_create_nonce( 'wp_rest' ),
 		];
 	}
 

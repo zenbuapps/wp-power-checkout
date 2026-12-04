@@ -11,42 +11,36 @@ import {
 	individuals,
 	invoiceTypes,
 } from '@/external/InvoiceApp/Shared/constants'
+import { DEFAULT_FORM, getSavedForm } from '@/external/InvoiceApp/Shared/form'
 import { TFormData } from '@/external/InvoiceApp/Shared/types'
 import { resolveErrorMessage, getNormalizedError } from '@/utils/error-code'
 
 const emit = defineEmits<{
 	close: []
+	saved: [form: TFormData]
 }>()
 
 const props = defineProps<{
 	dialogVisible: boolean
 }>()
 
-const active = ref(0)
-
 // Element Plus 表單 ref
 const formRef = ref()
-
-// 表單資料
-const DEFAULT_FORM: TFormData = {
-	provider: '', // 服務提供商
-	invoiceType: undefined, // 發票類型
-	individual: undefined, // 個人發票類型 雲端載具、手機條碼、自然人憑證
-	carrier: '', // 載具
-	moica: '', //自然人憑證
-	companyName: '',
-	companyId: '',
-	donateCode: '', // 捐贈碼
-}
 
 // 用副本建立 reactive，避免表單編輯時改到 DEFAULT_FORM 本身
 const form = reactive<TFormData>({ ...DEFAULT_FORM })
 
+const providers = appData?.invoice_providers ?? []
+const onlyProvider =
+	isAdmin || providers.length !== 1 ? undefined : providers[0]
+const firstStep = onlyProvider ? 1 : 0
+const active = ref(firstStep)
+
 const prev = () => {
-	if (active.value-- < 0) active.value = 0
+	active.value = Math.max(firstStep, active.value - 1)
 }
 const next = () => {
-	if (active.value++ > 2) active.value = 0
+	active.value = Math.min(2, active.value + 1)
 }
 
 const { mutate: issueInvoice, isPending } = useMutation({
@@ -61,12 +55,10 @@ const { mutate: issueInvoice, isPending } = useMutation({
 			'發行電子發票失敗',
 			resolveErrorMessage(normalized),
 			normalized?.raw_code ?? '',
-			err
+			err,
 		)
 	},
 })
-
-const providers = appData?.invoice_providers || []
 
 const handleIssue = async () => {
 	await formRef.value.validate((valid: boolean) => {
@@ -130,71 +122,15 @@ const handleIssue = async () => {
 				return
 			}
 
-			// 確認 input html tag name 為 input
-			if ('INPUT' !== (input?.tagName || '').toUpperCase()) {
+			if (!(input instanceof HTMLInputElement)) {
 				return
 			}
 
 			input.value = JSON.stringify(formObj)
+			emit('saved', { ...formObj })
 			emit('close')
-
-			//TODO 區塊結帳之後處理
 		})
 	})
-}
-
-const STRING_FIELDS = [
-	'carrier',
-	'moica',
-	'companyName',
-	'companyId',
-	'donateCode',
-] as const
-
-/**
- * 讀取結帳頁隱藏欄位中已儲存的發票資料
- * 只有結帳頁的 render id 是 input；後台 metabox 是 div，會回傳 null
- * 服務商已停用、發票種類不合法時視為無資料，讓顧客重新選擇
- */
-const getSavedForm = (): TFormData | null => {
-	const render_ids = appData?.render_ids || []
-	for (const id of render_ids) {
-		const input = document.getElementById(id)
-		if (!(input instanceof HTMLInputElement) || !input.value) {
-			continue
-		}
-
-		try {
-			const saved = JSON.parse(input.value)
-			const isValidProvider = providers.some(
-				(provider) => provider.id === saved?.provider
-			)
-			const isValidInvoiceType = invoiceTypes.some(
-				(item) => item.value === saved?.invoiceType
-			)
-			if (!isValidProvider || !isValidInvoiceType) {
-				return null
-			}
-
-			const savedForm: TFormData = {
-				...DEFAULT_FORM,
-				provider: saved.provider,
-				invoiceType: saved.invoiceType,
-				individual: individuals.some((item) => item.value === saved.individual)
-					? saved.individual
-					: undefined,
-			}
-			STRING_FIELDS.forEach((key) => {
-				if (typeof saved[key] === 'string') {
-					savedForm[key] = saved[key]
-				}
-			})
-			return savedForm
-		} catch {
-			return null
-		}
-	}
-	return null
 }
 
 // 每次開啟 dialog：有已儲存的發票資料就帶回並停在最後一步，否則重置表單
@@ -206,7 +142,8 @@ watch(
 		formRef.value?.resetFields()
 		const savedForm = getSavedForm()
 		Object.assign(form, savedForm ?? DEFAULT_FORM)
-		active.value = savedForm ? 2 : 0
+		if (onlyProvider) form.provider = onlyProvider.id
+		active.value = savedForm ? 2 : firstStep
 	},
 	{ immediate: true }
 )
@@ -244,12 +181,12 @@ const rules = reactive<FormRules<TFormData>>({
 
 <template>
 	<el-steps
-		:active="active"
+		:active="active - firstStep"
 		finish-status="finish"
 		align-center
 		class="pc-invoice-steps my-8"
 	>
-		<el-step title="選擇服務提供商" />
+		<el-step v-if="!onlyProvider" title="選擇服務提供商" />
 		<el-step title="選擇發票種類" />
 		<el-step title="填寫發票資料" />
 	</el-steps>
@@ -265,6 +202,7 @@ const rules = reactive<FormRules<TFormData>>({
 	>
 		<!-- 選擇發票服務提供商 -->
 		<el-form-item
+			v-if="!onlyProvider"
 			:class="{
 				'tw-hidden': active !== 0,
 			}"
@@ -396,7 +334,7 @@ const rules = reactive<FormRules<TFormData>>({
 	<div class="flex justify-between items-center">
 		<el-button
 			:class="{
-				'opacity-0': active === 0,
+				invisible: active === firstStep,
 			}"
 			@click="prev"
 			>上一步</el-button
