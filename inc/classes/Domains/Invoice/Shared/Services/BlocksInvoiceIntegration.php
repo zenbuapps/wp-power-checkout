@@ -59,6 +59,10 @@ final class BlocksInvoiceIntegration {
 
 		// 2 + 3 + 1b. ExtendSchema（cart extensions）+ update callback + 注入前端靜態設定
 		\add_action( 'woocommerce_blocks_loaded', [ __CLASS__, 'register_store_api' ] );
+		// 外掛載入順序不同時，WooCommerce 可能已經完成 Blocks 初始化。
+		if ( \did_action( 'woocommerce_blocks_loaded' ) && !\doing_action( 'woocommerce_blocks_loaded' ) ) {
+			self::register_store_api();
+		}
 
 		// 4. block 下單：把 session 暫存發票參數搬進 order meta
 		\add_action( 'woocommerce_store_api_checkout_order_processed', [ __CLASS__, 'save_block_checkout_meta' ], 10, 1 );
