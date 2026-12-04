@@ -246,11 +246,11 @@ const onSubmit = async () => {
 				/>
 				<div
 					v-if="item.key === 'checkout_two_column'"
-					class="w-full text-sm leading-relaxed text-gray-600"
+					class="w-full break-words text-sm leading-relaxed text-gray-600"
 				>
 					<p class="mt-1 mb-0">
 						到 WordPress「頁面」編輯結帳頁。若內容有
-						<code>[woocommerce_checkout]</code>，這個開關就適用於該傳統結帳頁。若使用 WooCommerce 的「結帳」區塊，則由區塊自己的兩欄版面顯示。
+						<code class="break-all">[woocommerce_checkout]</code>，這個開關才會套用。若使用 WooCommerce 的「結帳」區塊，則由區塊自己的兩欄版面顯示。
 					</p>
 					<p class="mt-1 mb-0">
 						啟用 woomp 的一頁式或兩頁式結帳、CheckoutWC 或 Fluid Checkout 時，預設使用這些外掛的版面。補付款與訂單完成頁也維持原版面。

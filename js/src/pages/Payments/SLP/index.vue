@@ -414,7 +414,7 @@ const webhookEvents = [
         >
             <TrimmedInput class="mb-4" v-model="form.signKey" clearable />
             <p>
-                通知網址（Webhook URL）：<code>{{ apiUrl }}/power-checkout/slp/webhook</code>
+                通知網址（Webhook URL）：<code class="break-all">{{ apiUrl }}/power-checkout/slp/webhook</code>
             </p>
             <details class="text-sm text-gray-500">
                 <summary class="cursor-pointer">工程師用：通知事件代碼（預設全開，通常不用設定）</summary>
