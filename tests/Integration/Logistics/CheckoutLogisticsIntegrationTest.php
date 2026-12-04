@@ -11,6 +11,7 @@ namespace Tests\Integration\Logistics;
 
 use Automattic\WooCommerce\StoreApi\Schemas\ExtendSchema;
 use Automattic\WooCommerce\StoreApi\StoreApi;
+use Automattic\WooCommerce\Utilities\OrderUtil;
 use J7\PowerCheckout\Domains\Checkout\Services\TwoColumnLayoutService;
 use J7\PowerCheckout\Domains\Logistics\Ecpay\Services\EcpayLogisticsProvider;
 use J7\PowerCheckout\Domains\Logistics\Ecpay\DTOs\EcpayLogisticsSettingsDTO;
@@ -164,12 +165,16 @@ final class CheckoutLogisticsIntegrationTest extends TestCase {
 	/**
 	 * @test
 	 * @group happy
+	 * @dataProvider order_storage_modes
 	 */
-	public function test_綠界共用結帳驗證門市並保留建單需要的暫存物流單號(): void {
+	public function test_綠界共用結帳驗證門市並保留建單需要的暫存物流單號( bool $hpos ): void {
+		$order_storage = static fn(): string => $hpos ? 'yes' : 'no';
+		\add_filter( 'pre_option_woocommerce_custom_orders_table_enabled', $order_storage );
 		\update_option( 'power_checkout_ecpay_shared_logistics', 'yes' );
 		$this->enable_provider( EcpayLogisticsProvider::ID, [ 'enabled_methods' => [ 'FAMI', 'HOME' ] ] );
 		EcpayLogisticsSettingsDTO::reset();
 		try {
+			$this->assertSame( $hpos, OrderUtil::custom_orders_table_usage_is_enabled() );
 			$provider = CheckoutLogisticsIntegration::find_provider( EcpayLogisticsProvider::ID );
 			$this->assertInstanceOf( ISupportsCheckoutStoreSelection::class, $provider );
 			$this->assertSame( [ 'FAMI' ], $provider->get_cvs_sub_types() );
@@ -202,16 +207,31 @@ final class CheckoutLogisticsIntegrationTest extends TestCase {
 			CheckoutLogisticsIntegration::validate_blocks( $order );
 			CheckoutLogisticsIntegration::save_order_meta( $order );
 
-			$meta = new LogisticsMetaKeys( \wc_get_order( $order->get_id() ) );
+			$fresh_order = \wc_get_order( $order->get_id() );
+			$meta        = new LogisticsMetaKeys( $fresh_order );
 			$this->assertSame( 'TEMP-123', $meta->get_temp_id() );
 			$this->assertSame( '123456', $meta->get_store_id() );
 			$this->assertSame( 'cod', $meta->get_payment_scenario() );
 			$this->assertSame( EcpayLogisticsProvider::ID, $meta->get_provider_id() );
 			$this->assertNull( CartLogisticsSession::get_selected_store() );
+
+			$shipment = $provider->create_shipment( $fresh_order );
+			$this->create_wc_order();
+			$this->assertSame( $order->get_id(), LogisticsMetaKeys::get_order_by_ref( $shipment['logistics_id'] )?->get_id() );
+			$this->assertNull( LogisticsMetaKeys::get_order_by_ref( 'unknown-logistics-ref' ) );
 		} finally {
+			\remove_filter( 'pre_option_woocommerce_custom_orders_table_enabled', $order_storage );
 			\delete_option( 'power_checkout_ecpay_shared_logistics' );
 			EcpayLogisticsSettingsDTO::reset();
 		}
+	}
+
+	/** @return array<string, array{bool}> WooCommerce 訂單儲存模式 */
+	public static function order_storage_modes(): array {
+		return [
+			'文章資料表' => [ false ],
+			'HPOS'  => [ true ],
+		];
 	}
 
 	/**
