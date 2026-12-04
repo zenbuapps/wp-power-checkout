@@ -17,11 +17,10 @@ const savedForm = ref(isAdmin ? null : getSavedForm())
 const checkoutDefaults = appData?.checkout_defaults ?? []
 const hasProviders = Boolean(appData?.invoice_providers?.length)
 
-const mask = (value?: string, visible = 0) => {
+const mask = (value: string | undefined, visible: number) => {
 	const chars = Array.from(value?.trim() ?? '')
 	if (!chars.length) return ''
-	const suffix =
-		visible > 0 && chars.length > visible ? chars.slice(-visible).join('') : ''
+	const suffix = chars.length > visible ? chars.slice(-visible).join('') : ''
 	return `••••${suffix}`
 }
 
@@ -53,9 +52,10 @@ const summary = computed(() => {
 					: saved.individual === EIndividual.MOICA
 						? mask(saved.moica, 3)
 						: ''
+			const detail = [label, identifier].filter(Boolean).join(' ')
 			return {
 				title: '個人發票',
-				details: [label, identifier].filter(Boolean),
+				details: detail ? [detail] : [],
 			}
 		}
 		default:
@@ -116,7 +116,11 @@ const handleCancel = () => {
 			</div>
 			<div class="pc-invoice-summary-copy" aria-live="polite">
 				<strong>{{ summary.title }}</strong>
-				<p v-if="summary.details.length">{{ summary.details.join(' · ') }}</p>
+				<p v-if="summary.details.length">
+					<span v-for="detail in summary.details" :key="detail">
+						{{ detail }}
+					</span>
+				</p>
 			</div>
 			<el-button
 				size="small"
@@ -190,5 +194,11 @@ const handleCancel = () => {
 
 .pc-invoice-defaults {
 	margin-top: 8px;
+}
+
+.pc-invoice-summary-copy p {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0 12px;
 }
 </style>
