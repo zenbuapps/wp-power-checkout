@@ -414,6 +414,7 @@ final class ProviderRegister {
 			'render_ids'        => self::get_render_ids(),
 			'is_admin'          => $is_admin,
 			'invoice_providers' => $invoice_providers_settings,
+			'checkout_defaults' => $is_admin ? [] : self::get_checkout_defaults(),
 			'is_issued'         => false,
 			'invoice_number'    => '',
 			'order'             => [],
@@ -454,6 +455,27 @@ final class ProviderRegister {
 	/** @return BaseSettingsDTO[] 取得 provider 設定 dtos */
 	public static function get_registered_provider_dtos(): array {
 		return \array_map( static fn( $class_name ) => BaseSettingsDTO::create( $class_name), self::$invoice_providers );
+	}
+
+	/**
+	 * 結帳未填發票資料時，各啟用中服務商的開立方式說明。
+	 *
+	 * @return list<string>
+	 */
+	public static function get_checkout_defaults(): array {
+		$descriptions = [
+			AmegoProvider::ID         => \__( '光貿：沿用訂單基本資料', 'power_checkout' ),
+			EcpayInvoiceProvider::ID  => \__( '綠界：個人雲端載具', 'power_checkout' ),
+			EzpayInvoiceProvider::ID  => \__( 'ezPay：B2C 雲端載具', 'power_checkout' ),
+			PaynowInvoiceProvider::ID => \__( 'PayNow：B2C 紙本發票', 'power_checkout' ),
+		];
+		$defaults     = [];
+		foreach ($descriptions as $id => $description) {
+			if (ProviderUtils::get_provider( $id ) instanceof IInvoiceService) {
+				$defaults[] = $description;
+			}
+		}
+		return $defaults;
 	}
 
 	/** @return array<string> 取得渲染的 ids */

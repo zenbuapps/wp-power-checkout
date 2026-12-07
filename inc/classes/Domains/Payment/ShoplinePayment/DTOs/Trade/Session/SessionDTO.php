@@ -50,7 +50,17 @@ final class SessionDTO extends DTO {
 	public static function create( array $args ): self {
 		$args['amount'] = Components\Amount::parse( $args['amount'] );
 		if ( isset( $args['paymentDetails'] ) && \is_array( $args['paymentDetails'] ) ) {
-			$args['paymentDetails'] = array_map( fn( $payment_detail ) => Components\PaymentDetail::parse( $payment_detail ), $args['paymentDetails'] );
+			$args['paymentDetails'] = \array_map(
+				static function ( mixed $payment_detail ): Components\PaymentDetail {
+					if ( !\is_array( $payment_detail ) ) {
+						throw new \UnexpectedValueException( 'SLP 結帳交易的付款明細格式不符' );
+					}
+					// 官方規格為 status，沙盒的查詢回應也會以 paymentStatus 提供相同值。
+					$payment_detail['status'] ??= $payment_detail['paymentStatus'] ?? '';
+					return Components\PaymentDetail::parse( $payment_detail );
+				},
+				$args['paymentDetails']
+			);
 		}
 
 		return new self($args);

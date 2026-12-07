@@ -10,10 +10,21 @@ import { EPaymentMethods } from '@/pages/Payments/SLP/Shared/enums'
 import Checkbox from '@/components/Checkbox/index.vue'
 import TrimmedInput from '@/components/TrimmedInput.vue'
 import { env } from '@/index'
+import merchantIdGuide from '../../../../../docs/images/slp-setup/merchant-id.jpg'
+import addApiKeyGuide from '../../../../../docs/images/slp-setup/add-api-key.jpg'
+import keyManagementGuide from '../../../../../docs/images/slp-setup/key-management.jpg'
+import webhookSignKeyGuide from '../../../../../docs/images/slp-setup/webhook-sign-key.jpg'
 
 const gatewayId = 'shopline_payment_redirect'
 const apiUrl = env.API_URL
 const isLocal = env.IS_LOCAL
+
+const credentialScreenshots = [
+    { src: merchantIdGuide, caption: '在「設定」查看特店 ID，再進入「開發者管理」。' },
+    { src: addApiKeyGuide, caption: '在「金鑰管理」點「新增金鑰」，建立 API Key。' },
+    { src: keyManagementGuide, caption: '在「金鑰管理」複製 Client Key 和 API Key，貼到下方對應欄位。' },
+    { src: webhookSignKeyGuide, caption: '在「Webhook 管理」點「新增 Webhook」，填入本站通知網址，再取得 Sign Key。' },
+]
 
 const { isPending, data } = useQuery({
     queryKey: ['settings', gatewayId],
@@ -351,12 +362,26 @@ const webhookEvents = [
             <template #title>取得方式：</template>
             <ol class="pl-4 my-1 list-decimal">
                 <li>登入 <a href="https://login.shoplinepayments.com/zh-Hant/signin/" target="_blank" rel="noopener noreferrer">SHOPLINE Payments 商家後台</a></li>
-                <li>點「設定 &gt; 開發者管理」</li>
-                <li>複製特店 ID、API Key、Client Key，貼到下方</li>
-                <li>把下方通知網址設定到後台，取得 Sign Key 貼到下方</li>
+                <li>在「設定」複製特店 ID，再進入「開發者管理」。</li>
+                <li>在「金鑰管理」新增或選擇 API Key，將 API Key 和 Client Key 貼到下方。</li>
+                <li>在「Webhook 管理」新增 Webhook，貼上本站通知網址，儲存後將這筆 Webhook 的 Sign Key 貼到下方。</li>
             </ol>
             <p class="my-1">※ 找不到「開發者管理」或設定處，請聯絡 SHOPLINE Payments 窗口。</p>
         </el-alert>
+
+        <details class="mb-4 rounded border border-gray-200 px-3 py-2 text-sm leading-relaxed">
+            <summary class="cursor-pointer font-medium">看後台截圖：特店 ID、金鑰和付款通知</summary>
+            <ol class="pl-5 mt-3 mb-0 list-decimal">
+                <li v-for="{ src, caption } in credentialScreenshots" :key="src" class="mb-3">
+                    <figure class="m-0">
+                        <figcaption class="mb-1">{{ caption }}</figcaption>
+                        <a :href="src" target="_blank" rel="noopener noreferrer" :aria-label="`另開大圖：${caption}`">
+                            <img :src="src" :alt="caption" width="1200" height="628" loading="lazy" class="block max-w-full h-auto rounded border border-gray-200" />
+                        </a>
+                    </figure>
+                </li>
+            </ol>
+        </details>
 
         <el-form-item :required="!isTestMode" prop="merchantId">
             <template #label>
@@ -389,7 +414,7 @@ const webhookEvents = [
         >
             <TrimmedInput class="mb-4" v-model="form.signKey" clearable />
             <p>
-                通知網址（Webhook URL）：<code>{{ apiUrl }}/power-checkout/slp/webhook</code>
+                通知網址（Webhook URL）：<code class="break-all">{{ apiUrl }}/power-checkout/slp/webhook</code>
             </p>
             <details class="text-sm text-gray-500">
                 <summary class="cursor-pointer">工程師用：通知事件代碼（預設全開，通常不用設定）</summary>
@@ -470,6 +495,17 @@ const webhookEvents = [
                 </el-checkbox>
             </el-checkbox-group>
         </el-form-item>
+
+        <details
+                class="mb-4 rounded border border-gray-200 px-3 py-2 text-sm leading-relaxed"
+        >
+            <summary class="cursor-pointer font-medium">為什麼結帳時沒有分期選項？</summary>
+            <ol class="pl-5 mt-2 mb-0 list-decimal">
+                <li>確認上方「允許的付款方式」已勾選要提供的信用卡或中租分期，並選好要提供的期數後儲存。</li>
+                <li>仍未顯示時，請提供此處使用的特店 ID 給 SHOPLINE Payments 窗口，確認該特店已開通對應的分期服務和期數。</li>
+                <li>確認開通後，以符合分期條件的訂單金額重新測試前台結帳。</li>
+            </ol>
+        </details>
 
         <el-form-item class="[&_.el-form-item\_\_content]:justify-center">
             <el-button :loading="isSavePending" type="primary" @click="onSubmit"

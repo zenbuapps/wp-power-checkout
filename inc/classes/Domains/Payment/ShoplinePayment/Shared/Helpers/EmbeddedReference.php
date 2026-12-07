@@ -90,6 +90,18 @@ final class EmbeddedReference {
 	}
 
 	/**
+	 * 驗證付款查詢的 reference，兼容以訂單 ID 作為 reference 的舊交易。
+	 *
+	 * @param \WC_Order $order 訂單。
+	 * @param string    $reference 特店訂單號。
+	 */
+	public static function matches_payment_reference( \WC_Order $order, string $reference ): bool {
+		return self::is_attempt_reference( $reference )
+		? self::belongs_to( $order, $reference )
+		: $reference === (string) $order->get_id();
+	}
+
+	/**
 	 * 新格式 reference 屬於哪張訂單（訂單 ID 必須等於格式內 ID，且 reference 在該訂單歷史內）
 	 *
 	 * @param string $reference referenceOrderId

@@ -32,6 +32,7 @@ final class ProviderRegister {
 	public static function register_hooks(): void {
 		Shared\Services\PaymentApiService::register_hooks();
 		Shared\Services\PaymentDispatchApiService::register_hooks();
+		ShoplinePayment\Managers\SlpReconcileJob::register_hooks();
 
 		\add_filter( 'woocommerce_payment_gateways', [ __CLASS__, 'add_method' ] );
 		\add_filter( 'option_woocommerce_gateway_order', [ __CLASS__, 'keep_slp_gateways_adjacent' ] );

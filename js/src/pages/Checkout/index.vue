@@ -80,7 +80,7 @@ const toggleGroups: { title: string; items: TToggleItem[] }[] = [
 				key: 'checkout_two_column',
 				label: '使用新版結帳頁（兩欄式）',
 				tooltip:
-					'左欄填寫帳單 / 收件 / 付款方式，右欄顯示訂單摘要與下單按鈕（桌機）；手機為單欄。僅支援傳統結帳（短代碼），區塊結帳不受影響。新安裝預設開啟；既有站升級後預設關閉（維持原本版面），可在此手動開啟',
+					'桌機左欄填寫帳單、收件與付款資料，右欄顯示訂單摘要與下單按鈕。手機維持單欄。新安裝預設開啟，既有站升級後可在這裡手動開啟。',
 			},
 		],
 	},
@@ -244,6 +244,18 @@ const onSubmit = async () => {
 					inactive-value="no"
 					:data-testid="`pc-checkout-${item.key}`"
 				/>
+				<div
+					v-if="item.key === 'checkout_two_column'"
+					class="w-full break-words text-sm leading-relaxed text-gray-600"
+				>
+					<p class="mt-1 mb-0">
+						到 WordPress「頁面」編輯結帳頁。若內容有
+						<code class="break-all">[woocommerce_checkout]</code>，這個開關才會套用。若使用 WooCommerce 的「結帳」區塊，則由區塊自己的兩欄版面顯示。
+					</p>
+					<p class="mt-1 mb-0">
+						啟用 woomp 的一頁式或兩頁式結帳、CheckoutWC 或 Fluid Checkout 時，預設使用這些外掛的版面。補付款與訂單完成頁也維持原版面。
+					</p>
+				</div>
 			</el-form-item>
 		</template>
 

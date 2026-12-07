@@ -40,7 +40,7 @@ import { registerPlugin } from '@wordpress/plugins'
 /** 本外掛發票在 WC Block / Store API 的 namespace（對齊後端 BlocksInvoiceIntegration::NAMESPACE） */
 const NAMESPACE = 'pc_invoice'
 
-/** 發票服務（後端 get_block_data 提供：已啟用的 amego / ecpay） */
+/** Blocks 表單支援選擇的發票服務（amego / ecpay） */
 type TProvider = { id: string; title: string }
 
 /** 後端 BlocksInvoiceIntegration::get_block_data() 提供的靜態設定 */
@@ -48,12 +48,16 @@ type TInvoiceBlockSettings = {
 	/** 已啟用的發票服務清單 */
 	providers?: TProvider[]
 
+	/** 所有已啟用服務商的未填寫開立方式 */
+	checkout_defaults?: string[]
+
 	/** wp_rest nonce（保留） */
 	nonce?: string
 }
 
 const settings: TInvoiceBlockSettings = getSetting(`${NAMESPACE}_data`, {})
 const providers: TProvider[] = settings.providers ?? []
+const checkoutDefaults = settings.checkout_defaults ?? []
 
 /** 表單欄位（對齊 classic TFormData） */
 type TInvoiceForm = {
@@ -237,33 +241,59 @@ const InvoiceForm = (): unknown => {
 		}
 	}
 
-	if (providers.length === 0) {
+	if (!providers.length && !checkoutDefaults.length) {
 		return null
 	}
 
-	const children: unknown[] = [
-		createElement(
-			'label',
-			{
-				key: 'toggle',
-				style: {
-					display: 'flex',
-					gap: '8px',
-					alignItems: 'center',
-					fontWeight: 600,
+	const children: unknown[] = []
+	if (providers.length) {
+		children.push(
+			createElement(
+				'label',
+				{
+					key: 'toggle',
+					style: {
+						display: 'flex',
+						gap: '8px',
+						alignItems: 'center',
+						fontWeight: 600,
+					},
 				},
-			},
-			createElement('input', {
-				type: 'checkbox',
-				checked: enabled,
-				onChange: (e: { target: { checked: boolean } }) =>
-					toggleEnabled(e.target.checked),
-			}),
-			__('開立電子發票', 'power_checkout')
-		),
-	]
+				createElement('input', {
+					type: 'checkbox',
+					checked: enabled,
+					onChange: (e: { target: { checked: boolean } }) =>
+						toggleEnabled(e.target.checked),
+				}),
+				__('開立電子發票', 'power_checkout'),
+			),
+		)
+	}
 
-	if (enabled) {
+	if ((!enabled || !providers.length) && checkoutDefaults.length) {
+		children.push(
+			createElement(
+				'p',
+				{
+					key: 'defaults',
+					className: 'pc-invoice-defaults',
+					style: {
+						margin: providers.length ? '8px 0 0' : 0,
+						fontSize: '13px',
+						lineHeight: 1.55,
+					},
+				},
+				__(
+					'若未填寫，符合商家的開立條件時，將依下列方式開立：',
+					'power_checkout',
+				),
+				checkoutDefaults.join('；'),
+				__('。', 'power_checkout'),
+			),
+		)
+	}
+
+	if (enabled && providers.length) {
 		// 發票服務（多家才顯示）
 		if (providers.length > 1) {
 			children.push(
