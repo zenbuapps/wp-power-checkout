@@ -27,6 +27,7 @@ declare(strict_types=1);
 
 namespace J7\PowerCheckout\Domains\Invoice\Shared\Services;
 
+use J7\PowerCheckout\Domains\Invoice\ProviderRegister;
 use J7\PowerCheckout\Domains\Invoice\Shared\Helpers\CartInvoiceSession;
 use J7\PowerCheckout\Domains\Invoice\Shared\Helpers\InvoiceParamsValidator;
 use J7\PowerCheckout\Domains\Invoice\Shared\Helpers\MetaKeys;
@@ -58,6 +59,10 @@ final class BlocksInvoiceIntegration {
 
 		// 2 + 3 + 1b. ExtendSchema（cart extensions）+ update callback + 注入前端靜態設定
 		\add_action( 'woocommerce_blocks_loaded', [ __CLASS__, 'register_store_api' ] );
+		// 外掛載入順序不同時，WooCommerce 可能已經完成 Blocks 初始化。
+		if ( \did_action( 'woocommerce_blocks_loaded' ) && !\doing_action( 'woocommerce_blocks_loaded' ) ) {
+			self::register_store_api();
+		}
 
 		// 4. block 下單：把 session 暫存發票參數搬進 order meta
 		\add_action( 'woocommerce_store_api_checkout_order_processed', [ __CLASS__, 'save_block_checkout_meta' ], 10, 1 );
@@ -71,8 +76,8 @@ final class BlocksInvoiceIntegration {
 	 * @return void
 	 */
 	public static function register_asset_data(): void {
-		$registry_class = '\Automattic\WooCommerce\Blocks\Package';
-		$asset_class    = '\Automattic\WooCommerce\Blocks\Assets\AssetDataRegistry';
+		$registry_class = \Automattic\WooCommerce\Blocks\Package::class;
+		$asset_class    = \Automattic\WooCommerce\Blocks\Assets\AssetDataRegistry::class;
 		if (!\class_exists( $registry_class ) || !\class_exists( $asset_class )) {
 			return;
 		}
@@ -123,14 +128,15 @@ final class BlocksInvoiceIntegration {
 	}
 
 	/**
-	 * 取得 block 前端靜態設定（providers 清單 + nonce）
+	 * 取得 block 前端靜態設定（providers 清單、未填說明及 nonce）
 	 *
 	 * @return array<string, mixed>
 	 */
 	public static function get_block_data(): array {
 		return [
-			'providers' => self::get_enabled_providers(),
-			'nonce'     => \wp_create_nonce( 'wp_rest' ),
+			'providers'         => self::get_enabled_providers(),
+			'checkout_defaults' => ProviderRegister::get_checkout_defaults(),
+			'nonce'             => \wp_create_nonce( 'wp_rest' ),
 		];
 	}
 

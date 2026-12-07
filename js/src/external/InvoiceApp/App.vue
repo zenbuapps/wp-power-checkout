@@ -1,16 +1,67 @@
 <script setup lang="ts">
 import { Tickets } from '@element-plus/icons-vue'
 import { useMutation } from '@tanstack/vue-query'
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 
 import apiClient from '@/api'
 import { resolveErrorMessage, getNormalizedError } from '@/utils/error-code'
 
 import Steps from './Steps/index.vue'
+import { EIndividual, EInvoiceType, individuals } from './Shared/constants'
+import { getSavedForm } from './Shared/form'
 
 import { appData, isAdmin, MAPPER } from './index'
 
 const dialogVisible = ref(false)
+const savedForm = ref(isAdmin ? null : getSavedForm())
+const checkoutDefaults = appData?.checkout_defaults ?? []
+const hasProviders = Boolean(appData?.invoice_providers?.length)
+
+const mask = (value: string | undefined, visible: number) => {
+	const chars = Array.from(value?.trim() ?? '')
+	if (!chars.length) return ''
+	const suffix = chars.length > visible ? chars.slice(-visible).join('') : ''
+	return `••••${suffix}`
+}
+
+const summary = computed(() => {
+	const saved = savedForm.value
+	switch (saved?.invoiceType) {
+		case EInvoiceType.COMPANY:
+			return {
+				title: '公司發票',
+				details: [
+					saved.companyName?.trim()
+						? `公司名稱 ${mask(saved.companyName, 2)}`
+						: '',
+					saved.companyId?.trim() ? `統一編號 ${mask(saved.companyId, 3)}` : '',
+				].filter(Boolean),
+			}
+		case EInvoiceType.DONATE:
+			return {
+				title: '捐贈發票',
+				details: saved.donateCode ? [`捐贈碼 ${saved.donateCode}`] : [],
+			}
+		case EInvoiceType.INDIVIDUAL: {
+			const label = individuals.find(
+				(item) => item.value === saved.individual,
+			)?.label
+			const identifier =
+				saved.individual === EIndividual.BARCODE
+					? mask(saved.carrier, 3)
+					: saved.individual === EIndividual.MOICA
+						? mask(saved.moica, 3)
+						: ''
+			const detail = [label, identifier].filter(Boolean).join(' ')
+			return {
+				title: '個人發票',
+				details: detail ? [detail] : [],
+			}
+		}
+		default:
+			return null
+	}
+})
 
 const { mutate: cancelInvoice, isPending: isCanceling } = useMutation({
 	mutationFn: async (orderId: string) =>
@@ -24,7 +75,7 @@ const { mutate: cancelInvoice, isPending: isCanceling } = useMutation({
 			'作廢電子發票失敗',
 			resolveErrorMessage(normalized),
 			normalized?.raw_code ?? '',
-			err
+			err,
 		)
 	},
 })
@@ -43,7 +94,7 @@ const handleCancel = () => {
 		<el-icon><Tickets /></el-icon>
 		<span>發票號碼：{{ appData?.invoice_number }}</span>
 	</div>
-	<div class="flex justify-between items-center">
+	<div v-if="isAdmin" class="flex justify-between items-center">
 		<el-button
 			v-if="isAdmin && appData?.is_issued"
 			type="danger"
@@ -58,6 +109,36 @@ const handleCancel = () => {
 			>{{ MAPPER.ISSUE_INVOICE }}</el-button
 		>
 	</div>
+	<div v-else-if="hasProviders" class="pc-invoice-checkout">
+		<div v-if="summary" class="pc-invoice-summary">
+			<div class="pc-invoice-summary-icon" aria-hidden="true">
+				<el-icon><Tickets /></el-icon>
+			</div>
+			<div class="pc-invoice-summary-copy" aria-live="polite">
+				<strong>{{ summary.title }}</strong>
+				<p v-if="summary.details.length">
+					<span v-for="detail in summary.details" :key="detail">
+						{{ detail }}
+					</span>
+				</p>
+			</div>
+			<el-button
+				size="small"
+				aria-label="修改發票資訊"
+				@click="dialogVisible = true"
+				>修改</el-button
+			>
+		</div>
+		<template v-else>
+			<el-button type="primary" @click="dialogVisible = true">
+				{{ MAPPER.ISSUE_INVOICE }}
+			</el-button>
+			<p v-if="checkoutDefaults.length" class="pc-invoice-defaults">
+				若未填寫，符合商家的開立條件時，將依下列方式開立：
+				{{ checkoutDefaults.join('；') }}。
+			</p>
+		</template>
+	</div>
 
 	<el-dialog
 		v-model="dialogVisible"
@@ -67,8 +148,57 @@ const handleCancel = () => {
 		:z-index="999999"
 		class="p-4 sm:p-8"
 	>
-		<Steps :dialog-visible="dialogVisible" @close="dialogVisible = false" />
+		<Steps
+			:dialog-visible="dialogVisible"
+			@saved="savedForm = $event"
+			@close="dialogVisible = false"
+		/>
 	</el-dialog>
 </template>
 
-<style scoped></style>
+<style scoped>
+.pc-invoice-summary {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr) auto;
+	align-items: center;
+	gap: 10px;
+	padding: 12px;
+	border: 1px solid var(--el-border-color);
+	border-radius: 10px;
+	background: var(--el-fill-color-light);
+}
+
+.pc-invoice-summary-icon {
+	display: grid;
+	place-items: center;
+	width: 32px;
+	height: 32px;
+	border-radius: 8px;
+	background: var(--el-color-primary-light-9);
+	color: var(--el-color-primary);
+}
+
+.pc-invoice-summary-copy strong {
+	font-size: 14px;
+	color: var(--el-text-color-primary);
+}
+
+.pc-invoice-summary-copy p,
+.pc-invoice-defaults {
+	margin: 4px 0 0;
+	font-size: 13px;
+	line-height: 1.55;
+	color: var(--el-text-color-regular);
+	overflow-wrap: anywhere;
+}
+
+.pc-invoice-defaults {
+	margin-top: 8px;
+}
+
+.pc-invoice-summary-copy p {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0 12px;
+}
+</style>
