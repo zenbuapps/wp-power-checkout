@@ -25,6 +25,33 @@ final class TokenManager {
 	public static function register_hooks(): void {
 		\add_action( 'power_checkout_payuni_payment_settled', [ __CLASS__, 'handle_settled' ], 10, 2 );
 		\add_filter( 'power_checkout_payuni_expected_amount', [ __CLASS__, 'filter_expected_amount' ], 10, 2 );
+		\add_filter( 'wc_subscriptions_object_data', [ __CLASS__, 'filter_copied_meta' ], 10, 4 );
+	}
+
+	/**
+	 * WooCommerce Subscriptions 複製 meta（首期單 → 訂閱、訂閱 → 續訂單）時，排除每次付款嘗試專屬的 meta
+	 *
+	 * 只處理本付款方式的物件，其他付款方式的複製行為不變。
+	 *
+	 * @param mixed     $data        要複製的 meta（meta_key => value）
+	 * @param mixed     $to_object   複製目標
+	 * @param mixed     $from_object 複製來源
+	 * @param mixed     $copy_type   subscription / parent / renewal_order / resubscribe_order
+	 * @return mixed
+	 */
+	public static function filter_copied_meta( mixed $data, mixed $to_object = null, mixed $from_object = null, mixed $copy_type = '' ): mixed {
+		if ( ! \is_array( $data ) ) {
+			return $data;
+		}
+		$ours = static fn ( mixed $object ): bool => $object instanceof \WC_Order && PayuniSubscriptionGateway::ID === $object->get_payment_method();
+		if ( ! $ours( $from_object ) && ! $ours( $to_object ) ) {
+			return $data;
+		}
+		$excluded = PayuniSubscriptionMetaKeys::NOT_COPYABLE;
+		if ( 'subscription' !== $copy_type ) {
+			$excluded = [ ...$excluded, ...PayuniSubscriptionMetaKeys::SUBSCRIPTION_ONLY ];
+		}
+		return \array_diff_key( $data, \array_flip( $excluded ) );
 	}
 
 	/**

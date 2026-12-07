@@ -120,6 +120,7 @@ Memory mode router (`createMemoryHistory`):
 /payments/shopline_payment_embedded     → SLP Embedded settings (js/src/pages/Payments/ShoplineEmbedded/index.vue)
 /payments/tcat_pay                      → 黑貓PAY settings (js/src/pages/Payments/TcatPay/index.vue)
 /payments/linepay                       → LINE Pay direct settings (js/src/pages/Payments/Linepay/index.vue)
+/payments/payuni_subscription           → PAYUNi 定期定額 settings (js/src/pages/Payments/PayuniSubscription/index.vue)
 /logistics                              → Logistics list (js/src/pages/Logistics/index.vue)
 /logistics/ecpay_logistics              → ECPay Logistics settings (js/src/pages/Logistics/Ecpay/index.vue)
 /logistics/paynow_logistics             → PayNow Logistics settings (js/src/pages/Logistics/Paynow/index.vue)

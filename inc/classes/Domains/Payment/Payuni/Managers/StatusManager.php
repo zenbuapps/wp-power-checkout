@@ -132,7 +132,7 @@ final class StatusManager {
 		$meta_keys->settle_trade_no( (string) ( $this->inner_payload['MerTradeNo'] ?? '' ) );
 
 		$this->order->add_order_note(
-			WP::array_to_html( $this->inner_payload, [ 'title' => 'PAYUNi 付款成功通知' ] )
+			WP::array_to_html( self::mask_note_payload( $this->inner_payload ), [ 'title' => 'PAYUNi 付款成功通知' ] )
 		);
 
 		$trade_no = (string) ( $this->inner_payload['TradeNo'] ?? '' );
@@ -275,5 +275,18 @@ final class StatusManager {
 		}
 
 		return \hash_equals( $settings_mer_id, $notify_mer_id );
+	}
+
+	/**
+	 * 訂單備註用：遮蔽信用卡 Token（CreditHash 搭配商店金鑰即可扣款，不可明文出現在備註）
+	 *
+	 * @param array<string, mixed> $payload 內層資料
+	 * @return array<string, mixed>
+	 */
+	private static function mask_note_payload( array $payload ): array {
+		if ( isset( $payload['CreditHash'] ) && \is_scalar( $payload['CreditHash'] ) && '' !== (string) $payload['CreditHash'] ) {
+			$payload['CreditHash'] = '****' . \substr( (string) $payload['CreditHash'], -4 );
+		}
+		return $payload;
 	}
 }

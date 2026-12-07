@@ -33,6 +33,32 @@ final class PayuniSubscriptionMetaKeys {
 	public const TOKEN_CREDIT_TOKEN      = '_pc_payuni_credit_token';
 
 	/**
+	 * 每次付款嘗試專屬、不可被 WooCommerce Subscriptions 從首期單 → 訂閱 → 續訂單複製的 meta
+	 *
+	 * 交易編號歷史若被複製，Notify / 查詢依編號找單會對到錯的訂單；綁卡旗標被複製會讓續訂單重跑綁卡。
+	 */
+	public const NOT_COPYABLE = [
+		'_pc_payuni_trade_no',
+		'_pc_payuni_trade_no_history',
+		'_pc_payuni_redirect_pending',
+		'_pc_payuni_payment_detail',
+		'_pc_payuni_payment_info',
+		'_pc_payuni_capture_status',
+		self::BIND_PENDING,
+		self::BIND_AMOUNT,
+		self::CHARGE_STARTED_AT,
+		self::CHARGE_UNKNOWN,
+		self::RECONCILE_ROUND,
+		self::TOKEN_CREDIT_TOKEN,
+	];
+
+	/** 只留在訂閱、不複製到續訂 / 重新訂閱單的 meta */
+	public const SUBSCRIPTION_ONLY = [
+		self::SUB_LEGACY_CREDIT_TOKEN,
+		self::SUB_MIGRATED_FROM,
+	];
+
+	/**
 	 * 0 元首期綁卡授權金額（0 = 不是綁卡單）
 	 *
 	 * @param \WC_Order $order 訂單

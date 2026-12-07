@@ -295,6 +295,11 @@ final class PayuniSubscriptionTest extends TestCase {
 		$this->assertSame( 'buyer@example.com', $token->get_meta( PayuniSubscriptionMetaKeys::TOKEN_CREDIT_TOKEN ) );
 		$this->assertSame( $token_id, (int) $this->fresh( $sub )->get_meta( PayuniSubscriptionMetaKeys::SUB_TOKEN_ID ) );
 		$this->assertSame( '', $order->get_meta( PayuniSubscriptionMetaKeys::BIND_PENDING ) );
+
+		// CreditHash 不可明文出現在訂單備註
+		foreach ( \wc_get_order_notes( [ 'order_id' => $order->get_id() ] ) as $note ) {
+			$this->assertStringNotContainsString( self::CREDIT_HASH, $note->content );
+		}
 	}
 
 	/**
@@ -384,6 +389,31 @@ final class PayuniSubscriptionTest extends TestCase {
 				'HashInfo'    => $this->crypto->hash_info( $encrypt_info ),
 			]
 		);
+	}
+
+	/**
+	 * @group security
+	 */
+	public function test_WCS複製meta時排除交易編號與綁卡旗標_其他付款方式不受影響(): void {
+		$from = $this->create_renewal_order( 0, 300 );
+		$data = [
+			'_pc_payuni_trade_no'                          => 'PCU1_1',
+			'_pc_payuni_trade_no_history'                  => 'PCU1_1',
+			PayuniSubscriptionMetaKeys::BIND_PENDING       => 'yes',
+			PayuniSubscriptionMetaKeys::SUB_TOKEN_ID       => '13',
+			PayuniSubscriptionMetaKeys::SUB_MIGRATED_FROM  => 'payuni-credit-subscription-v3',
+			'_billing_email'                               => 'buyer@example.com',
+		];
+		$to = \wc_create_order();
+
+		$sub_copy = TokenManager::filter_copied_meta( $data, $to, $from, 'subscription' );
+		$this->assertSame( [ PayuniSubscriptionMetaKeys::SUB_TOKEN_ID, PayuniSubscriptionMetaKeys::SUB_MIGRATED_FROM, '_billing_email' ], \array_keys( $sub_copy ) );
+
+		$renewal_copy = TokenManager::filter_copied_meta( $data, $to, $from, 'renewal_order' );
+		$this->assertSame( [ PayuniSubscriptionMetaKeys::SUB_TOKEN_ID, '_billing_email' ], \array_keys( $renewal_copy ) );
+
+		$from->set_payment_method( 'bacs' );
+		$this->assertSame( $data, TokenManager::filter_copied_meta( $data, $to, $from, 'renewal_order' ) );
 	}
 
 	// endregion

@@ -81,6 +81,9 @@ final class MigrateCommand {
 		\WP_CLI\Utils\format_items( 'table', $rows, [ 'subscription', 'customer', 'from', 'token', 'result' ] );
 		if ( ! $apply ) {
 			\WP_CLI::log( '以上為預覽，加 --yes 才會真的改付款方式。' );
+			if ( LegacyMigrationManager::is_woomp_gateway_active() ) {
+				\WP_CLI::warning( 'woomp 的 PAYUNi 定期定額付款方式仍在運作，執行 --yes 前請先停用它（避免兩邊同時續扣）' );
+			}
 		}
 	}
 }

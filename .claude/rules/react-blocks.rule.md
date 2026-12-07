@@ -27,6 +27,7 @@ inc/assets/blocks/
   shopline_payment_embedded.tsx    # Active -- SLP embedded gateway (description only; the SDK mounts later on order-received via the Vue bundle `MountShoplineEmbedded()`, not in the block)
   tcat_pay.tsx                     # Active -- 黑貓PAY; sub-method select (credit / cvs_ibon / atm) via hooks from `@wordpress/element`; disables methods above the per-method limit (UX only, backend re-validates); value returned in onPaymentSetup paymentMethodData `pc_tcat_pay_method` (data from `tcat_pay_data.methods`)
   linepay.tsx                      # Active -- LINE Pay direct (api-redirect; description only, plain registerPaymentMethod pattern)
+  payuni_subscription.tsx          # Active -- PAYUNi 信用卡定期定額 (form-redirect; description only, showSavedCards false)
   pc_logistics.tsx                 # Active -- NOT a payment method: shared logistics store picker for providers implementing ISupportsCheckoutStoreSelection (payuni_logistics); ExperimentalOrderShippingPackages slot fill; settings from window.pcLogistics (wp_localize_script), selected store from cart.extensions['pc_logistics']
   pc_free_shipping_hint.tsx        # Active -- NOT a payment method: free-shipping hint (registerPlugin + ExperimentalOrderMeta slot fill; data from Store API extension power-checkout.free_shipping_hint)
   types/types.d.ts                 # Shared type declarations
