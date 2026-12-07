@@ -20,7 +20,11 @@ declare(strict_types=1);
 
 namespace J7\PowerCheckout\Domains\Logistics\Shared\Services;
 
+use J7\PowerCheckout\Domains\Logistics\Ecpay\DTOs\EcpayLogisticsSettingsDTO;
+use J7\PowerCheckout\Domains\Logistics\Ecpay\Services\EcpayLogisticsProvider;
+use J7\PowerCheckout\Domains\Logistics\Shared\Enums\LogisticsStatus;
 use J7\PowerCheckout\Domains\Logistics\Shared\Enums\ShippingState;
+use J7\PowerCheckout\Domains\Logistics\Shared\Helpers\LogisticsMetaKeys;
 use J7\PowerCheckout\Domains\Logistics\Shared\Interfaces\ILogisticsProvider;
 use J7\PowerCheckout\Plugin;
 use J7\PowerCheckout\Shared\Utils\ProviderUtils;
@@ -68,7 +72,7 @@ final class ShipmentStatusPoller {
 	 * @return void
 	 */
 	public static function schedule( \WC_Order $order, string $provider_id ): void {
-		if (!self::is_enabled( $provider_id ) || '' !== (string) $order->get_meta( self::PUSH_META )) {
+		if (!self::is_enabled( $provider_id ) || self::should_stop( $order, $provider_id )) {
 			return;
 		}
 		$order->update_meta_data( self::STARTED_META, (string) \time() );
@@ -76,7 +80,7 @@ final class ShipmentStatusPoller {
 		$order->update_meta_data( self::FAILURES_META, '0' );
 		$order->save_meta_data();
 
-		self::enqueue( $order->get_id(), $provider_id, self::interval_seconds( $provider_id, 0 ) );
+		self::enqueue( $order, $provider_id, self::interval_seconds( $provider_id, 0 ) );
 	}
 
 	/**
@@ -90,10 +94,21 @@ final class ShipmentStatusPoller {
 			$order->update_meta_data( self::PUSH_META, (string) \time() );
 			$order->save_meta_data();
 		}
+		foreach ( self::provider_ids_of( $order ) as $provider_id ) {
+			self::stop( $order, $provider_id );
+		}
+	}
+
+	/**
+	 * 取消指定物流商的待執行查詢。
+	 *
+	 * @param \WC_Order $order       訂單
+	 * @param string    $provider_id 物流 provider id
+	 * @return void
+	 */
+	public static function stop( \WC_Order $order, string $provider_id ): void {
 		if (\function_exists( 'as_unschedule_all_actions' )) {
-			foreach ( self::provider_ids_of( $order ) as $provider_id ) {
-				\as_unschedule_all_actions( self::HOOK, self::args( $order->get_id(), $provider_id ), self::GROUP );
-			}
+			\as_unschedule_all_actions( self::HOOK, self::args( $order->get_id(), $provider_id ), self::GROUP );
 		}
 	}
 
@@ -115,7 +130,7 @@ final class ShipmentStatusPoller {
 		}
 
 		// 推播已在更新貨態 / 關閉自動查詢 → 停
-		if ('' !== (string) $order->get_meta( self::PUSH_META ) || !self::is_enabled( $provider_id )) {
+		if (self::should_stop( $order, $provider_id ) || !self::is_enabled( $provider_id )) {
 			return;
 		}
 
@@ -133,10 +148,14 @@ final class ShipmentStatusPoller {
 		}
 
 		$round = (int) $order->get_meta( self::ROUND_META );
+		$ref   = EcpayLogisticsProvider::ID === $provider_id ? ( new LogisticsMetaKeys( $order ) )->get_ref() : null;
 
 		try {
 			$result = $provider->query_shipment( $order );
 		} catch ( \Throwable $e ) {
+			if (self::should_stop( $order, $provider_id ) || self::shipment_replaced( $order, $ref )) {
+				return;
+			}
 			$failures = (int) $order->get_meta( self::FAILURES_META ) + 1;
 			$order->update_meta_data( self::FAILURES_META, (string) $failures );
 			$order->save_meta_data();
@@ -144,7 +163,7 @@ final class ShipmentStatusPoller {
 				$order->add_order_note( \sprintf( '自動查詢物流狀態連續失敗 %1$d 次，已停止：%2$s', $failures, $e->getMessage() ) );
 				return;
 			}
-			self::enqueue( $order_id, $provider_id, self::interval_seconds( $provider_id, $round ) );
+			self::enqueue( $order, $provider_id, self::interval_seconds( $provider_id, $round ) );
 			return;
 		}
 
@@ -159,15 +178,20 @@ final class ShipmentStatusPoller {
 		if (!$order instanceof \WC_Order) {
 			return;
 		}
+		$should_stop = self::should_stop( $order, $provider_id );
+		if (self::shipment_replaced( $order, $ref )) {
+			return;
+		}
 		$order->update_meta_data( self::FAILURES_META, '0' );
 		$order->update_meta_data( self::ROUND_META, (string) ( $round + 1 ) );
 		$order->save_meta_data();
 
-		if ($state->is_terminal()) {
+		if ($state->is_terminal() || $should_stop) {
+			self::stop( $order, $provider_id );
 			return;
 		}
 
-		self::enqueue( $order_id, $provider_id, self::interval_seconds( $provider_id, $round + 1 ) );
+		self::enqueue( $order, $provider_id, self::interval_seconds( $provider_id, $round + 1 ) );
 	}
 
 	// region 設定
@@ -182,7 +206,11 @@ final class ShipmentStatusPoller {
 		if ('' === $provider_id || !ProviderUtils::is_enabled( $provider_id )) {
 			return false;
 		}
-		return 'no' !== (string) ProviderUtils::get_option( $provider_id, 'status_polling' );
+		$setting = (string) ProviderUtils::get_option( $provider_id, 'status_polling' );
+		if (EcpayLogisticsProvider::ID === $provider_id && '' === $setting) {
+			return EcpayLogisticsSettingsDTO::uses_shared_flow();
+		}
+		return 'no' !== $setting;
 	}
 
 	/**
@@ -232,6 +260,37 @@ final class ShipmentStatusPoller {
 	// region helpers
 
 	/**
+	 * 已送出查詢後換單時，保留新物流單的排程。
+	 *
+	 * @param \WC_Order   $order 訂單（已重讀 meta）
+	 * @param string|null $ref   開始查詢時的綠界物流單號
+	 * @return bool 是否已換單
+	 */
+	private static function shipment_replaced( \WC_Order $order, ?string $ref ): bool {
+		return null !== $ref && $ref !== ( new LogisticsMetaKeys( $order ) )->get_ref();
+	}
+
+	/**
+	 * 重讀訂單 meta 以涵蓋網路查詢期間收到的推播。
+	 *
+	 * @phpstan-impure
+	 * @param \WC_Order $order       訂單
+	 * @param string    $provider_id 物流 provider id
+	 * @return bool 是否停止查詢
+	 */
+	private static function should_stop( \WC_Order $order, string $provider_id ): bool {
+		$order->read_meta_data( true );
+		if ('' !== (string) $order->get_meta( self::PUSH_META )) {
+			return true;
+		}
+		if (EcpayLogisticsProvider::ID !== $provider_id) {
+			return false;
+		}
+		$meta = new LogisticsMetaKeys( $order );
+		return LogisticsStatus::to_unified_state( $meta->get_status(), $meta->get_sub_type() )->is_terminal();
+	}
+
+	/**
 	 * Action Scheduler args
 	 *
 	 * @param int    $order_id    訂單 ID
@@ -248,18 +307,22 @@ final class ShipmentStatusPoller {
 	/**
 	 * 排一次查詢（同一張單只保留一個待執行排程）
 	 *
-	 * @param int    $order_id    訂單 ID
-	 * @param string $provider_id provider id
-	 * @param int    $delay       秒
+	 * @param \WC_Order $order       訂單
+	 * @param string    $provider_id provider id
+	 * @param int       $delay       秒
 	 * @return void
 	 */
-	private static function enqueue( int $order_id, string $provider_id, int $delay ): void {
+	private static function enqueue( \WC_Order $order, string $provider_id, int $delay ): void {
 		if (!\function_exists( 'as_schedule_single_action' ) || !\function_exists( 'as_unschedule_all_actions' )) {
 			return;
 		}
-		$args = self::args( $order_id, $provider_id );
+		$args = self::args( $order->get_id(), $provider_id );
 		\as_unschedule_all_actions( self::HOOK, $args, self::GROUP );
 		\as_schedule_single_action( \time() + $delay, self::HOOK, $args, self::GROUP );
+		// 若推播剛好落在排程建立前，補取消這個新排程。
+		if (self::should_stop( $order, $provider_id )) {
+			self::stop( $order, $provider_id );
+		}
 	}
 
 	/**

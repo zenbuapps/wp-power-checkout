@@ -29,14 +29,31 @@ use J7\PowerCheckout\Domains\Logistics\Shared\DTOs\LogisticsProviderMetaDTO;
 use J7\PowerCheckout\Domains\Logistics\Shared\DTOs\ShipmentCapabilitiesDTO;
 use J7\PowerCheckout\Domains\Logistics\Shared\Enums\DeliveryMethod;
 use J7\PowerCheckout\Domains\Logistics\Shared\Interfaces\ILogisticsProvider;
+use J7\PowerCheckout\Domains\Logistics\Shared\Interfaces\ISupportsCheckoutStoreSelection;
+use J7\PowerCheckout\Domains\Logistics\Shared\Services\ShipmentStatusPoller;
 use J7\PowerCheckout\Shared\Abstracts\BaseService;
 use J7\PowerCheckout\Shared\Utils\ProviderUtils;
 
 /** 綠界全方位物流 v2 服務提供者 */
-final class EcpayLogisticsProvider extends BaseService implements ILogisticsProvider {
+final class EcpayLogisticsProvider extends BaseService implements ILogisticsProvider, ISupportsCheckoutStoreSelection {
 	use \J7\WpUtils\Traits\SingletonTrait;
 
 	public const ID = 'ecpay_logistics';
+
+	/** @return string 結帳運送方式 ID */
+	public function get_checkout_shipping_method_id(): string {
+		return WC_EcpayLogisticsShipping::METHOD_ID;
+	}
+
+	/** @return array<int, string> 已啟用且需要選門市的子類型 */
+	public function get_cvs_sub_types(): array {
+		return \array_values(
+			\array_intersect(
+				$this->get_supported_methods(),
+				[ LogisticsSubType::FAMI->value, LogisticsSubType::UNIMART->value, LogisticsSubType::HILIFE->value ]
+			)
+		);
+	}
 
 	/**
 	 * 記錄 log
@@ -174,12 +191,16 @@ final class EcpayLogisticsProvider extends BaseService implements ILogisticsProv
 			);
 		}
 
+		// 自訂 REST 端點不會自動載入 WooCommerce 購物車。
+		if (null === self::get_wc_cart()) {
+			\wc_load_cart();
+		}
 		// 產生並綁定 cart 級選店權杖（存入 WC session + 建立 token→customer_id 索引）
 		$token = \J7\PowerCheckout\Domains\Logistics\Shared\Helpers\CartLogisticsSession::issue_token();
 
 		// 商品金額 / 名稱由購物車取得（下單前無訂單）
-		$total      = $this->get_cart_total();
 		$goods_name = $this->get_cart_goods_name();
+		$total      = $this->get_cart_total();
 
 		$is_collection = LogisticsPaymentScenario::COD->value === $scenario;
 
@@ -271,24 +292,34 @@ final class EcpayLogisticsProvider extends BaseService implements ILogisticsProv
 	 */
 	public function parse_store_selection( array $raw ): array {
 		$result_data = (string) ( $raw['ResultData'] ?? '' );
+		$settings    = EcpayLogisticsSettingsDTO::instance();
+		$envelope    = \json_decode( $result_data, true );
+		if (\is_array( $envelope ) || isset( $raw['Data'] )) {
+			$envelope = \is_array( $envelope ) ? $envelope : $raw;
+			if (1 !== (int) ( $envelope['TransCode'] ?? 0 ) || $settings->get_active_merchant_id() !== (string) ( $envelope['MerchantID'] ?? '' )) {
+				throw new \Exception( \__( '選店回傳的傳輸狀態或商家編號錯誤', 'power_checkout' ) );
+			}
+			$result_data = (string) ( $envelope['Data'] ?? '' );
+		}
 		if ('' === \trim( $result_data )) {
 			throw new \Exception( \__( '選店結果為空', 'power_checkout' ) );
 		}
 
-		$settings = EcpayLogisticsSettingsDTO::instance();
-		$crypto   = new \J7\PowerCheckout\Domains\Payment\Ecpg\Shared\Helpers\AesCrypto(
+		$crypto = new \J7\PowerCheckout\Domains\Payment\Ecpg\Shared\Helpers\AesCrypto(
 			$settings->get_active_hash_key(),
 			$settings->get_active_hash_iv()
 		);
 
 		// 解密失敗會 throw RuntimeException，由呼叫端 catch
 		$decrypted = $crypto->decrypt( $result_data );
-
+		if (isset( $decrypted['RtnCode'] ) && 1 !== (int) $decrypted['RtnCode']) {
+			throw new \Exception( \__( '綠界未完成選店', 'power_checkout' ) );
+		}
 		return [
 			'temp_id'    => (string) ( $decrypted['TempLogisticsID'] ?? '' ),
-			'store_id'   => (string) ( $decrypted['CVSStoreID'] ?? '' ),
-			'store_name' => (string) ( $decrypted['CVSStoreName'] ?? '' ),
-			'store_addr' => (string) ( $decrypted['CVSAddress'] ?? '' ),
+			'store_id'   => (string) ( $decrypted['ReceiverStoreID'] ?? $decrypted['CVSStoreID'] ?? '' ),
+			'store_name' => (string) ( $decrypted['ReceiverStoreName'] ?? $decrypted['CVSStoreName'] ?? '' ),
+			'store_addr' => (string) ( $decrypted['ReceiverAddress'] ?? $decrypted['CVSAddress'] ?? '' ),
 			'sub_type'   => (string) ( $decrypted['LogisticsSubType'] ?? '' ),
 		];
 	}
@@ -319,6 +350,12 @@ final class EcpayLogisticsProvider extends BaseService implements ILogisticsProv
 			throw new \Exception( \__( '綠界未回傳 LogisticsID，成立物流單失敗', 'power_checkout' ) );
 		}
 
+		// 換單後舊貨態與推播紀錄屬於舊物流單。
+		if ('' !== $meta->get_ref() && $logistics_id !== $meta->get_ref()) {
+			ShipmentStatusPoller::stop( $order, self::ID );
+			$order->delete_meta_data( ShipmentStatusPoller::PUSH_META );
+			$meta->update_status( '' );
+		}
 		// 寫入統一物流單號（下游主鍵）
 		$meta->update_ref( $logistics_id );
 		$meta->update_provider_id( self::ID );
@@ -365,11 +402,30 @@ final class EcpayLogisticsProvider extends BaseService implements ILogisticsProv
 		}
 
 		$decrypted = ( new LogisticsApiClient( $order ) )->query( $ref );
+		$status    = (string) ( $decrypted['LogisticsStatus'] ?? '' );
+		$state     = LogisticsStatus::to_unified_state( $status, $meta->get_sub_type() );
+
+		// 查詢等待綠界回應期間可能已收到推播或換單，重新讀取當前物流狀態。
+		$order->read_meta_data( true );
+		if (ShipmentStatusPoller::is_enabled( self::ID ) && $ref === $meta->get_ref() && '' !== $status && '' === (string) $order->get_meta( ShipmentStatusPoller::PUSH_META )) {
+			$current_state = LogisticsStatus::to_unified_state( $meta->get_status(), $meta->get_sub_type() );
+			if (!$current_state->is_terminal()) {
+				$meta->update_status( $status );
+				if (LogisticsPaymentScenario::COD->value === $meta->get_payment_scenario() && LogisticsStatus::is_pickup_completed( $status )) {
+					$meta->update_collection_paid( 'yes' );
+				}
+			}
+			if ($current_state->is_terminal() || $state->is_terminal()) {
+				ShipmentStatusPoller::stop( $order, self::ID );
+				$state = $current_state->is_terminal() ? $current_state : $state;
+			}
+		}
 
 		return [
-			'logistics_id' => (string) ( $decrypted['LogisticsID'] ?? $ref ),
-			'status'       => (string) ( $decrypted['LogisticsStatus'] ?? '' ),
-			'store_info'   => [
+			'logistics_id'  => (string) ( $decrypted['LogisticsID'] ?? $ref ),
+			'status'        => $status,
+			'unified_state' => $state->value,
+			'store_info'    => [
 				'store_id'   => (string) ( $decrypted['StoreID'] ?? '' ),
 				'store_name' => (string) ( $decrypted['StoreName'] ?? '' ),
 			],
@@ -394,7 +450,11 @@ final class EcpayLogisticsProvider extends BaseService implements ILogisticsProv
 		}
 
 		$sub_type = $meta->get_sub_type() ?: LogisticsSubType::FAMI->value;
-
+		if (LogisticsSubType::HOME->value === $sub_type) {
+			$sub_type = 'TCAT';
+		} elseif (LogisticsAccountType::C2C->value === EcpayLogisticsSettingsDTO::instance()->account_type && \in_array( $sub_type, [ 'UNIMART', 'FAMI', 'HILIFE' ], true )) {
+			$sub_type .= 'C2C';
+		}
 		return ( new LogisticsApiClient( $order ) )->print_trade_document( [ $ref ], $sub_type );
 	}
 
@@ -437,6 +497,7 @@ final class EcpayLogisticsProvider extends BaseService implements ILogisticsProv
 
 		// 標記為取消（非綠界碼，本系統標記值）
 		$meta->update_status( LogisticsStatus::CANCELLED->value );
+		ShipmentStatusPoller::stop( $order, self::ID );
 
 		self::logger(
 			\sprintf( '✅ 已取消 C2C 物流單，LogisticsID：%s', $ref ),

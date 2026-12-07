@@ -34,6 +34,7 @@ use J7\PowerCheckout\Domains\Logistics\Ecpay\Services\EcpayLogisticsProvider;
 use J7\PowerCheckout\Domains\Logistics\Shared\Enums\LogisticsPaymentScenario;
 use J7\PowerCheckout\Domains\Logistics\Shared\Enums\LogisticsStatus;
 use J7\PowerCheckout\Domains\Logistics\Shared\Helpers\LogisticsMetaKeys;
+use J7\PowerCheckout\Domains\Logistics\Shared\Services\ShipmentStatusPoller;
 use J7\PowerCheckout\Domains\Payment\Ecpg\Shared\Helpers\AesCrypto;
 use J7\PowerCheckout\Plugin;
 use J7\WpUtils\Classes\ApiBase;
@@ -157,8 +158,11 @@ final class LogisticsCallback extends ApiBase {
 			return 0;
 		}
 
-		$logistics_id     = (string) ( $decrypted['LogisticsID'] ?? '' );
+		$logistics_id     = (string) ( $decrypted['LogisticsID'] ?? $decrypted['ReturnLogisticsID'] ?? '' );
 		$logistics_status = (string) ( $decrypted['LogisticsStatus'] ?? '' );
+		if ('' === $logistics_status || 1 !== (int) ( $decrypted['RtnCode'] ?? 1 )) {
+			return 0;
+		}
 
 		// 安全清單 2：以 LogisticsID 反查訂單（查無 → 不更新，仍回 AES-JSON 避免重送風暴）
 		$order = LogisticsMetaKeys::get_order_by_ref( $logistics_id );
@@ -171,7 +175,14 @@ final class LogisticsCallback extends ApiBase {
 			return 0;
 		}
 
-		$meta = new LogisticsMetaKeys( $order );
+		$meta        = new LogisticsMetaKeys( $order );
+		$provider_id = $meta->get_provider_id();
+		if ('' !== $provider_id && EcpayLogisticsProvider::ID !== $provider_id) {
+			return 0;
+		}
+		if ($logistics_id === $meta->get_ref()) {
+			ShipmentStatusPoller::mark_push_received( $order );
+		}
 
 		// 安全清單 3：防重（已處理過該 LogisticsID + LogisticsStatus → 冪等回 RtnCode=1）
 		if ($meta->is_processed( $logistics_id, $logistics_status )) {
@@ -231,7 +242,8 @@ final class LogisticsCallback extends ApiBase {
 			// query string 也可能帶回綁定參數（pc_oid / pc_key / pc_st），合併 body + query
 			$params = \array_merge(
 				(array) $request->get_query_params(),
-				(array) $request->get_body_params()
+				(array) $request->get_body_params(),
+				(array) $request->get_json_params()
 			);
 
 			$parsed = EcpayLogisticsProvider::instance()->parse_store_selection( $params );
@@ -246,9 +258,14 @@ final class LogisticsCallback extends ApiBase {
 
 			if ($order instanceof \WC_Order) {
 				$this->write_store_to_order( $order, $parsed );
-			} else {
+			} elseif (!isset( $params['pc_oid'] )) {
 				// cart-bound：以 session 權杖驗證後寫入 session（非 order meta）
-				$this->write_store_to_session( $params, $parsed );
+				$stored = $this->write_store_to_session( $params, $parsed );
+				if ($stored && EcpayLogisticsSettingsDTO::uses_shared_flow()) {
+					$response = new \WP_REST_Response( null, 303 );
+					$response->header( 'Location', \wp_validate_redirect( \wc_get_checkout_url(), \home_url( '/' ) ) );
+					return $response;
+				}
 			}
 		} catch ( \Throwable $e ) {
 			// 空 ResultData / 解密失敗 / 其他例外 → 記 log，仍回 HTTP 200
@@ -291,17 +308,30 @@ final class LogisticsCallback extends ApiBase {
 	 *
 	 * @param array<string, mixed> $params 回呼參數（含 query 帶回的 pc_st）
 	 * @param array<string, mixed> $parsed 解析後門市
-	 * @return void
+	 * @return bool 是否已保存選店結果
 	 */
-	private function write_store_to_session( array $params, array $parsed ): void {
+	private function write_store_to_session( array $params, array $parsed ): bool {
 		$token = (string) ( $params['pc_st'] ?? '' );
 		if ('' === \trim( $token )) {
 			Plugin::logger(
 				'綠界全方位物流選店回呼缺少綁定（pc_oid/pc_key 與 pc_st 皆無）',
 				'warning'
 			);
-			return;
+			return false;
 		}
+
+		if (EcpayLogisticsSettingsDTO::uses_shared_flow() && ( '' === $parsed['temp_id'] || '' === $parsed['store_id'] )) {
+			return false;
+		}
+
+		// C2C API 的物流子類型與既有 WooCommerce rate 共用同一個超商品牌。
+		$sub_type = (string) ( $parsed['sub_type'] ?? '' );
+		$sub_type = match ( $sub_type ) {
+			'UNIMARTC2C' => 'UNIMART',
+			'FAMIC2C'    => 'FAMI',
+			'HILIFEC2C'  => 'HILIFE',
+			default      => $sub_type,
+		};
 
 		$ok = \J7\PowerCheckout\Domains\Logistics\Shared\Helpers\CartLogisticsSession::store_by_token(
 			$token,
@@ -310,7 +340,7 @@ final class LogisticsCallback extends ApiBase {
 				'store_id'   => (string) ( $parsed['store_id'] ?? '' ),
 				'store_name' => (string) ( $parsed['store_name'] ?? '' ),
 				'store_addr' => (string) ( $parsed['store_addr'] ?? '' ),
-				'sub_type'   => (string) ( $parsed['sub_type'] ?? '' ),
+				'sub_type'   => $sub_type,
 			]
 		);
 
@@ -320,6 +350,7 @@ final class LogisticsCallback extends ApiBase {
 				'alert'
 			);
 		}
+		return $ok;
 	}
 
 	// endregion

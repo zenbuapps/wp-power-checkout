@@ -27,6 +27,21 @@ use J7\PowerCheckout\Shared\Utils\ProviderUtils;
 /** 綠界全方位物流 v2 設定 DTO */
 final class EcpayLogisticsSettingsDTO extends BaseSettingsDTO {
 
+	/** @var string 共用結帳與貨態輪詢的站點開關 */
+	public const SHARED_FLOW_OPTION = 'power_checkout_ecpay_shared_logistics';
+
+	/** @return bool 是否已切換到共用物流流程 */
+	public static function uses_shared_flow(): bool {
+		return 'yes' === \get_option( self::SHARED_FLOW_OPTION );
+	}
+
+	/** @return void 新啟用的站預設使用共用物流，已安裝 1.6 版的站保留原流程 */
+	public static function activate_shared_flow(): void {
+		$existing_site = \get_option( \J7\PowerCheckout\Domains\Checkout\Services\TwoColumnLayoutService::DEFAULT_RESOLVED_OPTION )
+		|| null !== \get_option( ProviderUtils::get_option_name( EcpayLogisticsProvider::ID ), null );
+		\add_option( self::SHARED_FLOW_OPTION, $existing_site ? 'no' : 'yes' );
+	}
+
 	// region 基礎通用欄位（WC settings form 寫入）
 
 	/** @var string $id Id */
