@@ -23,6 +23,7 @@ declare(strict_types=1);
 namespace J7\PowerCheckout\Domains\Payment\ShoplinePayment\Managers;
 
 use J7\PowerCheckout\Domains\Payment\Shared\Helpers\MetaKeys;
+use J7\PowerCheckout\Domains\Payment\ShoplinePayment\DTOs\Trade\Payment\PaymentDTO;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Services\EmbeddedGateway;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Services\RedirectGateway;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Shared\Helpers\EmbeddedReference;
@@ -44,6 +45,27 @@ final class OrderResolver {
 	 * @return \WC_Order|null 找到的訂單，皆未命中時回傳 null（不 throw）
 	 */
 	public static function resolve( string $trade_order_id, string $reference_order_id, string $session_id = '' ): ?\WC_Order {
+		return self::find_order( $trade_order_id, $reference_order_id, $session_id, true );
+	}
+
+	/**
+	 * 為付款通知查單，付款識別碼留給共用認列流程寫入。
+	 *
+	 * @param string $trade_order_id 交易 ID。
+	 * @param string $reference_order_id 特店訂單號。
+	 * @param string $session_id 結帳 session ID。
+	 */
+	public static function resolve_for_payment( string $trade_order_id, string $reference_order_id, string $session_id ): ?\WC_Order {
+		return self::find_order( $trade_order_id, $reference_order_id, $session_id, false );
+	}
+
+	/**
+	 * @param string $trade_order_id 交易 ID。
+	 * @param string $reference_order_id 特店訂單號。
+	 * @param string $session_id 結帳 session ID。
+	 * @param bool   $backfill 是否回填備援查詢的付款識別碼。
+	 */
+	private static function find_order( string $trade_order_id, string $reference_order_id, string $session_id, bool $backfill ): ?\WC_Order {
 		// ① identity 優先
 		$order = self::resolve_by_identity( $trade_order_id, $reference_order_id, $session_id );
 		if ($order instanceof \WC_Order) {
@@ -51,7 +73,7 @@ final class OrderResolver {
 		}
 
 		// ② Session/SDK 付款的 referenceOrderId 可能是 RL 編號；結帳 sessionId 才是訂單識別碼。
-		$order = self::resolve_by_session( $trade_order_id, $reference_order_id, $session_id );
+		$order = self::resolve_by_session( $trade_order_id, $reference_order_id, $session_id, $backfill );
 		if ($order instanceof \WC_Order) {
 			return $order;
 		}
@@ -63,9 +85,26 @@ final class OrderResolver {
 		}
 
 		// ④ 舊版數字型 referenceOrderId 備援
-		return self::resolve_by_reference( $trade_order_id, $reference_order_id );
+		return self::resolve_by_reference( $trade_order_id, $reference_order_id, $backfill );
 	}
 
+	/**
+	 * 跳轉式查詢的訂單歸屬。數字型特店訂單號有衝突時，不得以 session 命中覆蓋。
+	 *
+	 * @param \WC_Order  $order 訂單。
+	 * @param PaymentDTO $payment 付款查詢回應。
+	 */
+	public static function matches_redirect_order( \WC_Order $order, PaymentDTO $payment ): bool {
+		$reference = $payment->referenceOrderId ?? '';
+		if ( \ctype_digit( $reference ) ) {
+			return $reference === (string) $order->get_id();
+		}
+		if ( EmbeddedReference::is_attempt_reference( $reference ) && !EmbeddedReference::belongs_to( $order, $reference ) ) {
+			return false;
+		}
+		$session = $payment->sessionId ?? '';
+		return '' !== $session && \hash_equals( ( new MetaKeys( $order ) )->get_identity(), $session );
+	}
 
 	/**
 	 * 以 _pc_payment_identity 反查，並做 gateway 與訂單識別碼一致性複驗
@@ -130,7 +169,7 @@ final class OrderResolver {
 	}
 
 	/** @return \WC_Order|null 以 SLP 結帳 sessionId 查單，並驗證數字型訂單編號沒有衝突 */
-	private static function resolve_by_session( string $trade_order_id, string $reference_order_id, string $session_id ): ?\WC_Order {
+	private static function resolve_by_session( string $trade_order_id, string $reference_order_id, string $session_id, bool $backfill ): ?\WC_Order {
 		$order = MetaKeys::get_order_by_identity_key( $session_id );
 		if (!$order instanceof \WC_Order || !self::is_slp_order( $order )) {
 			return null;
@@ -141,7 +180,7 @@ final class OrderResolver {
 		if (EmbeddedReference::is_attempt_reference($reference_order_id) && !EmbeddedReference::belongs_to($order, $reference_order_id)) {
 			return null;
 		}
-		if ('' !== $trade_order_id) {
+		if ($backfill && '' !== $trade_order_id) {
 			( new MetaKeys( $order ) )->update_payment_identity( $trade_order_id );
 		}
 		return $order;
@@ -176,7 +215,7 @@ final class OrderResolver {
 	 *
 	 * @return \WC_Order|null 命中且驗證通過的訂單
 	 */
-	private static function resolve_by_reference( string $trade_order_id, string $reference_order_id ): ?\WC_Order {
+	private static function resolve_by_reference( string $trade_order_id, string $reference_order_id, bool $backfill ): ?\WC_Order {
 		if (!\ctype_digit( $reference_order_id )) {
 			return null;
 		}
@@ -191,7 +230,7 @@ final class OrderResolver {
 		}
 
 		// 回填 identity，讓後續通知能走較快的 identity 路徑
-		if ('' !== $trade_order_id) {
+		if ($backfill && '' !== $trade_order_id) {
 			( new MetaKeys( $order ) )->update_payment_identity( $trade_order_id );
 		}
 

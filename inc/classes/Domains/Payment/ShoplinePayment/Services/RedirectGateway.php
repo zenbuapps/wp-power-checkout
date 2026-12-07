@@ -17,6 +17,7 @@ use J7\PowerCheckout\Domains\Payment\ShoplinePayment\DTOs\Webhooks\Refund as Web
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Http\ApiClient;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Http\WebHook;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Managers\ReturnSyncManager;
+use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Managers\SlpReconcileJob;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Shared\Abstracts\PaymentGateway;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Shared\Enums\ResponseStatus;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Shared\Enums\ReturnSyncResult;
@@ -58,18 +59,22 @@ final class RedirectGateway extends PaymentGateway implements IGateway {
 	 */
 	protected function before_process_payment( \WC_Order $order ): string {
 		$response_dto = ( new ApiClient( $this, $order ) )->create_session();
+		$expired      = ResponseStatus::EXPIRED === ResponseStatus::tryFrom( $response_dto->status );
 
 		// 儲存 sessionId（缺陷 D）。寫在 EXPIRED 判斷之前，讓被判逾期而取消的訂單也留下
 		// sessionId 供客服追查；寫入失敗不得中斷付款流程。
 		try {
 			( new MetaKeys( $order ) )->update_identity( $response_dto->sessionId );
+			if ( !$expired ) {
+				SlpReconcileJob::schedule( $order, $response_dto->sessionId );
+			}
 		} catch ( \Throwable $e ) {
 			$this->logger( "⚠️ {$this->title} sessionId 寫入失敗<br>{$e->getMessage()}", 'error', [], 5 );
 		}
 
 		// 取得要跳轉的 url
 
-		if (ResponseStatus::tryFrom( $response_dto->status) === ResponseStatus::EXPIRED) {
+		if ( $expired ) {
 			// 訂單過期
 			$msg     = '已超過 Shopline Payment 付款期限，請重新下單';
 			$sys_msg = "session_id: {$response_dto->sessionId}";

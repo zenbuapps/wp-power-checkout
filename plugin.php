@@ -83,3 +83,4 @@ final class Plugin {
 }
 
 Plugin::instance();
+\register_activation_hook( __FILE__, [ Domains\Payment\ShoplinePayment\Managers\SlpReconcileJob::class, 'activate' ] );

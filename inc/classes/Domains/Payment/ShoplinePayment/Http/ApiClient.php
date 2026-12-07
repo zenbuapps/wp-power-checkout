@@ -57,10 +57,7 @@ final class ApiClient {
 	/**
 	 * 查詢結帳交易
 	 *
-	 * 目前無呼叫端。`MetaKeys::update_identity()` 已於結帳時把 sessionId 落盤，
-	 * 本方法保留供未來「主動查詢 session 補單」路徑使用——那是
-	 * 「客戶付款後從未導回、且沒有 tradeOrderId」訂單的唯一人工救援路徑
-	 * （見 issue #18 第六階段，本次未實作）。請勿誤刪。
+	 * 背景補單使用結帳時儲存的 sessionId，取得成功的付款交易編號。
 	 *
 	 * @see https://docs.shoplinepayments.com/api/trade/sessionQuery/
 	 * @return SessionDTO 結帳交易查詢結果
@@ -71,8 +68,12 @@ final class ApiClient {
 
 		$response_body = $this->requester->post(
 			'/trade/sessions/query',
-			$request_body
+			$request_body,
+			10
 			);
+		if ( !\is_array( $response_body['amount'] ?? null ) ) {
+			throw new \UnexpectedValueException( 'SLP 結帳交易查詢未回傳金額' );
+		}
 		return SessionDTO::create( $response_body );
 	}
 
