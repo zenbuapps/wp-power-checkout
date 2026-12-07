@@ -6,6 +6,9 @@ parameters:
 	ignoreErrors:
 		- '#Cannot cast mixed to .*#'
 		- '#Using nullsafe method call on non-nullable type .*#'
+		-
+			message: '#(unknown class WP_CLI|Function WP_CLI\\Utils\\format_items not found)#'
+			path: inc/classes/Domains/Payment/PayuniSubscription/Managers/MigrateCommand.php
 	excludePaths:
 		- js/*
 		- vendor/*

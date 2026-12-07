@@ -12,6 +12,7 @@ export const ROUTER_MAPPER = {
 	paynow: '/payments/paynow',
 	tcat_pay: '/payments/tcat_pay',
 	linepay: '/payments/linepay',
+	payuni_subscription: '/payments/payuni_subscription',
 	amego: '/invoices/amego',
 	ecpay: '/invoices/ecpay',
 	ezpay: '/invoices/ezpay',
@@ -69,6 +70,10 @@ const routes = [
 	{
 		path: '/payments/linepay',
 		component: () => import('@/pages/Payments/Linepay/index.vue'),
+	},
+	{
+		path: '/payments/payuni_subscription',
+		component: () => import('@/pages/Payments/PayuniSubscription/index.vue'),
 	},
 	{
 		path: '/logistics',

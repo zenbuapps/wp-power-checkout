@@ -98,6 +98,16 @@ final class PayuniRequestParams extends DTO {
 
 	// endregion
 
+	// region 信用卡 Token 綁定（僅定期定額使用；空值不送，payuni_upp 送出參數不變）
+
+	/** @var string 信用卡 Token（付款人綁定識別，長度 ≤150、[A-Za-z0-9@.#$%_-]） */
+	public string $CreditToken = '';
+
+	/** @var int Token 類型（1=約定、2=記憶卡號、3=強制約定；0=不送） */
+	public int $UseTokenType = 0;
+
+	// endregion
+
 	/** @var string 計算用 HashKey（不送 PAYUNi，private 不在 to_array 內） */
 	private string $hash_key = '';
 
@@ -139,6 +149,44 @@ final class PayuniRequestParams extends DTO {
 		$data = self::apply_payment_switches( $data, $settings );
 
 		return new self( $data );
+	}
+
+	/** @var int UseTokenType：強制約定信用卡（消費者無法取消約定；續扣需要的 CreditHash 只有約定類型才會壓碼） */
+	public const USE_TOKEN_TYPE_FORCE_BIND = 3;
+
+	/**
+	 * 定期定額首期 / 綁卡用建單參數：只開信用卡一次付清，並帶 CreditToken + UseTokenType=3（強制約定）
+	 *
+	 * 憑證、ReturnURL / NotifyURL 與一般 UPP 相同（通知走同一個 power-checkout/payuni/upp/notify 端點）；
+	 * 不受 payuni_upp 付款方式白名單影響，也不帶 ExpireDate（信用卡不需要）。
+	 *
+	 * @param \WC_Order $order        訂單
+	 * @param string    $trade_no     本次付款嘗試的 MerTradeNo
+	 * @param int       $amount       授權金額（新台幣整數，由呼叫端依訂單 / 綁卡金額決定，非前端）
+	 * @param string    $credit_token CreditToken（呼叫端已淨化）
+	 * @return self
+	 * @throws \Exception 參數驗證失敗
+	 */
+	public static function instance_for_token_binding( \WC_Order $order, string $trade_no, int $amount, string $credit_token ): self {
+		$settings = PayuniSettingsDTO::instance();
+
+		return new self(
+			[
+				'MerID'        => $settings->merchant_id,
+				'Version'      => '2.0',
+				'MerTradeNo'   => $trade_no,
+				'TradeAmt'     => $amount,
+				'Timestamp'    => (string) \time(),
+				'ProdDesc'     => ItemName::get( $order ),
+				'ReturnURL'    => self::get_return_url( $order ),
+				'NotifyURL'    => self::get_notify_url(),
+				'Credit'       => 1,
+				'CreditToken'  => $credit_token,
+				'UseTokenType' => self::USE_TOKEN_TYPE_FORCE_BIND,
+				'hash_key'     => $settings->hash_key,
+				'hash_iv'      => $settings->hash_iv,
+			]
+		);
 	}
 
 	/**
@@ -267,24 +315,27 @@ final class PayuniRequestParams extends DTO {
 	private function collect_encrypt_params(): array {
 		/** @var array<string, string|int> $all */
 		$all = [
-			'MerID'      => $this->MerID,
-			'MerTradeNo' => $this->MerTradeNo,
-			'TradeAmt'   => $this->TradeAmt,
-			'Timestamp'  => $this->Timestamp,
-			'ProdDesc'   => $this->ProdDesc,
-			'ReturnURL'  => $this->ReturnURL,
-			'NotifyURL'  => $this->NotifyURL,
-			'ExpireDate' => $this->ExpireDate,
+			'MerID'        => $this->MerID,
+			'MerTradeNo'   => $this->MerTradeNo,
+			'TradeAmt'     => $this->TradeAmt,
+			'Timestamp'    => $this->Timestamp,
+			'ProdDesc'     => $this->ProdDesc,
+			'ReturnURL'    => $this->ReturnURL,
+			'NotifyURL'    => $this->NotifyURL,
+			'ExpireDate'   => $this->ExpireDate,
 			// 付款方式開關（未啟用者於下方過濾）
-			'Credit'     => $this->Credit,
-			'CreditInst' => $this->CreditInst,
-			'ATM'        => $this->ATM,
-			'CVS'        => $this->CVS,
-			'ICash'      => $this->ICash,
-			'LinePay'    => $this->LinePay,
-			'JKoPay'     => $this->JKoPay,
-			'ApplePay'   => $this->ApplePay,
-			'GooglePay'  => $this->GooglePay,
+			'Credit'       => $this->Credit,
+			'CreditInst'   => $this->CreditInst,
+			'ATM'          => $this->ATM,
+			'CVS'          => $this->CVS,
+			'ICash'        => $this->ICash,
+			'LinePay'      => $this->LinePay,
+			'JKoPay'       => $this->JKoPay,
+			'ApplePay'     => $this->ApplePay,
+			'GooglePay'    => $this->GooglePay,
+			// 信用卡 Token 綁定（定期定額；未設定時為空值，下方過濾不送）
+			'CreditToken'  => $this->CreditToken,
+			'UseTokenType' => $this->UseTokenType,
 		];
 
 		// 過濾空字串與 0（未啟用付款方式 / 未設定的選填欄位不送）
@@ -346,6 +397,11 @@ final class PayuniRequestParams extends DTO {
 		// ProdDesc ≤550
 		if ( '' !== $this->ProdDesc && \mb_strlen( $this->ProdDesc, 'UTF-8' ) > 550 ) {
 			throw new \Exception( 'ProdDesc 長度不可超過 550' );
+		}
+
+		// CreditToken（有帶才檢查）：PAYUNi 只收 [A-Za-z0-9@.#$%_-]、長度 ≤150，不合法會回 TOKEN02019
+		if ( '' !== $this->CreditToken && 1 !== \preg_match( '/\A[A-Za-z0-9@.#$%_-]{1,150}\z/', $this->CreditToken ) ) {
+			throw new \Exception( 'CreditToken 格式不合法' );
 		}
 
 		// TradeAmt 必須 > 0（防金額竄改 / 0 元單）

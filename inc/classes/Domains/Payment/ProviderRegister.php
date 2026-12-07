@@ -26,6 +26,7 @@ final class ProviderRegister {
 		Paynow\Services\PaynowGateway::ID                 => Paynow\Services\PaynowGateway::class,
 		TcatPay\Services\TcatPayGateway::ID               => TcatPay\Services\TcatPayGateway::class,
 		Linepay\Services\LinepayGateway::ID               => Linepay\Services\LinepayGateway::class,
+		PayuniSubscription\Services\PayuniSubscriptionGateway::ID => PayuniSubscription\Services\PayuniSubscriptionGateway::class,
 	];
 
 	/** Register hooks */
@@ -85,6 +86,18 @@ final class ProviderRegister {
 			Linepay\Services\LinepayGateway::register_checkout_blocks();
 		} else {
 			\add_action( 'woocommerce_blocks_loaded', [ Linepay\Services\LinepayGateway::class, 'register_checkout_blocks' ] );
+		}
+
+		// PAYUNi 信用卡定期定額：存 Token（付款成功 action）、WCS 排程續扣、續扣對帳、woomp 訂閱遷移 —— 無條件註冊
+		// （gateway 停用期間已在途的續扣仍須能對帳；WCS 未啟用時這些 hook 永遠不會被觸發，不會 fatal）。
+		PayuniSubscription\Managers\TokenManager::register_hooks();
+		PayuniSubscription\Managers\RenewalManager::register_hooks();
+		PayuniSubscription\Managers\RenewalReconcileJob::register_hooks();
+		PayuniSubscription\Managers\LegacyMigrationManager::register_hooks();
+		if ( \did_action( 'woocommerce_blocks_loaded' ) ) {
+			PayuniSubscription\Services\PayuniSubscriptionGateway::register_checkout_blocks();
+		} else {
+			\add_action( 'woocommerce_blocks_loaded', [ PayuniSubscription\Services\PayuniSubscriptionGateway::class, 'register_checkout_blocks' ] );
 		}
 
 		foreach ( self::$gateway_services as $gateway_id => $gateway_service ) {
