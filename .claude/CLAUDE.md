@@ -23,6 +23,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - **PayNow** (`paynow`) — Embedded payment (立吉富體系 1, Component SDK v2 iframe 站內付); REST PaymentIntent + HMAC-SHA256 Webhook; supports credit card (one-time/installment), ATM, convenience store (ibon/FamiPort), LINE Pay, Apple Pay (excludes ApplePayDeferred); single NotifyURL endpoint; credit card/ATM API refund; query payment intent + refund query admin actions; capture/void_auth no-op (no corresponding endpoint); offline payment two-phase (pending → processing on payment); [GAP: sandbox PublicKey/PrivateKey pending application]
 - **Tcat Pay 黑貓PAY** (`tcat_pay`) — Redirect-style payment (統一客樂得 Kolet); sub-methods chosen at checkout (`pc_tcat_pay_method`): credit (COCS short URL redirect) / ibon CVS code / ATM virtual account (CVS-type = get-code, order stays pending); APN callback is trigger-only (checksum has no secret key) → platform query is the source of truth (paid-trigger APN not yet confirmed by the platform → 503 `RETRY`); Action Scheduler reconcile `pc_tcat_pay_reconcile` re-queries pending orders; credit refund via CocsOrderRefund (partial) / CocsOrderCancel (full, uncaptured); CVS/ATM no refund API; [GAP: no test credentials — only the failure path (token error note) was live-verified; capture/void/refund/APN unverified live]
 - **LINE Pay Direct** (`linepay`) — Direct Online API v4 (merchant's own Channel ID/Secret; unrelated to LINE Pay proxied by SLP/NewebPay/PAYUNi); api-redirect, auto-capture; **no webhook** → confirmUrl (browser GET) + Action Scheduler reconcile `pc_linepay_reconcile` + admin query action; refund (incl. partial) only, no capture/void; [GAP: real-person payment segment (customer login + confirm) not recorded — only request + redirect to LINE Pay sandbox page verified live]
+- **PAYUNi 信用卡定期定額** (`payuni_subscription`) — WooCommerce Subscriptions gateway (default disabled; storefront hidden when WCS inactive, never fatal); credentials shared with `payuni_upp`; first payment = UPP form with `CreditToken` + `UseTokenType=3` (credit card only) → Notify/ReturnURL CreditHash stored as `WC_Payment_Token_CC`; renewals = `/api/credit` 幕後授權 with CreditToken + CreditHash (no `/api/period`); unknown result → lock + reconcile `pc_payuni_sub_reconcile`; 0-amount first period → bind-amount auth then void; reuses woomp PAYUNi subscription tokens read-only (`legacy_token_reuse`, default yes); WP-CLI `power-checkout payuni-subscription migrate`; sandbox verified (first payment, 0-amount bind + void, renewal, failed renewal, partial-refund rejection + full refund void, woomp token reuse with `/api/credit_bind/query`)
 - **PayNow Logistics** (`paynow_logistics`) — Convenience store pickup (7-11/FAMI/HiLife) + TCAT home delivery (立吉富體系 1); TripleDES DES-EDE3 ECB encryption (JsonOrder base64(3DES(JSON)), apicode ECB+space→plus); PassCode SHA1; status push callback is unsigned → treated as trigger only, status re-fetched via Get_Order_Info (10s throttle); query/print/cancel; amount limits CVS ≤20000 / home ≤100000; idempotent ReNewOrder when existing valid shipment; create_return throws 尚未實作; [GAP: sandbox user_account/apicode pending; prod key/IV to confirm with PayNow]
 - **Tcat Logistics 黑貓宅急便直串** (`tcat_logistics`) — Home delivery only (統一速達 標準印單 API): PrintOBT create / DownloadOBT PDF / OBTStatus query (2h transient cache, E087) / ReserveAdd return; no cancel, no CVS map, no status push; [GAP: no test customer token — create/print live-unverified; test-connection uses ParsingAddress which does NOT validate credentials (`credentials_verified:false`)]
 - **HCT Logistics 新竹物流** (`hct_logistics`) — Home delivery only (EDI WebServices V15, hand-built SOAP 1.1); `WaybillNumberAllocator` mod-7 number range or HCT-assigned numbers; label image stored at create (print does not re-call API); create/cancel/return/query (searchGoods DES-CBC, 10min cache); [GAP: no HCT test account/range — official doc test credentials are actually prod; only read-only QueryEDELNO live-verified, create/cancel/return unverified]
@@ -181,6 +182,15 @@ inc/classes/
 │   │   │   ├── Managers/StatusManager.php       # confirm + settle (orderId + amount snapshot guard; only transactionType=PAYMENT & payStatus=CAPTURE settles)
 │   │   │   ├── Managers/LinepayReconcileJob.php # Action Scheduler `pc_linepay_reconcile` (check status first, never confirm as a probe)
 │   │   │   └── Shared/                          # Helpers (LinepaySignature, LinepayOrderId `PCL{order}-{attempt}-{hex}`, LinepayMetaKeys), Enums (LinepayReturnCode, LinepayConfirmResult), Exceptions (LinepayApiException)
+│   │   ├── PayuniSubscription/      # PAYUNi 信用卡定期定額 (ID: payuni_subscription; needs WooCommerce Subscriptions)
+│   │   │   ├── Services/PayuniSubscriptionGateway.php  # UPP binding form (PayuniRequestParams::instance_for_token_binding) + refund/query (same rules as UPP)
+│   │   │   ├── Http/CreditApiClient.php                # /api/credit 1.0 (Token 幕後授權; outcome SUCCESS/FAILED/UNKNOWN) + /api/credit_bind/query
+│   │   │   ├── Managers/TokenManager.php               # on `power_checkout_payuni_payment_settled`: save token, bind to subscriptions, void 0-amount bind auth; `wc_subscriptions_object_data` excludes per-attempt meta
+│   │   │   ├── Managers/TokenResolver.php              # own token → woomp legacy token (read-only) + CreditToken lookup/cache
+│   │   │   ├── Managers/RenewalManager.php             # `woocommerce_scheduled_subscription_payment_payuni_subscription`; lock before API; UNKNOWN never marks failed
+│   │   │   ├── Managers/RenewalReconcileJob.php        # AS `pc_payuni_sub_reconcile` (query trade, max 3 rounds)
+│   │   │   ├── Managers/LegacyMigrationManager.php + MigrateCommand.php  # WP-CLI migrate (dry run default, --yes; refuses while woomp gateway enabled)
+│   │   │   └── Shared/                                 # Helpers (SubscriptionBridge, CreditTokenHelper, PayuniSubscriptionMetaKeys), Enums (ChargeOutcome)
 │   │   └── Shared/                  # AbstractPaymentGateway implements IPaymentProvider, PaymentApiService (REST /refund), PaymentDispatchApiService (REST /pay/{id}/dispatch), WebhookPipeline
 │   │       ├── Interfaces/IPaymentProvider.php # Payment 領域統一介面（9 methods incl. get_provider_meta + verify_callback，extends IGateway；mirrors ILogisticsProvider）
 │   │       ├── Interfaces/IEmbeddedPaymentProvider.php # `dispatch(WC_Order, array): array` — two-phase embedded SDK contract (no pay_session = init; with = confirm)
@@ -628,6 +638,16 @@ Encryption/auth: **HMAC-SHA256** only; `WebhookVerifier` is standalone (does not
 
 ---
 
+## PAYUNi Subscription Flow (payuni_subscription)
+
+1. Gateway registered always; `is_available()` false unless WCS active, enabled, merchant set, TWD and the cart / order-pay order contains a subscription. All hooks register unconditionally and no-op without WCS
+2. `before_process_payment()`: `_pc_payuni_sub_bind_pending=yes`, CreditToken snapshot (`_pc_payuni_credit_token`, woomp-compatible rule: valid email as-is else `wc_{customer_id}` else `wc_md5(email)`), 0-total → `_pc_payuni_sub_bind_amount`; order-received auto-submits `PayuniRequestParams::instance_for_token_binding()` (Credit only, `CreditToken`, `UseTokenType=3`, new MerTradeNo per attempt) — Notify/ReturnURL reuse `PayuniCallback` + `StatusManager`
+3. `StatusManager` fires `power_checkout_payuni_payment_settled` after `payment_complete`; `TokenManager` (only for bind-pending orders of this gateway) saves `WC_Payment_Token_CC` (dedupe by CreditHash), writes `_pc_payuni_sub_token_id` to order + related subscriptions, voids the 0-amount bind auth (`/api/trade/cancel`). Expected amount for 0-total bind orders = bind amount (filter `power_checkout_payuni_expected_amount`). Order note masks CreditHash
+4. Renewal: WCS hook → `RenewalManager::charge()` — guards (needs payment, lock: `_pc_payuni_sub_charge_unknown` or started < 15 min), resolve token (subscription/order own token → woomp legacy if enabled), write trade no history + lock **before** the API, `/api/credit`. SUCCESS (MerTradeNo must match) → `StatusManager` (amount guard); FAILED → order `failed` (WCS handles retry / on-hold); UNKNOWN (timeout / bad signature / non-JSON) → stays pending + reconcile job (query trade; paid → settle, unpaid after 3 rounds → failed, query failures → on-hold note)
+5. woomp legacy (read-only): token from subscription/order `_payuni_token_id` → customer default/latest token in `payuni-credit-subscription(-v3)` / `payuni-credit-v3`; ownership + gateway checked; CreditToken from `/api/credit_bind/query` (cached in subscription `_pc_payuni_sub_legacy_credit_token`), fallback woomp email rule. Never writes woomp tokens / meta / options
+6. WCS meta copying (`wc_subscriptions_object_data`): per-attempt keys (`PayuniSubscriptionMetaKeys::NOT_COPYABLE`: trade no + history, payment detail/info, capture status, bind/charge flags, credit token) never copied for this gateway; migration/legacy cache stay on the subscription
+7. Refund: same as UPP credit card (uncaptured full → void auth; uncaptured partial / capturing → rejected; captured → Close CloseType=2) with `fail_gateway_refund()`
+
 ## ECPay Logistics Flow (ecpay_logistics)
 
 ### Three-phase store selection (convenience store)
@@ -974,6 +994,11 @@ Existing TW display format (`DefaultSetting::modify_tw_address_formats`) stays a
 | `_pc_linepay_requested_at` | Payment request time (reconcile stops at the 1200s request expiry) |
 | `_pc_linepay_payment_detail` | Payment detail after settle |
 | `_pc_linepay_refund_detail` | Refund detail |
+| `_pc_payuni_sub_token_id` | PAYUNi subscription: bound `WC_Payment_Token_CC` id (order + subscription) |
+| `_pc_payuni_credit_token` | PAYUNi subscription: CreditToken used for binding (order meta and token meta) |
+| `_pc_payuni_sub_bind_pending` / `_pc_payuni_sub_bind_amount` | First-payment binding in progress / 0-amount bind auth amount |
+| `_pc_payuni_sub_charge_started_at` / `_pc_payuni_sub_charge_unknown` / `_pc_payuni_sub_reconcile_round` | Renewal lock (anti double charge) / result unknown / reconcile rounds |
+| `_pc_payuni_sub_legacy_credit_token` / `_pc_payuni_sub_migrated_from` | Subscription: cached woomp token CreditToken / previous woomp payment method |
 | `_pc_tcat_logistics_provider_id` / `_thermosphere` / `_ref` / `_file_no` / `_file_no_created_at` / `_status` / `_status_name` / `_unified_state` / `_return_ref` | 黑貓宅急便 (waybill ref, 24h FileNo for DownloadOBT, raw + unified state, ReserveAdd return ref); prefix `_pc_tcat_logistics_` |
 | `_pc_hct_logistics_provider_id` / `_product_type` / `_ref` (edelno) / `_epino` / `_esdate` / `_arrival_station` / `_label` / `_status` / `_status_name` / `_unified_state` / `_status_time` / `_return_ref` | 新竹物流; prefix `_pc_hct_logistics_`; `_label` = stored label image used by print |
 | `_pc_sf_express_provider_id` / `_ref` (sfWaybillNo) / `_customer_order_no` / `_cancelled_ref` / `_status` / `_status_name` / `_unified_state` / `_status_time` / `_status_ts` / `_processed_tracks` | 順豐; prefix `_pc_sf_express_`; `_status_ts` = latest applied event time (out-of-order guard); `_processed_tracks` = `trackUniqueId` dedupe (latest 50) |
@@ -985,7 +1010,7 @@ Existing TW display format (`DefaultSetting::modify_tw_address_formats`) stays a
 
 | Hook | Purpose |
 |---|---|
-| `woocommerce_payment_gateways` | Inject SLP (redirect + embedded) / ECPay AIO / ECPay ECPG / NewebPay MPG / PAYUNi UPP / PAYUNi UNi Embed / PayNow / 黑貓PAY / LINE Pay gateways |
+| `woocommerce_payment_gateways` | Inject SLP (redirect + embedded) / ECPay AIO / ECPay ECPG / NewebPay MPG / PAYUNi UPP / PAYUNi UNi Embed / PayNow / 黑貓PAY / LINE Pay / PAYUNi 定期定額 gateways |
 | `before_woocommerce_init` | Declare HPOS + Blocks compatibility |
 | `wc_payment_gateways_initialized` | Populate ProviderUtils::$container |
 | `woocommerce_order_status_{status}` | Auto issue/void invoices |
@@ -1004,6 +1029,11 @@ Existing TW display format (`DefaultSetting::modify_tw_address_formats`) stays a
 | `rest_api_init` | Register logistics status-callback + selection-callback endpoints; `PaymentDispatchApiService` (`/pay/{id}/dispatch`); `LogisticsPingApiService` (`/logistics/{provider}/ping`); unconditional `tcat-pay/apn`, `linepay/confirm` + `linepay/cancel`, `sf-express/track-push`; Kerry admin REST when enabled |
 | `pc_linepay_reconcile` (Action Scheduler action, group `power_checkout`) | `LinepayReconcileJob::run( order_id, attempt, pending_round )` — LINE Pay reconcile (no webhook); scheduled at payment request, re-scheduled while customer not yet authenticated |
 | filter `power_checkout_linepay_reconcile_delay` | Reconcile delay seconds `( int $default 300, int $order_id )`; floor 60 |
+| `woocommerce_scheduled_subscription_payment_payuni_subscription` | `RenewalManager::charge()` — PAYUNi subscription renewal via `/api/credit` |
+| `pc_payuni_sub_reconcile` (Action Scheduler, group `power_checkout`) | `RenewalReconcileJob::run( order_id )` — renewal result unknown → query trade; filter `power_checkout_payuni_subscription_reconcile_delay` (default 600, floor 60) |
+| action `power_checkout_payuni_payment_settled` / filter `power_checkout_payuni_expected_amount` | PAYUNi UPP `StatusManager` extension points (token save / bind-amount guard) |
+| filter `power_checkout_payuni_subscription_related_subscriptions` | Subscriptions related to an order (tests / other subscription plugins) |
+| filter `wc_subscriptions_object_data` | Exclude PAYUNi per-attempt meta from WCS copying (payuni_subscription only) |
 | `pc_logistics_status_poll` (Action Scheduler action, group `power_checkout`) | `ShipmentStatusPoller::run( order_id, provider_id )` — logistics status polling fallback (no push URL configured); scheduled after create-shipment, back-off per provider settings, cancelled by a verified push |
 | `pc_tcat_pay_reconcile` (Action Scheduler action, group `power_checkout`) | `TcatPayReconcileJob::run( order_id )` — 黑貓PAY reconcile safety net for missed APNs; scheduled after append, re-scheduled per method back-off; never cancels |
 | filter `power_checkout_tcat_pay_reconcile_delay` | Reconcile delay seconds `( int $default, int $order_id, string $method, int $round )` (default credit 300→1800 back-off / CVS-ATM 14400); floor 60 |

@@ -132,12 +132,22 @@ final class StatusManager {
 		$meta_keys->settle_trade_no( (string) ( $this->inner_payload['MerTradeNo'] ?? '' ) );
 
 		$this->order->add_order_note(
-			WP::array_to_html( $this->inner_payload, [ 'title' => 'PAYUNi 付款成功通知' ] )
+			WP::array_to_html( self::mask_note_payload( $this->inner_payload ), [ 'title' => 'PAYUNi 付款成功通知' ] )
 		);
 
 		$trade_no = (string) ( $this->inner_payload['TradeNo'] ?? '' );
 		$this->order->payment_complete( $trade_no );
 		$this->order->update_status( OrderStatus::PROCESSING->value );
+
+		/**
+		 * PAYUNi 付款已確認入帳（金額 / MerID 防線都通過、payment_complete 之後）
+		 *
+		 * 定期定額用它把授權回傳的 CreditHash 存成付款 Token；其他用途請勿依賴內層欄位以外的資料。
+		 *
+		 * @param \WC_Order            $order         訂單
+		 * @param array<string, mixed> $inner_payload PAYUNi 已驗章解密的內層資料
+		 */
+		\do_action( 'power_checkout_payuni_payment_settled', $this->order, $this->inner_payload );
 	}
 
 	/**
@@ -234,7 +244,19 @@ final class StatusManager {
 	 * @return int
 	 */
 	private function get_order_amount(): int {
-		return (int) \ceil( (float) $this->order->get_total() );
+		$amount = (int) \ceil( (float) $this->order->get_total() );
+
+		/**
+		 * PAYUNi 金額防線的應收金額（新台幣整數）
+		 *
+		 * 預設為訂單總額無條件進位；定期定額 0 元首期綁卡時改為實際送出的綁卡授權金額。
+		 *
+		 * @param int       $amount 應收金額
+		 * @param \WC_Order $order  訂單
+		 */
+		$filtered = \apply_filters( 'power_checkout_payuni_expected_amount', $amount, $this->order );
+
+		return \is_numeric( $filtered ) ? (int) $filtered : $amount;
 	}
 
 	/**
@@ -253,5 +275,18 @@ final class StatusManager {
 		}
 
 		return \hash_equals( $settings_mer_id, $notify_mer_id );
+	}
+
+	/**
+	 * 訂單備註用：遮蔽信用卡 Token（CreditHash 搭配商店金鑰即可扣款，不可明文出現在備註）
+	 *
+	 * @param array<string, mixed> $payload 內層資料
+	 * @return array<string, mixed>
+	 */
+	private static function mask_note_payload( array $payload ): array {
+		if ( isset( $payload['CreditHash'] ) && \is_scalar( $payload['CreditHash'] ) && '' !== (string) $payload['CreditHash'] ) {
+			$payload['CreditHash'] = '****' . \substr( (string) $payload['CreditHash'], -4 );
+		}
+		return $payload;
 	}
 }
