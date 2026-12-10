@@ -91,7 +91,7 @@ This plugin has **two separate frontend build pipelines**:
 
 1. **Vue 3 Main App** (`vite.config.ts` → `js/dist/`)
    - Settings SPA, Refund Dialog, Invoice MetaBox, EcpgPayment — **3 Vue apps + 1 TS module** mounted from one bundle
-   - Entry: `js/src/index.ts` → mounts on `#power-checkout-wc-setting-app` (injected into WC settings `#mainform`)
+   - Entry: `js/src/index.ts` → mounts on `#power-checkout-wc-setting-app` (injected into WC settings `#mainform`) **only on its own tab** (`utils/settings-mount.ts`: `page=wc-settings&tab=power_checkout_wc_settings`); every WC settings tab shares `#mainform`, so stripping it elsewhere removes WC / woomp「儲存設定」buttons (issue #67)
    - `MountRefundDialog()` creates a Vue instance on order detail pages
    - `MountInvoiceApp()` creates Vue instances on order detail pages (admin MetaBox) AND checkout page (frontend invoice form)
    - `MountEcpgPayment()` from `js/src/external/EcpgPayment/` — mounts on order-received page for ECPay ECPG embedded payment (loads SDK, triggers CreatePayment with PayToken, handles 3DS redirect)

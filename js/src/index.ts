@@ -8,6 +8,7 @@ import MountPaynowPayment from '@/external/PaynowPayment/index'
 import MountPayuniUniEmbed from '@/external/PayuniUniEmbed/index'
 import MountRefundDialog from '@/external/RefundDialog/index'
 import MountShoplineEmbedded from '@/external/ShoplineEmbedded/index'
+import { isPowerCheckoutSettingsPage } from '@/utils/settings-mount'
 
 import App from './App.vue'
 import router from './router'
@@ -17,7 +18,9 @@ import './index.css'
 const form = document.getElementById('mainform')
 export const env = window.power_checkout_data?.env
 
-if (form) {
+// 只在 Power Checkout 自己的設定分頁接管 #mainform：
+// WooCommerce 所有設定分頁都共用 #mainform，不能讓其他分頁的「儲存設定」按鈕被移除（issue #67）
+if (form && isPowerCheckoutSettingsPage(window.location.search)) {
 	// 刪除預設的元素
 	form
 		.querySelectorAll('h1, .notice, #message, .submit')
