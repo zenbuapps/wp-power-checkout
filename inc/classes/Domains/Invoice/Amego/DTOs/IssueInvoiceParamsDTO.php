@@ -285,9 +285,6 @@ final class IssueInvoiceParamsDTO extends DTO {
 		$settings        = AmegoSettingsDTO::instance();
 		$order_args      = [
 			'OrderId'                           => $order->get_id() . StrHelper::get_unique_string(),
-			'BuyerAddress'                      => OrderUtils::get_full_address($order),
-			'BuyerTelephoneNumber'              => $order->get_billing_phone(),
-			'BuyerEmailAddress'                 => $order->get_billing_email(),
 			'ProductItem'                       => $product_items,
 			'FreeTaxSalesAmount'                => $FreeTaxSalesAmount,
 			'ZeroTaxSalesAmount'                => $ZeroTaxSalesAmount,
@@ -297,10 +294,30 @@ final class IssueInvoiceParamsDTO extends DTO {
 			// 'DetailVat'            => EDetailVat::INCLUDING_TAX, // 含稅
 							'DetailAmountRound' => EDetailAmountRound::ROUND_TO_INT, // 四捨五入
 		];
+		$order_args      = \array_merge( $order_args, self::get_buyer_contact_args( $order, $settings->is_minimal_buyer_data() ) );
 		$additional_args = self::get_additional_args($order);
 		$args            = \wp_parse_args( $additional_args, $order_args );
 
 		return new self( $args );
+	}
+
+	/**
+	 * 買方聯絡資料
+	 *
+	 * 光貿 f0401 的 BuyerAddress、BuyerTelephoneNumber、BuyerEmailAddress 都是選填。
+	 * Email 用來寄開立通知，光貿會員載具也用 Email 當載具號碼，所以一律保留；
+	 * 只傳必要欄位時，地址與電話送空字串。
+	 *
+	 * @param \WC_Order $order   訂單
+	 * @param bool      $minimal 是否只傳開立發票必要欄位
+	 * @return array{BuyerAddress: string, BuyerTelephoneNumber: string, BuyerEmailAddress: string}
+	 */
+	public static function get_buyer_contact_args( \WC_Order $order, bool $minimal ): array {
+		return [
+			'BuyerAddress'         => $minimal ? '' : OrderUtils::get_full_address( $order ),
+			'BuyerTelephoneNumber' => $minimal ? '' : $order->get_billing_phone(),
+			'BuyerEmailAddress'    => $order->get_billing_email(),
+		];
 	}
 
 	/**

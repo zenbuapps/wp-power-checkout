@@ -8,4 +8,5 @@ export type TFormData = {
 	app_key: string
 	auto_issue_order_statuses: string[]
 	auto_cancel_order_statuses: string[]
+	minimal_buyer_data: 'yes' | 'no'
 }

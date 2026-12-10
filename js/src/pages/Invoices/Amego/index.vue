@@ -40,6 +40,7 @@ const form = reactive<TFormData>({
 	invoice: '', // 統一編號
 	auto_issue_order_statuses: [],
 	auto_cancel_order_statuses: ['wc-refunded'],
+	minimal_buyer_data: 'no',
 })
 
 watch(
@@ -173,6 +174,25 @@ const rules = reactive<FormRules<TFormData>>({
 					v-bind="orderStatus"
 				/>
 			</el-checkbox-group>
+		</el-form-item>
+
+		<el-form-item prop="minimal_buyer_data">
+			<template #label>
+				<span class="flex gap-x-2 items-center">
+					<span>只傳開立發票必要欄位</span>
+					<el-tooltip
+						content="開啟後不把買方地址、電話傳給光貿，只傳品項、金額、載具／統編、買方名稱與 Email"
+						placement="top"
+					>
+						<el-icon><InfoFilled /></el-icon>
+					</el-tooltip>
+				</span>
+			</template>
+			<el-switch
+				v-model="form.minimal_buyer_data"
+				active-value="yes"
+				inactive-value="no"
+			/>
 		</el-form-item>
 
 		<el-divider>API 設定</el-divider>
