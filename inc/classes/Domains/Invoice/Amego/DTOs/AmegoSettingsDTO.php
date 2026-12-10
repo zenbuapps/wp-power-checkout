@@ -42,6 +42,13 @@ final class AmegoSettingsDTO extends BaseSettingsDTO {
 	/** @var float 稅率 0.05 = 5% 的意思 */
 	public float $tax_rate = 0.05;
 
+	/**
+	 * @var string 只傳開立發票必要欄位 yes|no
+	 * 開啟後不把買方地址、電話傳給光貿（光貿 f0401 這兩欄是選填，本外掛也不列印紙本發票）。
+	 * 預設 no：維持既有站台行為，避免更新外掛後送出內容無聲改變。
+	 */
+	public string $minimal_buyer_data = 'no';
+
 
 	/** @var self|null $instance 單例 */
 	private static ?self $instance = null;
@@ -54,6 +61,11 @@ final class AmegoSettingsDTO extends BaseSettingsDTO {
 			self::$instance = new self($args);
 		}
 		return self::$instance;
+	}
+
+	/** @return bool 是否只傳開立發票必要欄位（不傳買方地址、電話） */
+	public function is_minimal_buyer_data(): bool {
+		return \in_array( \strtolower( $this->minimal_buyer_data ), [ 'yes', '1', 'true' ], true );
 	}
 
 	/**
