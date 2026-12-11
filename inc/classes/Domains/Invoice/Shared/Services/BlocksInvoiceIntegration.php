@@ -147,7 +147,13 @@ final class BlocksInvoiceIntegration {
 	 */
 	public static function register_store_api(): void {
 		// 注入前端靜態設定
-		self::register_asset_data();
+		// woocommerce_blocks_loaded 在 plugins_loaded 階段觸發（早於 init），get_block_data() 內的 __() 會觸發
+		// WP 6.7+ _load_textdomain_just_in_time notice（issue #66）→ 延到 init 才注入；資料在頁尾才輸出，時機足夠
+		if ( \did_action( 'init' ) ) {
+			self::register_asset_data();
+		} else {
+			\add_action( 'init', [ __CLASS__, 'register_asset_data' ] );
+		}
 
 		// cart extensions：注入 session 暫存發票參數，block 前端 useSelect(wc/store/cart) 讀得到
 		if (\function_exists( 'woocommerce_store_api_register_endpoint_data' )) {
