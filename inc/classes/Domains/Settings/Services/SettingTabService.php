@@ -17,8 +17,8 @@ class SettingTabService {
 	/** @var string 儲存的 option_name */
 	private const OPTION_NAME = 'power_checkout_settings';
 
-	/** @var array{0:string, 1:string} 設定分頁 [value, label] */
-	private static array $tab;
+	/** @var string 設定分頁 id（WC Settings `tab` 參數） */
+	public const TAB_ID = 'power_checkout_wc_settings';
 
 	/** @var string js,css handle */
 	public static string $handle = 'power-checkout-wc-setting-tab';
@@ -49,8 +49,6 @@ class SettingTabService {
 
 	/** Register hooks */
 	public static function register_hooks(): void {
-		self::$tab = [ 'power_checkout_wc_settings', \__( 'Power Checkout 設定', 'power_checkout' ) ];
-
 		\add_action( 'woocommerce_settings_tabs_array', [ __CLASS__, 'add_settings_tab' ], 30);
 		\add_action( 'admin_head', [ __CLASS__, 'hide_default_element' ]);
 		\add_action( 'admin_enqueue_scripts', [ __CLASS__, 'enqueue_scripts' ], 0 );
@@ -64,8 +62,9 @@ class SettingTabService {
 	 * @return array<string, string> $settings_tabs WooCommerce 設定分頁及標籤的陣列，包含訂閱分頁。
 	 */
 	public static function add_settings_tab( array $settings_tabs ): array {
-		[$tab_key, $tab_label]     = self::$tab;
-		$settings_tabs[ $tab_key ] = $tab_label;
+		// 翻譯延到實際使用時（此 filter 在 init 之後），避免 WP 6.7+ 在 plugins_loaded 觸發
+		// _load_textdomain_just_in_time 的 notice（issue #66）
+		$settings_tabs[ self::TAB_ID ] = \__( 'Power Checkout 設定', 'power_checkout' );
 		return $settings_tabs;
 	}
 
@@ -88,11 +87,10 @@ class SettingTabService {
 
 	/** @return bool 是否為目前的設定分頁 */
 	private static function is_current_tab(): bool {
-		[$tab_key ] = self::$tab;
         if(!isset($_GET['page'], $_GET['tab'])) { // phpcs:ignore
 			return false;
 		}
-        return 'wc-settings' === $_GET['page'] && $tab_key === $_GET['tab']; // phpcs:ignore
+        return 'wc-settings' === $_GET['page'] && self::TAB_ID === $_GET['tab']; // phpcs:ignore
 	}
 
 	/**
