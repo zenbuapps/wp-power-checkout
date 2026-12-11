@@ -321,6 +321,15 @@ form.checkout.pc-tc-form.pc-tc-form--block {
 	cursor: pointer;
 }
 
+/*
+ * select2 預設 width: 'resolve'，初始化時把當下 <select> 寬度寫成 inline px（例如 330px）。
+ * 兩欄式卡片有內距，窄螢幕（375px）時可用寬度比初始化時窄，寫死的 px 不會跟著縮，
+ * 第三方欄位（woomp 發票類型等）會超出卡片。限制最大寬度為容器寬（issue #69）。
+ */
+.pc-tc-layout:not(#pc-tc-scope) .select2-container {
+	max-width: 100%;
+}
+
 .pc-tc-layout:not(#pc-tc-scope) .select2-container .select2-selection--single {
 	display: flex;
 	align-items: center;
