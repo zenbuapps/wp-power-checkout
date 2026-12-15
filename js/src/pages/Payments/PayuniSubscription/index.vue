@@ -105,13 +105,23 @@ const rules = reactive<FormRules<TFormData>>({
 		:rules="rules"
 		style="max-width: 40rem"
 	>
-		<el-alert
-			title="PAYUNi 信用卡定期定額：需要 WooCommerce Subscriptions。首期導向 PAYUNi 付款頁並約定信用卡，之後每期由訂閱排程自動以信用卡 Token 扣款。商店代號 / HashKey / HashIV 與「PAYUNi 統一金流」共用，請先在該頁設定。"
-			type="info"
-			class="mb-4"
-			:closable="false"
-			show-icon
-		/>
+		<el-alert type="info" class="mb-4" :closable="false" show-icon>
+			<template #title>
+				PAYUNi 信用卡定期定額：需要 WooCommerce Subscriptions。首期導向 PAYUNi
+				付款頁並約定信用卡，之後每期由訂閱排程自動以信用卡 Token 扣款。商店代號
+				/ HashKey / HashIV 與「PAYUNi 統一金流」共用，請先在該頁設定。
+			</template>
+			<p class="mt-2 mb-1 font-bold">開始使用前：</p>
+			<ol class="pl-4 my-1 list-decimal">
+				<li>
+					聯絡 PAYUNi 業務窗口，申請開通「信用卡
+					Token（約定綁卡）」和「信用卡幕後授權」
+				</li>
+				<li>向主機商或網站管理員要網站主機的對外 IP</li>
+				<li>把這個 IP 交給 PAYUNi，請他們綁定到你的商店代號</li>
+				<li>等 PAYUNi 回覆開通完成，再到這頁啟用此付款方式</li>
+			</ol>
+		</el-alert>
 
 		<el-divider>基本設定</el-divider>
 
