@@ -1,7 +1,7 @@
 {
 	"name": "power-checkout",
 	"private": false,
-	"version": "1.6.5",
+	"version": "1.6.6",
 	"type": "module",
 	"scripts": {
 		"bootstrap": "pnpm install && composer install --no-interaction",
