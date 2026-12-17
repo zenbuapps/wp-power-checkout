@@ -172,7 +172,7 @@ const { payment, error } = await ShoplinePayments({
 | `paymentCustomerId` | SLP 會員 ID | 必填 |
 | `paymentInstrument.paymentInstrumentId` | 付款工具 ID | 必填 |
 | `paySession` | `"{}"` | **必傳空物件字串**，欄位不可省略 |
-| `client.ip` | 特店伺服器 IP | 顧客不在場 |
+| `client.ip` | 特店伺服器**固定公網 IP** | 顧客不在場；不可傳 `0.0.0.0` / 內網 IP（見 `risk-field-rules.md`） |
 
 定期扣款專屬錯誤碼：`4900` 通路要求 3DS 但顧客不在場無法完成、`4901` 通路要求 CVS（官方原文）認證無法完成、`4902` 其他原因無法完成。
 扣款排程（週期、重試）由特店自行實作；SLP 端無排程 API（官方文件未提供）。
