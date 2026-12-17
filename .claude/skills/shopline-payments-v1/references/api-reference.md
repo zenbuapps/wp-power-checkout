@@ -515,7 +515,7 @@ Body：`customerId` String(64) 必填、`paymentInstrumentId` String 必填。
 
 | 欄位 | 型別 | 必填 | 說明 |
 |---|---|---|---|
-| `countryCode` | String(2) | 必填 | `CN` / `TW` / `HK` |
+| `countryCode` | String(2) | 必填 | `CN` / `TW` / `HK`（官方列舉）。SLP 風控規範要求依持卡人國家動態帶（含 `US` 等），不可寫死 `TW`，見 `risk-field-rules.md` |
 | `stateCode` | String(12) | 選填 | 州或省代碼 |
 | `state` | String(128) | 選填 | 州或省名稱 |
 | `city` | String(128) | 選填 | 城市 |

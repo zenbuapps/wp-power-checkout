@@ -5,7 +5,7 @@ description: >
   sessionUrl）與內嵌式 embedded / SDK / direct mode（前端 JS SDK @shoplinepayments/payment-web、ShoplinePayments()、
   clientKey、createPayment() 取 paySession、pay(nextAction)、Server trade/payment/create acquirerType SDK），
   含綁卡 CardBind、快捷 QuickPayment、定期扣款 Recurring、customerToken。共用 merchantId / apiKey / signKey、
-  Webhook HMAC-SHA256 驗簽、session.* / trade.* 事件、請款 capture、取消 cancel、退款 refund、錯誤碼、沙盒測試卡，
+  Webhook HMAC-SHA256 驗簽、session.* / trade.* 事件、風控欄位傳值規範（client.ip / email / countryCode，數位商品與訂閱制）、請款 capture、取消 cancel、退款 refund、錯誤碼、沙盒測試卡，
   以及官方 AI 輔助串接工具 MCP（slpayment-mcp、get_slpayment_docs）。
   Use this skill whenever the task involves SHOPLINE Payments、shoplinepayments.com、SLP API、ShoplineService、
   ShoplineController、導轉式、內嵌式、embedded checkout、前端付款元件、收銀台、paySession、nextAction、
@@ -15,7 +15,7 @@ description: >
 
 # SHOPLINE Payments v1（導轉式 + 內嵌式）
 
-> API v1 ｜ Webhook `apiVersion: V1.2` ｜ 官方文件 https://docs.shoplinepayments.com/ ｜ 本 skill 最後同步：2026-11-16
+> API v1 ｜ Webhook `apiVersion: V1.2` ｜ 官方文件 https://docs.shoplinepayments.com/ ｜ 本 skill 最後同步：2026-12-01（補託管頁實戰限制）
 
 SHOPLINE Payments（SLP）是 SHOPLINE 的第三方代收付服務，只支援 **TWD**。有兩種串接方式，共用同一組憑證、Webhook、錯誤碼與請款 / 取消 / 退款 / 查詢 API。
 
@@ -78,7 +78,7 @@ SHOPLINE Payments（SLP）是 SHOPLINE 的第三方代收付服務，只支援 *
 
 | 用途 | Endpoint | 必填 body |
 |---|---|---|
-| 查詢付款交易 | `POST /api/v1/trade/payment/get` | `tradeOrderId` |
+| 查詢付款交易 | `POST /api/v1/trade/payment/get` | `tradeOrderId`（**只吃這個**；給 `sessionId` / `referenceOrderId` 回 `1004 tradeOrderId is required`） |
 | 請款（手動請款） | `POST /api/v1/trade/payment/capture` | `referenceOrderId`、`tradeOrderId`、`amount` |
 | 取消授權 | `POST /api/v1/trade/payment/cancel` | `referenceOrderId`、`tradeOrderId` |
 | 建立退款 | `POST /api/v1/trade/refund/create` | `referenceOrderId`（特店**退款**單號）、`tradeOrderId`、`amount`；`reason` 選填 |
@@ -162,6 +162,18 @@ if (!res.ok) throw new Error(`SLP ${data.code}: ${data.msg}`)
 ```
 
 導轉式邊界：一筆 Session 可能對應多筆 Trade；也可能 **Session 已逾時但 Trade 成功**（ATM、通道延遲），Session 不會轉成功 → 要靠 `trade.*` 補單。
+
+### 導轉式（託管頁）已知限制（實戰驗證）
+
+| 項目 | 結論 | 可信度 |
+|---|---|---|
+| ATM 虛擬帳號何時產生 | **顧客在託管頁按下「支付」後才產生**（`trade.customer_action` webhook 帶 `tradeOrderId`，當下 `virtualAccount` 欄位可能仍是空字串）。之前 `paymentDetails` 是 `null`，拿不到 `tradeOrderId`，也就查不到帳號 → 導轉式 ATM **無法免跳託管頁在站內先顯示帳號** | 已證實（2026-08-04 沙盒 webhook 時間軸） |
+| `trade/payment/get` 參數 | 只吃 `tradeOrderId`；給 `sessionId` 回 `1004` | 已證實 |
+| 託管頁商戶名稱 | 顯示的是該 `merchantId` **開戶登記的名稱**，非 session 參數可覆寫 → **列入上線檢查清單**：確認與站家品牌一致 | 已證實（多站不同 merchant） |
+| 嵌入式 ATM 能否直接取帳號 | `trade/payment/create`（SDK）帶 `VirtualAccount` 能否同步拿回帳號、免跳頁 | **尚未驗證**——不要假設可以 |
+| 分期期數位置 | `data.payment.paymentMethodOptions.installments.count`（字串；一次付清為 null），只在 `trade.*` 與 `trade/payment/get`，**session 事件不帶** | 已證實 |
+
+時間軸、取號路徑、離站提示做法與參考實作：`references/hosted-limitations.md`。
 
 ## 內嵌式核心流程
 
@@ -252,6 +264,10 @@ SLP 官方提供 MCP 橋接器（STDIO ↔ HTTP），唯一 tool `get_slpayment_
 13. 退款限 180 天（`1020`）、前一筆退款處理中不可再退（`4706`）、部分付款方式不支援部分退款（`4707`）。結帳交易 Session 不能退款，要對 `tradeOrderId` 退。
 14. 導轉式同時訂閱 `session.*` 與 `trade.*` 會收到兩邊通知，要去重。
 15. `Recurring` 要 `autoConfirm: true`、`paySession: "{}"`、`paymentCustomerId`、`paymentInstrumentId`。
+16. **導轉式 ATM 帳號在託管頁按下支付後才產生**；結帳頁要先告知顧客「會離站、帳號在下一頁產生」。嵌入式 ATM 能否站內取號尚未驗證。
+17. **託管頁商戶名稱 = 開戶登記名稱**，上線前確認與品牌一致。
+18. 分期期數只在 `trade.*` / `trade/payment/get` 的 `payment.paymentMethodOptions.installments`，不在 `payment.creditCard`、也不在 session 事件。
+19. **風控欄位不可寫死**（SLP 官方規範，數位商品 / 訂閱制特別重要）：`client.ip` 不可傳 `0.0.0.0` / 內網 IP（續扣改傳商戶伺服器公網 IP）；`email` 要帶各買家自己的信箱，不可用商戶公用信箱；`referenceCustomerId` 用會員 ID，不可放 email；`countryCode` 依持卡人國家動態帶，不可寫死 `TW`；街道地址建議英文。詳見 `references/risk-field-rules.md`。
 
 ## References
 
@@ -264,5 +280,7 @@ SLP 官方提供 MCP 橋接器（STDIO ↔ HTTP），唯一 tool `get_slpayment_
 | Server 錯誤碼（146 條）+ SDK 錯誤碼 | `references/error-codes.md` |
 | 沙盒帳號、測試卡、金額規則、ApplePay 測試、分期銀行 | `references/sandbox-resources.md` |
 | 官方 AI 輔助串接工具 MCP | `references/ai-mcp.md` |
+| **風控欄位傳值規範**（`client.ip`、`email`、`referenceCustomerId`、`countryCode`、帳單地址、街道、姓氏；數位商品 / 訂閱制） | `references/risk-field-rules.md` |
+| **導轉式託管頁實戰限制**（ATM 取號時機、`1004`、商戶名稱、分期期數位置、嵌入式 ATM 未驗證） | `references/hosted-limitations.md` |
 
 不在範圍：平台專用的分帳 split、轉帳 transfer、結算 settle、Connect、KYC / Onboarding（見官方 /api/trade/split/、/connect/、/api/kyc/）。
