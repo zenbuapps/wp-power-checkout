@@ -210,7 +210,7 @@ const rules = reactive<FormRules<TFormData>>({
 		>
 			<el-radio-group
 				v-model="form.provider"
-				class="pc-invoice-radio-grid grid grid-cols-1 sm:grid-cols-3 gap-4 [&_label]:w-full w-full"
+				class="pc-invoice-radio-grid grid grid-cols-1 sm:grid-cols-2 items-stretch gap-4 [&_label]:w-full w-full"
 			>
 				<el-radio
 					v-for="provider in providers"
@@ -231,7 +231,7 @@ const rules = reactive<FormRules<TFormData>>({
 		>
 			<el-radio-group
 				v-model="form.invoiceType"
-				class="pc-invoice-radio-grid grid grid-cols-1 sm:grid-cols-3 gap-4 [&_label]:w-full w-full"
+				class="pc-invoice-radio-grid grid grid-cols-1 sm:grid-cols-3 items-stretch gap-4 [&_label]:w-full w-full"
 			>
 				<el-radio
 					v-for="item in invoiceTypes"
@@ -256,7 +256,7 @@ const rules = reactive<FormRules<TFormData>>({
 			>
 				<el-radio-group
 					v-model="form.individual"
-					class="pc-invoice-radio-grid grid grid-cols-1 sm:grid-cols-3 gap-4 [&_label]:w-full w-full"
+					class="pc-invoice-radio-grid grid grid-cols-1 sm:grid-cols-3 items-stretch gap-4 [&_label]:w-full w-full"
 				>
 					<el-radio
 						v-for="item in individuals"
@@ -362,16 +362,24 @@ const rules = reactive<FormRules<TFormData>>({
 </template>
 
 <style>
-.el-radio {
+/*
+ * 只作用在發票對話框的選項格線內（#81：原本是全域 .el-radio，會影響同頁所有 Element Plus radio）。
+ * position / left / top / max-width 用來抵銷佈景或結帳頁對 label 的定位樣式。
+ */
+.pc-invoice-radio-grid .el-radio {
 	position: relative !important;
 	left: unset !important;
 	top: unset !important;
 	max-width: unset !important;
-	margin: 0 30px 0 0;
+	margin: 0;
 }
 
-/* 發票選項以 grid 排列，間距交給 gap；高度隨文字撐開，避免窄螢幕截斷或超出外框 */
+/*
+ * 發票選項以 grid 排列，間距交給 gap；高度隨文字撐開，避免窄螢幕截斷或超出外框（#23）。
+ * align-self: stretch：同一列選項等高（el-radio-group 預設 align-items: center，會讓格子高低不一，#81）
+ */
 .pc-invoice-radio-grid .el-radio.is-bordered {
+	align-self: stretch;
 	height: auto;
 	min-height: 32px;
 	margin: 0;

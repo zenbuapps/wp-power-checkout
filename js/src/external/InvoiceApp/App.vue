@@ -140,11 +140,12 @@ const handleCancel = () => {
 		</template>
 	</div>
 
+	<!-- #81：固定 top，不用 align-center；各步驟高度不同，置中會讓換步驟時整個對話框上下跳 -->
 	<el-dialog
 		v-model="dialogVisible"
 		:title="MAPPER.ISSUE_INVOICE"
 		width="min(600px, calc(100vw - 32px))"
-		align-center
+		top="12vh"
 		:z-index="999999"
 		class="p-4 sm:p-8"
 	>
