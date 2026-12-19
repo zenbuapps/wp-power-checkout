@@ -10,6 +10,7 @@ import {
 	PRICE_PLACEHOLDER,
 	TCheckoutEnhancementSettings,
 } from '@/pages/Checkout/Shared/types'
+import { SETTINGS_FORM_LABEL_WIDTH } from '@/utils/form'
 
 const providerId = 'checkout_enhancement'
 
@@ -203,7 +204,7 @@ const onSubmit = async () => {
 		element-loading-background="rgba(255, 255, 255, 0)"
 		:model="form"
 		label-position="right"
-		label-width="auto"
+		:label-width="SETTINGS_FORM_LABEL_WIDTH"
 		:class="{
 			'opacity-25': isPending,
 		}"

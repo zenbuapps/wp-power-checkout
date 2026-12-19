@@ -13,6 +13,7 @@ import {
 	PAYMENT_METHODS,
 	TFormData,
 } from '@/pages/Payments/EcpayEcpg/Shared/types'
+import { SETTINGS_FORM_LABEL_WIDTH } from '@/utils/form'
 
 const gatewayId = 'ecpay_ecpg'
 const isLocal = env?.IS_LOCAL ?? false
@@ -128,7 +129,7 @@ const rules = reactive<FormRules<TFormData>>({
 		element-loading-background="rgba(255, 255, 255, 0)"
 		:model="form"
 		label-position="right"
-		label-width="auto"
+		:label-width="SETTINGS_FORM_LABEL_WIDTH"
 		:class="{
 			'opacity-25': isPending,
 		}"

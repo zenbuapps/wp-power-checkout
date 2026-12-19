@@ -16,6 +16,7 @@ import { computed, reactive, ref, toRaw, watch } from 'vue'
 import apiClient from '@/api'
 import TrimmedInput from '@/components/TrimmedInput.vue'
 import { TFormData } from '@/pages/Payments/Linepay/Shared/types'
+import { SETTINGS_FORM_LABEL_WIDTH } from '@/utils/form'
 
 const gatewayId = 'linepay'
 
@@ -107,7 +108,7 @@ const rules = reactive<FormRules<TFormData>>({
 		element-loading-background="rgba(255, 255, 255, 0)"
 		:model="form"
 		label-position="right"
-		label-width="auto"
+		:label-width="SETTINGS_FORM_LABEL_WIDTH"
 		:class="{
 			'opacity-25': isPending,
 		}"

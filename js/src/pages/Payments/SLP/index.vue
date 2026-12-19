@@ -14,6 +14,7 @@ import merchantIdGuide from '../../../../../docs/images/slp-setup/merchant-id.jp
 import addApiKeyGuide from '../../../../../docs/images/slp-setup/add-api-key.jpg'
 import keyManagementGuide from '../../../../../docs/images/slp-setup/key-management.jpg'
 import webhookSignKeyGuide from '../../../../../docs/images/slp-setup/webhook-sign-key.jpg'
+import { SETTINGS_FORM_LABEL_WIDTH } from '@/utils/form'
 
 const gatewayId = 'shopline_payment_redirect'
 const apiUrl = env.API_URL
@@ -224,7 +225,7 @@ const webhookEvents = [
             :model="form"
             ref="formRef"
             label-position="right"
-            label-width="auto"
+            :label-width="SETTINGS_FORM_LABEL_WIDTH"
             :class="{
 			'opacity-25': isPending,
 		}"
