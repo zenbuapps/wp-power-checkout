@@ -76,6 +76,20 @@ final class GatewayDisplayTitleFallbackTest extends TestCase {
 	}
 
 	/**
+	 * woomp 接手 LINE Pay 時（共用 woocommerce_linepay_settings.title 為空），前台名稱仍有文字
+	 *
+	 * @group edge
+	 */
+	public function test_linepay_名稱空白時gateway_title過濾器補上LINE_Pay(): void {
+		$this->assertSame( 'LINE Pay', \apply_filters( 'woocommerce_gateway_title', '', 'linepay' ) );
+		$this->assertSame( 'LINE Pay', \apply_filters( 'woocommerce_gateway_title', '  ', 'linepay' ) );
+		$this->assertSame( '我的 LINE Pay', \apply_filters( 'woocommerce_gateway_title', '我的 LINE Pay', 'linepay' ) );
+		$this->assertSame( 'LINE Pay <img src="x.png" alt="">', \apply_filters( 'woocommerce_gateway_title', '<img src="x.png" alt="">', 'linepay' ) );
+		// 其他付款方式不受影響
+		$this->assertSame( '', \apply_filters( 'woocommerce_gateway_title', '', 'bacs' ) );
+	}
+
+	/**
 	 * @group edge
 	 */
 	public function test_resolve_display_title_空白字元與非字串皆回退(): void {

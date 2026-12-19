@@ -46,6 +46,29 @@ final class WoompCompat {
 		\add_action( 'woocommerce_create_refund', [ __CLASS__, 'block_mismatched_refund' ], 10, 2 );
 		\add_filter( 'woocommerce_my_account_my_orders_actions', [ __CLASS__, 'remove_woomp_refund_action' ], PHP_INT_MAX, 2 );
 		\add_action( 'admin_notices', [ __CLASS__, 'render_notice' ] );
+		\add_filter( 'woocommerce_gateway_title', [ __CLASS__, 'fallback_empty_title' ], 10, 2 );
+	}
+
+	/**
+	 * LINE Pay 顯示名稱空白時退回「LINE Pay」（issue #77）
+	 *
+	 * 結帳頁交給 woomp 收款時，woomp 的 gateway 讀的是兩邊共用的 woocommerce_linepay_settings.title；
+	 * 那裡存成空字串時，前台選項只剩一張沒有 alt 的 logo、沒有文字。只影響顯示，不改寫設定值。
+	 *
+	 * @param mixed $title      付款方式名稱
+	 * @param mixed $gateway_id 付款方式 ID
+	 * @return mixed
+	 */
+	public static function fallback_empty_title( mixed $title, mixed $gateway_id = '' ): mixed {
+		if ( LinepayGateway::ID !== $gateway_id ) {
+			return $title;
+		}
+		$raw = \is_scalar( $title ) ? \trim( (string) $title ) : '';
+		if ( '' !== \trim( \wp_strip_all_tags( $raw ) ) ) {
+			return $title;
+		}
+		// 沒有任何文字：補上名稱；原本若有圖片等標記則保留在後面
+		return '' === $raw ? 'LINE Pay' : "LINE Pay {$raw}";
 	}
 
 	// region 付款方式
