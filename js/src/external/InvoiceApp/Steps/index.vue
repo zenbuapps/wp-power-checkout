@@ -31,6 +31,11 @@ const formRef = ref()
 const form = reactive<TFormData>({ ...DEFAULT_FORM })
 
 const providers = appData?.invoice_providers ?? []
+// 顯示名稱：設定的 title 為空白時退回服務商預設名稱（#81，與金流 #77 同一原則；只影響顯示）
+const providerLabel = (provider: (typeof providers)[number]) =>
+	String(provider?.title ?? '').trim() ||
+	String(provider?.method_title ?? '').trim() ||
+	String(provider?.id ?? '')
 const onlyProvider =
 	isAdmin || providers.length !== 1 ? undefined : providers[0]
 const firstStep = onlyProvider ? 1 : 0
@@ -217,7 +222,7 @@ const rules = reactive<FormRules<TFormData>>({
 					:key="provider.id"
 					:value="provider.id"
 					border
-					>{{ provider.title }}</el-radio
+					>{{ providerLabel(provider) }}</el-radio
 				>
 			</el-radio-group>
 		</el-form-item>
