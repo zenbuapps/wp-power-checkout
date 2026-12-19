@@ -46,6 +46,7 @@
 	}
 
 	:deep(.el-form-item__label) {
+		width: auto !important; /* #78：桌機用固定標籤寬度，手機標籤在上方時維持原本的自動寬度 */
 		height: auto;
 		justify-content: flex-start;
 		line-height: 1.5;
