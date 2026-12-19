@@ -77,6 +77,7 @@ const onSubmit = async () => {
 }
 
 const rules = reactive<FormRules<TFormData>>({
+	title: [{ required: true, whitespace: true, message: '此欄位為必填' }],
 	channel_id: [
 		{ required: true, message: '此欄位為必填' },
 		{

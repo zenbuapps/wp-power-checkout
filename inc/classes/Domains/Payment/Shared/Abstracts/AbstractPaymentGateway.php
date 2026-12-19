@@ -74,11 +74,11 @@ abstract class AbstractPaymentGateway extends \WC_Payment_Gateway implements IPa
 
 		$this->init_settings();
 		$this->icon              = (string) ( $settings['icon'] ?? '' );
-		$this->title             = (string) ( $settings['title'] ?? '' );
+		$this->title             = self::resolve_display_title( $settings['title'] ?? '', (string) $this->method_title );
 		$this->description       = (string) ( $settings['description'] ?? '' );
-		$this->order_button_text = (string) ( $settings['order_button_text'] ?? '' ) ?: \sprintf(
+		$this->order_button_text = \trim( (string) ( $settings['order_button_text'] ?? '' ) ) ?: \sprintf(
 			\__( '使用 %s 付款', 'power_checkout' ),
-			(string) ( $settings['title'] ?? '' )
+			$this->title
 		);
 
 		if (isset($settings['expire_min'])) {
@@ -124,6 +124,19 @@ abstract class AbstractPaymentGateway extends \WC_Payment_Gateway implements IPa
 	 * @return array<string, mixed> 取得設定
 	 */
 	abstract public static function get_settings( bool $with_default = true ): array;
+
+	/**
+	 * 前台顯示名稱：設定值為空白（或只有空白字元）時退回金流預設名稱 method_title
+	 * 只影響顯示，不改寫已儲存的設定值（issue #77）
+	 *
+	 * @param mixed  $title        設定中的 title
+	 * @param string $method_title 金流預設名稱
+	 * @return string
+	 */
+	public static function resolve_display_title( mixed $title, string $method_title ): string {
+		$title = \is_scalar( $title ) ? \trim( (string) $title ) : '';
+		return '' !== $title ? $title : \trim( $method_title );
+	}
 
 	/**
 	 * 驗證必須設定的屬性

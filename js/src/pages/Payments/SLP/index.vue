@@ -131,6 +131,7 @@ const createInstallmentCountsValidator = (methodKey: EPaymentMethods) =>
     }
 
 const rules = reactive<FormRules<TFormData>>({
+    title: [{ required: true, whitespace: true, message: '此欄位為必填' }],
     merchantId: [
         { required: true, message: '此欄位為必填' },
     ],
