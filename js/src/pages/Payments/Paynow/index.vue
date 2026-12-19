@@ -99,6 +99,7 @@ const { mutate: save, isPending: isSavePending } = useMutation({
 })
 
 const rules = reactive<FormRules<TFormData>>({
+	title: [{ required: true, whitespace: true, message: '此欄位為必填' }],
 	public_key: [{ required: true, message: '此欄位為必填' }],
 	private_key: [{ required: true, message: '此欄位為必填' }],
 	allowed_payment_methods: [

@@ -120,6 +120,7 @@ const maxAmountRule = {
 }
 
 const rules = reactive<FormRules<TFormData>>({
+	title: [{ required: true, whitespace: true, message: '此欄位為必填' }],
 	cust_id: [{ required: true, message: '此欄位為必填' }],
 	api_password: [{ required: true, message: '此欄位為必填' }],
 	enabled_methods: [
