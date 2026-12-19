@@ -43,14 +43,12 @@ declare global {
 			is_issued: boolean
 			invoice_number: string
 			checkout_defaults?: string[]
+			/** 僅顯示用白名單欄位（見 Invoice\ProviderRegister::PUBLIC_PROVIDER_FIELDS） */
 			invoice_providers: {
 				id: string
 				icon: string
 				title: string
-				description: string
 				method_title: string
-				method_description: string
-				mode: 'test' | 'prod'
 			}[]
 		}
 

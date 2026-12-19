@@ -398,22 +398,12 @@ final class ProviderRegister {
 		// }
 		SettingTabService::enqueue_vue_app();
 
-		$invoice_providers          = ProviderUtils::get_providers( \array_keys( self::$invoice_providers));
-		$invoice_providers_settings = \array_map(
-			static function ( $p ): array {
-				if ($p instanceof IInvoiceService) {
-					return $p::get_settings();
-				}
-				return [];
-			},
-			$invoice_providers
-			);
-		$is_admin                   = \is_admin();
+		$is_admin = \is_admin();
 		// 暴露給前端的資料
 		$data = [
 			'render_ids'        => self::get_render_ids(),
 			'is_admin'          => $is_admin,
-			'invoice_providers' => $invoice_providers_settings,
+			'invoice_providers' => self::get_public_provider_data(),
 			'checkout_defaults' => $is_admin ? [] : self::get_checkout_defaults(),
 			'is_issued'         => false,
 			'invoice_number'    => '',
@@ -451,6 +441,40 @@ final class ProviderRegister {
 		);
 	}
 
+
+	/**
+	 * 前端（結帳頁 / 訂單 MetaBox）可見的發票服務商欄位白名單
+	 *
+	 * 這份資料會輸出到訪客也看得到的頁面，只能放顯示用欄位；
+	 * 新增欄位前先確認不是憑證類設定。
+	 */
+	public const PUBLIC_PROVIDER_FIELDS = [ 'id', 'title', 'method_title', 'icon' ];
+
+	/**
+	 * 取得已啟用發票服務商的前端顯示資料（僅白名單欄位）
+	 *
+	 * @return list<array<string, string>>
+	 */
+	public static function get_public_provider_data(): array {
+		$providers = ProviderUtils::get_providers( \array_keys( self::$invoice_providers ) );
+		$result    = [];
+		foreach ( $providers as $provider ) {
+			if ( !$provider instanceof IInvoiceService ) {
+				continue;
+			}
+			$settings = $provider::get_settings();
+			$item     = [];
+			foreach ( self::PUBLIC_PROVIDER_FIELDS as $field ) {
+				$value          = $settings[ $field ] ?? '';
+				$item[ $field ] = \is_scalar( $value ) ? (string) $value : '';
+			}
+			if ( '' === $item['id'] ) {
+				continue;
+			}
+			$result[] = $item;
+		}
+		return $result;
+	}
 
 	/** @return BaseSettingsDTO[] 取得 provider 設定 dtos */
 	public static function get_registered_provider_dtos(): array {
