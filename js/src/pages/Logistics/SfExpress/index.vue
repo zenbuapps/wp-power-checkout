@@ -21,6 +21,7 @@ import {
 	TPingResult,
 	TSettingsResponse,
 } from '@/pages/Logistics/SfExpress/Shared/types'
+import { SETTINGS_FORM_LABEL_WIDTH } from '@/utils/form'
 
 const gatewayId = 'sf_express'
 
@@ -174,7 +175,7 @@ const rules = reactive<FormRules<TFormData>>({
 		element-loading-background="rgba(255, 255, 255, 0)"
 		:model="form"
 		label-position="right"
-		label-width="auto"
+		:label-width="SETTINGS_FORM_LABEL_WIDTH"
 		:class="{
 			'opacity-25': isPending,
 		}"

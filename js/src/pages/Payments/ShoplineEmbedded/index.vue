@@ -8,6 +8,7 @@ import { reactive, ref, toRaw, watch } from 'vue'
 import apiClient from '@/api'
 import { TFormData } from '@/pages/Payments/ShoplineEmbedded/Shared/types'
 import { ROUTER_MAPPER } from '@/router'
+import { SETTINGS_FORM_LABEL_WIDTH } from '@/utils/form'
 
 const gatewayId = 'shopline_payment_embedded'
 
@@ -85,7 +86,7 @@ const rules = reactive<FormRules<TFormData>>({
 		element-loading-background="rgba(255, 255, 255, 0)"
 		:model="form"
 		label-position="right"
-		label-width="auto"
+		:label-width="SETTINGS_FORM_LABEL_WIDTH"
 		:class="{
 			'opacity-25': isPending,
 		}"

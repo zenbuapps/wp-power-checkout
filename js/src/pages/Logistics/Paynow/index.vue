@@ -10,6 +10,7 @@ import TrimmedInput from '@/components/TrimmedInput.vue'
 import { env } from '@/index'
 import { PAYNOW_LOGISTIC_SERVICE_OPTIONS } from '@/pages/Logistics/Paynow/Shared/enums'
 import { TFormData } from '@/pages/Logistics/Paynow/Shared/types'
+import { SETTINGS_FORM_LABEL_WIDTH } from '@/utils/form'
 
 const gatewayId = 'paynow_logistics'
 const isLocal = env?.IS_LOCAL ?? false
@@ -118,7 +119,7 @@ const rules = computed<FormRules<TFormData>>(() => {
 		element-loading-background="rgba(255, 255, 255, 0)"
 		:model="form"
 		label-position="right"
-		label-width="auto"
+		:label-width="SETTINGS_FORM_LABEL_WIDTH"
 		:class="{
 			'opacity-25': isPending,
 		}"
