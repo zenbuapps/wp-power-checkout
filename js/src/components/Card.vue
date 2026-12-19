@@ -1,5 +1,5 @@
 <script lang="ts" setup>
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { Setting } from '@element-plus/icons-vue'
 import { useMutation, useQueryClient } from '@tanstack/vue-query'
 import { useRouter } from 'vue-router'
@@ -16,6 +16,8 @@ const props = withDefaults(defineProps<TProvider>(), {
 })
 
 const isEnabled = ref<boolean>(props.enabled === 'yes')
+
+const statusText = computed(() => (isEnabled.value ? '已啟用' : '已停用'))
 
 const queryClient = useQueryClient()
 
@@ -56,7 +58,8 @@ const openSettings = () => {
 </script>
 
 <template>
-    <el-card class="rounded-lg max-w-[30rem]" footer-class="py-2" shadow="hover">
+    <!-- 卡片寬度交給列表格線欄寬決定（#79：拿掉 max-w，單欄時填滿內容寬度） -->
+    <el-card class="pc-provider-card rounded-lg min-w-0" footer-class="py-2" shadow="hover">
         <div class="flex items-center gap-x-4 mb-4">
             <div
                     class="size-12 rounded-xl flex items-center justify-center bg-gray-200"
@@ -69,8 +72,9 @@ const openSettings = () => {
                 />
             </div>
 
-            <div class="flex-1">
-                <h5 class="text-gray-900 font-semibold text-xl m-0 leading-5">
+            <div class="flex-1 min-w-0">
+                <!-- #79：16px + leading-snug（1.375），兩行標題不疊字；對齊 zenbu-site-2.0 LoginProviderCard（text-base font-semibold） -->
+                <h5 class="text-gray-900 font-semibold text-base m-0 leading-snug">
                     {{ method_title }}
                 </h5>
             </div>
@@ -81,27 +85,26 @@ const openSettings = () => {
         </p>
 
         <template #footer>
-            <div class="flex justify-between items-center">
+            <!-- #80：不論啟用與否都有帶文字的「設定」按鈕（不改啟用狀態）；狀態文字中文且等寬，切換時不位移 -->
+            <div class="flex justify-between items-center gap-x-3">
                 <div class="flex items-center gap-x-2">
                     <el-switch
                             v-model="isEnabled"
+                            :aria-label="`${method_title}：${statusText}`"
                             :before-change="handleChange"
                             :loading="isPending"
                             size="small"
                     />
-                    <span>{{ isEnabled ? 'Enabled' : 'Disabled' }}</span>
+                    <span class="pc-card-status text-sm text-gray-600 whitespace-nowrap">{{ statusText }}</span>
                 </div>
-                <div>
-                    <button
-                            v-if="isEnabled"
-                            aria-label="設定"
-                            class="pc-card-settings p-0 border-0 bg-transparent cursor-pointer leading-none"
-                            type="button"
-                            @click="openSettings"
-                    >
-                        <Setting class="text-gray-400 size-5" />
-                    </button>
-                </div>
+                <el-button
+                        :icon="Setting"
+                        class="pc-card-settings"
+                        size="small"
+                        @click="openSettings"
+                >
+                    設定
+                </el-button>
             </div>
         </template>
     </el-card>
