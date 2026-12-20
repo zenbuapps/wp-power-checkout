@@ -229,8 +229,11 @@ final class ProviderRegister {
 			$obj_name,
 			[
 				'gateway' => [
-					'id'           => $order->get_payment_method(),
-					'method_title' => $order->get_payment_method_title(),
+					'id'              => $order->get_payment_method(),
+					'method_title'    => $order->get_payment_method_title(),
+					// 只有本外掛金流（AbstractPaymentGateway，含 woomp 相容的 LINE Pay 訂單）能線上退款；
+					// 其他金流（cod、bacs…）前端不攔截，交回 WooCommerce 原生流程（issue #82）。
+					'can_auto_refund' => self::can_auto_refund( $order ),
 				],
 				'order'   => [
 					'id'                      => (string) $order->get_id(),
@@ -244,6 +247,23 @@ final class ProviderRegister {
 		);
 	}
 
+
+	/**
+	 * 訂單是否能由本外掛發動線上（自動）退款
+	 *
+	 * 與 REST /refund 的判斷一致：付款 gateway 必須是 AbstractPaymentGateway。
+	 * woomp 建立的 LINE Pay 訂單 payment_method 同為 linepay，會解析到本外掛的 LinepayGateway。
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @return bool
+	 */
+	public static function can_auto_refund( \WC_Order $order ): bool {
+		try {
+			return \wc_get_payment_gateway_by_order( $order ) instanceof AbstractPaymentGateway;
+		} catch ( \Throwable $e ) {
+			return false;
+		}
+	}
 
 	/**
 	 * 手動退款就打 Order Note

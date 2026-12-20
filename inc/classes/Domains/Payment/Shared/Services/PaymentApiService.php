@@ -7,6 +7,7 @@ namespace J7\PowerCheckout\Domains\Payment\Shared\Services;
 use J7\PowerCheckout\Domains\Payment\Linepay\Managers\WoompCompat;
 use J7\PowerCheckout\Domains\Payment\Shared\Abstracts\AbstractPaymentGateway;
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\OrderStatus;
+use J7\PowerCheckout\Shared\Errors\ErrorCode;
 use J7\PowerCheckout\Shared\Errors\NormalizedError;
 use J7\WpUtils\Classes\ApiBase;
 use J7\WpUtils\Traits\SingletonTrait;
@@ -60,7 +61,15 @@ class PaymentApiService extends ApiBase {
 
 		$gateway = \wc_get_payment_gateway_by_order( $order );
 		if (!( $gateway instanceof AbstractPaymentGateway )) {
-			throw new \Exception('Gateway 不是 AbstractPaymentGateway 的實例');
+			// 非本外掛金流（貨到付款、銀行轉帳…）沒有線上退款 API：回商家看得懂的訊息 + UNSUPPORTED，
+			// 讓 RefundDialog 接上「請改用手動退款」提示；不暴露 class 名稱等內部細節（issue #82）。
+			return self::error_response(
+				NormalizedError::from(
+					ErrorCode::UNSUPPORTED,
+					\__( '此付款方式不支援線上退款，請改用手動退款', 'power_checkout' ),
+					[ 'provider' => $order->get_payment_method() ]
+				)
+			);
 		}
 
 		$int_order_id = (int) $order_id;
