@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { useMutation } from '@tanstack/vue-query'
-import { ref, onMounted, onUnmounted } from 'vue'
+import { useMutation, useQuery } from '@tanstack/vue-query'
+import { computed, ref, onMounted, onUnmounted } from 'vue'
 
 import apiClient from '@/api'
+import { fetchRefundState } from '@/external/RefundState/api'
 import { ERROR_CODE, isErrorCode } from '@/utils/error-code'
+import { getRefundButtonView } from '@/utils/refund-state'
 
 import { IOrderData, DEFAULT_ORDER_DATA } from './types'
 
@@ -38,6 +40,25 @@ const order = orderData?.order || DEFAULT_ORDER_DATA.order
 // 只有本外掛金流能線上退款（issue #82）；舊版 PHP 未提供此欄位時維持原行為（攔截）
 const canAutoRefund = orderData?.gateway?.can_auto_refund !== false
 const dialogContent = `<p>執行退款，會將此訂單剩餘可退金額 ${order.remaining_refund_amount} 退還給用戶</p>`
+
+// 依金流交易狀態切換按鈕（藍新信用卡：未請款 → 取消授權；已請款 → 退款；已取消 / 退完 → 停用）
+// 每次打開對話框重新查詢；查不到（null / unknown）維持原本的「自動退款」按鈕
+const { data: refundState, isFetching: isFetchingState } = useQuery({
+	queryKey: ['refund-state', order.id],
+	queryFn: () => fetchRefundState(order.id),
+	enabled: computed(() => showDialog.value && canAutoRefund && !!order.id),
+	staleTime: 0,
+	gcTime: 0,
+})
+const refundView = computed(() => getRefundButtonView(refundState.value))
+const autoRefundText = computed(() => {
+	if (!refundView.value) {
+		return `使用 ${gatewayName} 自動退款`
+	}
+	return refundView.value.disabled
+		? `${gatewayName} 無法線上退款`
+		: `使用 ${gatewayName} ${refundView.value.actionLabel}`
+})
 
 function handleSubmit(e: Event) {
 	const toFormData = new FormData(orderForm)
@@ -129,6 +150,16 @@ onUnmounted(() => {
 		<div v-html="dialogContent"></div>
 
 		<el-alert
+			v-if="refundView?.hint"
+			class="mt-4"
+			:type="refundView.hintType"
+			:title="refundView.disabled ? '無法線上退款' : refundView.actionLabel"
+			:description="refundView.hint"
+			show-icon
+			:closable="false"
+		/>
+
+		<el-alert
 			v-if="showUnsupportedHint"
 			class="mt-4"
 			type="warning"
@@ -152,10 +183,11 @@ onUnmounted(() => {
 				</el-button>
 				<el-button
 					type="primary"
-					:loading="isPending"
+					:loading="isPending || isFetchingState"
+					:disabled="!!refundView?.disabled"
 					@click="handleRefundViaGateway"
 				>
-					使用 {{ gatewayName }} 自動退款
+					{{ autoRefundText }}
 				</el-button>
 			</div>
 		</template>

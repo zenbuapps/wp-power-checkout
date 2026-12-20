@@ -3,7 +3,8 @@
  * 藍新 NewebPay MPG 信用卡 DoAction（請款 / 退款 / 取消授權）API client
  *
  * 涵蓋三支 API（皆 MerchantID_ / PostData_ 信封，PostData 為 AES-256-CBC 加密 hex）：
- *  - Close（NPA-B031~34）：CloseType=1 請款（capture）/ CloseType=2 退款（refund），Version=1.1。
+ *  - Close（NPA-B031~34）：CloseType=1 請款（capture）/ CloseType=2 退款（refund），Version=1.1；
+ *    加 Cancel=1 為取消尚未送到收單行的請款（cancel_capture，CloseStatus=1 時才有效，否則 TRA10094）。
  *  - Cancel（NPA-B01）：取消授權（cancel_auth），Version=1.0。
  *
  * ⚠️ 信封與 MPG 不同（MPG 是 MerchantID / TradeInfo / TradeSha）：
@@ -93,6 +94,21 @@ final class DoActionClient {
 	}
 
 	/**
+	 * 取消請款（Close CloseType=1 + Cancel=1）
+	 *
+	 * 只有藍新還沒把請款送到收單行（QueryTradeInfo CloseStatus=1）時有效；之後要改走退款。
+	 *
+	 * @param string $trade_no 藍新交易編號 TradeNo
+	 * @param float  $amount   原請款金額
+	 *
+	 * @return array<string, mixed> 回應 Result
+	 * @throws \Exception 缺 TradeNo / 連線失敗 / Status 非 SUCCESS
+	 */
+	public function cancel_capture( string $trade_no, float $amount ): array {
+		return $this->do_close( self::CLOSE_TYPE_CAPTURE, $trade_no, $amount, '取消請款', true );
+	}
+
+	/**
 	 * 信用卡取消授權（Cancel，Version=1.0）
 	 *
 	 * @param string $trade_no 藍新交易編號 TradeNo
@@ -113,7 +129,7 @@ final class DoActionClient {
 			\time()
 		);
 
-		return $this->send( $this->get_cancel_endpoint(), $post_data, '取消授權' );
+		return $this->send( $this->get_cancel_endpoint(), $post_data, '取消授權', (int) \ceil( $amount ) );
 	}
 
 	/**
@@ -123,11 +139,12 @@ final class DoActionClient {
 	 * @param string $trade_no   藍新交易編號 TradeNo
 	 * @param float  $amount     金額（新台幣整數，無條件進位）
 	 * @param string $action_zh  動作中文（order note 用）
+	 * @param bool   $cancel     是否為取消前一次請求（Cancel=1）
 	 *
 	 * @return array<string, mixed>
 	 * @throws \Exception 缺 TradeNo / 連線失敗 / Status 非 SUCCESS
 	 */
-	private function do_close( int $close_type, string $trade_no, float $amount, string $action_zh ): array {
+	private function do_close( int $close_type, string $trade_no, float $amount, string $action_zh, bool $cancel = false ): array {
 		$this->assert_trade_no( $trade_no, $action_zh );
 
 		// 藍新僅收新台幣整數，無條件進位（避免少收 / 少退）。
@@ -140,8 +157,11 @@ final class DoActionClient {
 			$close_type,
 			\time()
 		);
+		if ( $cancel ) {
+			$post_data .= '&Cancel=1';
+		}
 
-		return $this->send( $this->get_close_endpoint(), $post_data, $action_zh );
+		return $this->send( $this->get_close_endpoint(), $post_data, $action_zh, (int) \ceil( $amount ) );
 	}
 
 	/**
@@ -150,11 +170,12 @@ final class DoActionClient {
 	 * @param string $endpoint  端點
 	 * @param string $post_data PostData 明文（key=value&...）
 	 * @param string $action_zh 動作中文
+	 * @param int    $amt       送出的金額（寫進失敗備註，方便對帳）
 	 *
 	 * @return array<string, mixed>
 	 * @throws \Exception 連線失敗 / Status 非 SUCCESS
 	 */
-	private function send( string $endpoint, string $post_data, string $action_zh ): array {
+	private function send( string $endpoint, string $post_data, string $action_zh, int $amt ): array {
 		$crypto    = new TradeInfoCrypto( $this->settings->hashKey, $this->settings->hashIv );
 		$encrypted = $crypto->encrypt( $post_data );
 
@@ -176,7 +197,7 @@ final class DoActionClient {
 
 		$response_body = $this->request( $endpoint, $body, $action_zh );
 
-		return $this->parse_response( $response_body, $action_zh );
+		return $this->parse_response( $response_body, $action_zh, $amt );
 	}
 
 	/**
@@ -222,13 +243,14 @@ final class DoActionClient {
 	 *
 	 * 拆為獨立方法以利測試（不需真 HTTP）。Status='SUCCESS' 為成功，其餘 throw。
 	 *
-	 * @param string $body      原始回應 body（JSON）
-	 * @param string $action_zh 動作中文
+	 * @param string   $body      原始回應 body（JSON）
+	 * @param string   $action_zh 動作中文
+	 * @param int|null $amt       送出的金額（有值時寫進失敗訊息）
 	 *
 	 * @return array<string, mixed> 回應 Result
 	 * @throws \Exception JSON 解析失敗 / Status 非 SUCCESS
 	 */
-	public function parse_response( string $body, string $action_zh = '退款' ): array {
+	public function parse_response( string $body, string $action_zh = '退款', ?int $amt = null ): array {
 		$decoded = \json_decode( \trim( $body ), true );
 		if ( ! \is_array( $decoded ) ) {
 			$msg = "藍新 MPG DoAction {$action_zh}回應解析失敗";
@@ -241,7 +263,8 @@ final class DoActionClient {
 		$status = (string) ( $decoded['Status'] ?? '' );
 		if ( ! MpgStatus::is_status_success( $status ) ) {
 			$message = (string) ( $decoded['Message'] ?? '' );
-			$msg     = "藍新 MPG DoAction {$action_zh}失敗 Status={$status}：{$message}";
+			$amt_txt = null === $amt ? '' : "（送出金額 {$amt} 元）";
+			$msg     = "藍新 MPG DoAction {$action_zh}失敗 Status={$status}：{$message}{$amt_txt}";
 			$this->order->add_order_note( "❌ {$msg}" );
 			throw new \Exception( $msg );
 		}

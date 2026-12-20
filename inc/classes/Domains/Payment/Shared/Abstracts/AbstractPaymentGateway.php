@@ -263,6 +263,19 @@ abstract class AbstractPaymentGateway extends \WC_Payment_Gateway implements IPa
 	}
 
 	/**
+	 * 後台退款按鈕要顯示的狀態（安全預設：null = 不提供，UI 維持原樣）
+	 *
+	 * 需要依交易狀態切換「取消授權 / 退款」的金流自行覆寫（例：藍新 MPG 信用卡）。
+	 * 回傳鍵：mode / label / can_refund / partial_allowed / max_amount / reason。
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @return array<string, mixed>|null
+	 */
+	public function get_refund_state( \WC_Order $order ): ?array {
+		return null;
+	}
+
+	/**
 	 * 查詢交易 / 補單（安全預設）
 	 * 不支援查詢的金流回傳空陣列；支援的金流自行覆寫
 	 *

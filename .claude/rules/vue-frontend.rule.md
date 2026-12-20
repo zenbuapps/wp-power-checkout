@@ -18,6 +18,11 @@ Entry point `js/src/index.ts` creates four independent instances:
    - Mounts on order detail pages
    - Standalone mini-app for gateway refund actions
 
+   - Auto-refund button follows `GET refund/state` (NewebPay credit: 取消授權 / 退款 / disabled with reason); `null` / `unknown` keeps「自動退款」
+
+2b. **RefundState** -- `MountRefundState()` from `external/RefundState/`
+   - Plain TS on order detail pages: on the WC「退款」button click (capture-phase listener; WC returns false) fetches `refund/state` and relabels / disables `button.do-api-refund` (keeps WC's `.wc-order-refund-amount` span), checks `#refund_amount` (full-only modes / max) via `utils/refund-state.ts`
+
 3. **InvoiceApp** -- `MountInvoiceApp()` from `external/InvoiceApp/`
    - Mounts on order detail pages (admin MetaBox) AND checkout page (frontend invoice form)
    - Renders on multiple DOM elements identified by `render_ids` from PHP

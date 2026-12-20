@@ -7,6 +7,7 @@ import MountInvoiceApp from '@/external/InvoiceApp/index'
 import MountPaynowPayment from '@/external/PaynowPayment/index'
 import MountPayuniUniEmbed from '@/external/PayuniUniEmbed/index'
 import MountRefundDialog from '@/external/RefundDialog/index'
+import MountRefundState from '@/external/RefundState/index'
 import MountShoplineEmbedded from '@/external/ShoplineEmbedded/index'
 import { isPowerCheckoutSettingsPage } from '@/utils/settings-mount'
 
@@ -56,6 +57,9 @@ if (form && isPowerCheckoutSettingsPage(window.location.search)) {
 }
 
 MountRefundDialog()
+
+// WC 原生退款區：依金流交易狀態切換「取消授權 / 退款」或停用（內部自行守門）
+MountRefundState()
 MountInvoiceApp()
 
 // 綠界 ECPay 站內付 2.0：僅在 order-received 頁且有 power_checkout_ecpg_data 時啟動（內部自行守門）

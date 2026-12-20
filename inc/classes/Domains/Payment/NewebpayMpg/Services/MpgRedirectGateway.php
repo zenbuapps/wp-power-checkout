@@ -6,13 +6,16 @@ namespace J7\PowerCheckout\Domains\Payment\NewebpayMpg\Services;
 
 use Automattic\WooCommerce\Blocks\Payments\PaymentMethodRegistry;
 use J7\PowerCheckout\Domains\Payment\NewebpayMpg\DTOs\MpgRequestParams;
+use J7\PowerCheckout\Domains\Payment\NewebpayMpg\DTOs\MpgRefundState;
 use J7\PowerCheckout\Domains\Payment\NewebpayMpg\DTOs\MpgSettingsDTO;
 use J7\PowerCheckout\Domains\Payment\NewebpayMpg\Http\DoActionClient;
 use J7\PowerCheckout\Domains\Payment\NewebpayMpg\Http\EWalletRefundClient;
 use J7\PowerCheckout\Domains\Payment\NewebpayMpg\Http\MpgCallback;
 use J7\PowerCheckout\Domains\Payment\NewebpayMpg\Http\QueryTradeClient;
+use J7\PowerCheckout\Domains\Payment\NewebpayMpg\Managers\RefundRouter;
 use J7\PowerCheckout\Domains\Payment\NewebpayMpg\Managers\StatusManager;
 use J7\PowerCheckout\Domains\Payment\NewebpayMpg\Shared\Enums\MpgPaymentMethod;
+use J7\PowerCheckout\Domains\Payment\NewebpayMpg\Shared\Enums\MpgRefundMode;
 use J7\PowerCheckout\Domains\Payment\NewebpayMpg\Shared\Enums\MpgStatus;
 use J7\PowerCheckout\Domains\Payment\NewebpayMpg\Shared\Helpers\MpgMetaKeys;
 use J7\PowerCheckout\Domains\Payment\NewebpayMpg\Shared\Helpers\MpgOrderNo;
@@ -297,18 +300,23 @@ final class MpgRedirectGateway extends AbstractPaymentGateway implements IGatewa
 
 	// endregion
 
-	// region 退款（信用卡 Close CloseType=2 / e-wallet refund）
+	// region 退款（信用卡依請款狀態分流：取消授權 / 取消請款 + 取消授權 / Close CloseType=2；e-wallet refund）
 
 	/**
 	 * 能否處理退款（admin 點按退款時觸發的前置檢查）
 	 *
 	 * 退款分流（資安：判定依據為藍新回傳並存於 _pc_newebpay_payment_detail 的 PaymentType，非前端）：
-	 *  - 信用卡（CREDIT）→ 回 true，實際 Close API 退款於 handle_payment_gateway_refund。
+	 *  - 信用卡（CREDIT）→ 先以 QueryTradeInfo 查請款狀態（RefundRouter）：
+	 *      未請款 / 等待請款 → 只能整筆（取消授權），部分金額擋下（VALIDATION）；
+	 *      已請款 → 金額不得超過藍新剩餘可退（VALIDATION）；
+	 *      已取消授權 / 已全額退款 / 其他 → 擋下（CONFLICT），不發 API；
+	 *      查詢失敗 → 回 true，沿用舊行為直接退款。
+	 *    實際 API 於 process_gateway_refund 發送。
 	 *  - e-wallet（LINEPAY/TAIWANPAY/ESUNWALLET）→ 回 true，實際 EWallet refund 於 handle_payment_gateway_refund。
 	 *  - 其他（VACC/WEBATM/CVS/BARCODE/APPLEPAY/TWQR/AFTEE）→ 回正規化 ErrorCode::UNSUPPORTED \WP_Error，不呼叫任何退款 API。
 	 *
 	 * @param int        $order_id 訂單 ID
-	 * @param float|null $amount   退款金額（WC 計算，僅作非空檢查）
+	 * @param float|null $amount   退款金額（WC 計算）
 	 * @param string     $reason   退款原因
 	 * @return bool|\WP_Error
 	 * @see WC_Payment_Gateway::process_refund
@@ -319,9 +327,13 @@ final class MpgRedirectGateway extends AbstractPaymentGateway implements IGatewa
 			return false;
 		}
 
-		// 信用卡或 e-wallet 才允許 API 退款；其餘擋下
-		if ( MpgPaymentType::order_is_credit( $order ) || MpgPaymentType::order_is_ewallet( $order ) ) {
+		if ( MpgPaymentType::order_is_ewallet( $order ) ) {
 			return true;
+		}
+
+		if ( MpgPaymentType::order_is_credit( $order ) ) {
+			$error = self::validate_credit_refund( RefundRouter::for_order( $order ), (float) $amount );
+			return $error ?? true;
 		}
 
 		return NormalizedError::from(
@@ -332,11 +344,72 @@ final class MpgRedirectGateway extends AbstractPaymentGateway implements IGatewa
 	}
 
 	/**
+	 * 依藍新交易狀態檢查信用卡退款金額（不發 API）
+	 *
+	 * @param MpgRefundState $state  藍新交易狀態
+	 * @param float          $amount 本次退款金額（WC 計算）
+	 * @return \WP_Error|null 不允許時回正規化錯誤；允許回 null
+	 */
+	private static function validate_credit_refund( MpgRefundState $state, float $amount ): ?\WP_Error {
+		$amt = (int) \ceil( $amount ); // 與 DoActionClient 送出的金額一致（新台幣整數，無條件進位）
+
+		if ( MpgRefundMode::UNAVAILABLE === $state->mode ) {
+			return NormalizedError::from( ErrorCode::CONFLICT, $state->reason, [ 'provider' => self::ID ] );
+		}
+
+		if ( $state->mode->is_full_only() && $amt !== $state->authorized_amount ) {
+			return NormalizedError::from(
+				ErrorCode::VALIDATION,
+				\sprintf(
+					/* translators: 1: 授權金額 2: 本次退款金額 */
+					\__( '這筆刷卡還沒請款，藍新只能整筆取消授權（%1$d 元），不能只退 %2$d 元。要部分退款，請先在訂單動作執行「藍新金流信用卡請款（關帳）」，請款完成後再退', 'power_checkout' ),
+					$state->authorized_amount,
+					$amt
+				),
+				[ 'provider' => self::ID ]
+			);
+		}
+
+		if ( MpgRefundMode::REFUND === $state->mode && null !== $state->refundable_amount && $amt > $state->refundable_amount ) {
+			return NormalizedError::from(
+				ErrorCode::VALIDATION,
+				\sprintf(
+					/* translators: 1: 剩餘可退 2: 本次退款金額 */
+					\__( '藍新這筆交易剩餘可退 %1$d 元，不能退 %2$d 元', 'power_checkout' ),
+					$state->refundable_amount,
+					$amt
+				),
+				[ 'provider' => self::ID ]
+			);
+		}
+
+		return null;
+	}
+
+	/**
+	 * 給後台 UI 的退款狀態（REST power-checkout/v1/refund/state）
+	 *
+	 * 只有信用卡會查藍新（e-wallet / 其他付款方式回 null，UI 維持原樣）。
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @return array<string, mixed>|null
+	 */
+	public function get_refund_state( \WC_Order $order ): ?array {
+		if ( ! $this->is_this_gateway( $order ) || ! MpgPaymentType::order_is_credit( $order ) ) {
+			return null;
+		}
+		return RefundRouter::for_order( $order, self::STATE_QUERY_TIMEOUT )->to_array();
+	}
+
+	/** @var int 後台按鈕狀態查詢逾時秒數（避免卡住訂單頁） */
+	private const STATE_QUERY_TIMEOUT = 15;
+
+	/**
 	 * 退款 API 發送（退款創建 woocommerce_order_refunded 時觸發）
 	 *
-	 * 信用卡 → Close CloseType=2；e-wallet → /API/EWallet/refund。
-	 * 非信用卡 / 非 e-wallet process_refund 已擋下故不會走 API。
-	 * wpdb 交易；失敗收尾走 fail_gateway_refund（刪 refund + 全額退款狀態回滾 + 失敗原因透出給 REST 層）。
+	 * 信用卡依 RefundRouter 分流：取消授權 / 取消請款 + 取消授權 / Close CloseType=2；
+	 * e-wallet → /API/EWallet/refund。非信用卡 / 非 e-wallet process_refund 已擋下故不會走 API。
+	 * 每一步結果寫進訂單備註；wpdb 交易；失敗收尾走 fail_gateway_refund（刪 refund + 全額退款狀態回滾 + 失敗原因透出給 REST 層）。
 	 *
 	 * @param int $order_id  訂單 id
 	 * @param int $refund_id 退款 id
@@ -363,7 +436,16 @@ final class MpgRedirectGateway extends AbstractPaymentGateway implements IGatewa
 			return;
 		}
 
+		$is_ewallet = MpgPaymentType::is_ewallet( $payment_type );
+		$state      = $is_ewallet ? null : RefundRouter::for_order( $order );
+
+		// 查詢結果先寫備註（在 DB 交易外，失敗回滾時也留得住）
+		if ( $state instanceof MpgRefundState ) {
+			$order->add_order_note( self::state_note( $state ) );
+		}
+
 		global $wpdb;
+		$error_code = ErrorCode::PROVIDER;
 		try {
 			$wpdb->query( 'START TRANSACTION' ); // phpcs:ignore
 
@@ -371,23 +453,19 @@ final class MpgRedirectGateway extends AbstractPaymentGateway implements IGatewa
 			$amount   = (float) $refund->get_amount(); // 金額一律來自 WC refund 物件，非前端
 			$reason   = (string) $refund->get_reason();
 
-			if ( MpgPaymentType::is_ewallet( $payment_type ) ) {
+			if ( ! $state instanceof MpgRefundState ) {
 				( new EWalletRefundClient( $order ) )->refund( $trade_no, $amount, $payment_type );
-				$channel = "e-wallet（{$payment_type}）";
+				$order->add_order_note( self::refund_success_note( "e-wallet（{$payment_type}）", $amount, $trade_no, $reason ) );
 			} else {
-				( new DoActionClient( $order ) )->refund( $trade_no, $amount );
-				$channel = '信用卡';
-			}
+				// 雙重防禦：process_refund 已檢查；直接觸發 hook 的路徑在此再擋一次（不發 API）
+				$invalid = self::validate_credit_refund( $state, $amount );
+				if ( $invalid instanceof \WP_Error ) {
+					$error_code = NormalizedError::get_code( $invalid ) ?? ErrorCode::VALIDATION;
+					throw new \Exception( $invalid->get_error_message() );
+				}
 
-			$order->add_order_note(
-				\sprintf(
-					'✅ 藍新金流%1$s退款成功，金額 %2$d 元，TradeNo：%3$s。退款原因：%4$s',
-					$channel,
-					(int) \ceil( $amount ),
-					$trade_no,
-					$reason
-				)
-			);
+				self::run_credit_refund( $order, $state, $trade_no, $amount, $reason );
+			}
 
 			$wpdb->query( 'COMMIT' ); // phpcs:ignore
 		} catch ( \Throwable $e ) {
@@ -395,8 +473,106 @@ final class MpgRedirectGateway extends AbstractPaymentGateway implements IGatewa
 
 			// raw_code：訊息含藍新 Status 碼時抽出
 			$raw_code = \preg_match( '/Status=([A-Z0-9]+)/', $e->getMessage(), $m ) ? $m[1] : null;
-			self::fail_gateway_refund( $order, $refund, '藍新金流', $e->getMessage(), $raw_code );
+			self::fail_gateway_refund( $order, $refund, '藍新金流', $e->getMessage(), $raw_code, $error_code );
+		} finally {
+			RefundRouter::forget( $order_id ); // 交易狀態已變，下一次判定重新查詢
 		}
+	}
+
+	/**
+	 * 查詢結果備註
+	 *
+	 * @param MpgRefundState $state 藍新交易狀態
+	 * @return string
+	 */
+	private static function state_note( MpgRefundState $state ): string {
+		if ( MpgRefundMode::UNKNOWN === $state->mode ) {
+			return '⚠️ 藍新金流交易查詢失敗或沒有請款狀態，沿用直接退款';
+		}
+		return \sprintf(
+			'藍新金流交易查詢：TradeStatus=%1$s，CloseStatus=%2$s，BackStatus=%3$s → %4$s。%5$s',
+			$state->trade_status,
+			$state->close_status,
+			$state->back_status,
+			MpgRefundMode::UNAVAILABLE === $state->mode ? '不送出' : "改走「{$state->mode->label()}」",
+			$state->reason
+		);
+	}
+
+	/**
+	 * 信用卡退款：依藍新請款狀態執行取消授權 / 取消請款 + 取消授權 / 退款，每一步寫訂單備註
+	 *
+	 * @param \WC_Order      $order    訂單
+	 * @param MpgRefundState $state    藍新交易狀態
+	 * @param string         $trade_no 藍新 TradeNo
+	 * @param float          $amount   本次退款金額（WC refund 物件）
+	 * @param string         $reason   退款原因
+	 * @return void
+	 * @throws \Exception API 失敗（DoActionClient 已寫失敗備註）
+	 */
+	private static function run_credit_refund( \WC_Order $order, MpgRefundState $state, string $trade_no, float $amount, string $reason ): void {
+		$client = new DoActionClient( $order );
+
+		switch ( $state->mode ) {
+			case MpgRefundMode::CANCEL_CAPTURE_THEN_CANCEL_AUTH:
+				$client->cancel_capture( $trade_no, (float) $state->authorized_amount );
+				$order->add_order_note( \sprintf( '✅ 藍新金流信用卡取消請款成功，金額 %1$d 元，TradeNo：%2$s。接著取消授權', $state->authorized_amount, $trade_no ) );
+				try {
+					$client->cancel_auth( $trade_no, (float) $state->authorized_amount );
+				} catch ( \Throwable $e ) {
+					// 失敗會回滾 DB 交易（上面的成功備註也會消失），所以把「已取消請款」寫進例外訊息，由 fail_gateway_refund 留下備註
+					throw new \Exception(
+						"已取消請款，但取消授權失敗（{$e->getMessage()}）。款項目前是「已授權、未請款」，不會被請款；請再按一次退款（會改走取消授權），或到藍新商店後台取消授權",
+						0,
+						$e
+					);
+				}
+				( new MpgMetaKeys( $order ) )->update_capture_status( 'voided' );
+				$order->add_order_note( self::cancel_auth_success_note( $state->authorized_amount, $trade_no, $reason ) );
+				return;
+
+			case MpgRefundMode::CANCEL_AUTH:
+				$client->cancel_auth( $trade_no, (float) $state->authorized_amount );
+				( new MpgMetaKeys( $order ) )->update_capture_status( 'voided' );
+				$order->add_order_note( self::cancel_auth_success_note( $state->authorized_amount, $trade_no, $reason ) );
+				return;
+
+			default: // REFUND / UNKNOWN（UNAVAILABLE 已被 validate_credit_refund 擋下）
+				$client->refund( $trade_no, $amount );
+				$order->add_order_note( self::refund_success_note( '信用卡', $amount, $trade_no, $reason ) );
+		}
+	}
+
+	/**
+	 * @param string $channel  通道（信用卡 / e-wallet）
+	 * @param float  $amount   金額
+	 * @param string $trade_no TradeNo
+	 * @param string $reason   原因
+	 * @return string
+	 */
+	private static function refund_success_note( string $channel, float $amount, string $trade_no, string $reason ): string {
+		return \sprintf(
+			'✅ 藍新金流%1$s退款成功，金額 %2$d 元，TradeNo：%3$s。退款原因：%4$s',
+			$channel,
+			(int) \ceil( $amount ),
+			$trade_no,
+			$reason
+		);
+	}
+
+	/**
+	 * @param int    $amount   授權金額
+	 * @param string $trade_no TradeNo
+	 * @param string $reason   原因
+	 * @return string
+	 */
+	private static function cancel_auth_success_note( int $amount, string $trade_no, string $reason ): string {
+		return \sprintf(
+			'✅ 藍新金流信用卡尚未請款，已改為取消授權（全額 %1$d 元），TradeNo：%2$s，款項不會向持卡人請款。退款原因：%3$s',
+			$amount,
+			$trade_no,
+			$reason
+		);
 	}
 
 	// endregion
