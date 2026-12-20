@@ -42,8 +42,14 @@ final class Order extends DTO {
 	/**
 	 * @param array<string, mixed> $args 參數
 	 * @return self 創建實例
+	 * @throws \InvalidArgumentException 缺少 amount / customer 物件時（避免存取未定義的 key 產生 PHP Warning）
 	 */
 	public static function create( array $args ): self {
+		foreach ( [ 'amount', 'customer' ] as $key ) {
+			if ( ! isset( $args[ $key ] ) || ! \is_array( $args[ $key ] ) ) {
+				throw new \InvalidArgumentException( "SLP order 缺少 {$key} 物件" );
+			}
+		}
 		$args['amount']   = Components\Amount::parse( $args['amount'] );
 		$args['customer'] = Customer::parse( $args['customer'] );
 		return new self($args);

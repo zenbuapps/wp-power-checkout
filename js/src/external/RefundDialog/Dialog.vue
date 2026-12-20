@@ -142,7 +142,7 @@ onUnmounted(() => {
 	<el-dialog
 		v-model="showDialog"
 		title="請選擇退款方式"
-		width="600"
+		width="min(600px, calc(100vw - 32px))"
 		align-center
 		:z-index="999999"
 	>
@@ -193,3 +193,21 @@ onUnmounted(() => {
 		</template>
 	</el-dialog>
 </template>
+
+<style scoped>
+/* 手機寬度：按鈕換行而不是被 dialog 裁切（WC 訂單頁在 390px 寬時會超出畫面） */
+.dialog-footer {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: flex-end;
+	gap: 8px;
+}
+
+.dialog-footer :deep(.el-button) {
+	margin-left: 0;
+	max-width: 100%;
+	white-space: normal;
+	height: auto;
+	min-height: 32px;
+}
+</style>

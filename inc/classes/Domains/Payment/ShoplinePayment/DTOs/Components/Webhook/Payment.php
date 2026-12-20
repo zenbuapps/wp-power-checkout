@@ -62,8 +62,12 @@ final class Payment extends DTO {
 	 *
 	 * @param array<string, mixed> $args 原始資料
 	 * @return self
+	 * @throws \InvalidArgumentException 缺少 paidAmount 物件時（避免存取未定義的 key 產生 PHP Warning）
 	 */
 	public static function create( array $args ): self {
+		if ( ! isset( $args['paidAmount'] ) || ! \is_array( $args['paidAmount'] ) ) {
+			throw new \InvalidArgumentException( 'SLP payment 缺少 paidAmount 物件' );
+		}
 		$args['paidAmount'] = Components\Amount::parse( $args['paidAmount'] );
 		if ( isset( $args['creditCard'] ) && $args['creditCard'] ) {
 			$args['creditCard'] = Components\CreditCard::parse( $args['creditCard'] );
