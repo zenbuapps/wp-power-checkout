@@ -29,8 +29,8 @@ use J7\PowerCheckout\Plugin;
 /** 藍新 MPG 交易查詢 QueryTradeInfo API client */
 final class QueryTradeClient {
 
-	/** @var int HTTP 逾時秒數 */
-	private const TIMEOUT = 60;
+	/** @var int HTTP 逾時秒數（預設） */
+	public const DEFAULT_TIMEOUT = 60;
 
 	/** @var string QueryTradeInfo 測試環境端點 */
 	private const ENDPOINT_TEST = 'https://ccore.newebpay.com/API/QueryTradeInfo';
@@ -48,6 +48,8 @@ final class QueryTradeClient {
 	public function __construct(
 		/** @var \WC_Order 訂單（提供 MerchantOrderNo 與 order note） */
 		private readonly \WC_Order $order,
+		/** @var int HTTP 逾時秒數（後台按鈕狀態查詢用較短的值，避免卡住頁面） */
+		private readonly int $timeout = self::DEFAULT_TIMEOUT,
 	) {
 		$this->settings = MpgSettingsDTO::instance();
 	}
@@ -171,7 +173,7 @@ final class QueryTradeClient {
 			[
 				'body'       => $params,
 				'blocking'   => true,
-				'timeout'    => self::TIMEOUT,
+				'timeout'    => $this->timeout,
 				// 藍新 ccore/core API 前的 Akamai WAF 會擋 WordPress/* 與 curl/* UA
 				//（回 403 Access Denied HTML），送產品識別 UA 通過（sandbox 實測）
 				'user-agent' => 'PowerCheckout/1.0',

@@ -29,6 +29,10 @@ class PaymentApiService extends ApiBase {
 			'endpoint' => 'refund/manual',
 			'method'   => 'post',
 		],
+		[
+			'endpoint' => 'refund/state',
+			'method'   => 'get',
+		],
 	];
 
 	/** Register hooks @return void */
@@ -112,6 +116,54 @@ class PaymentApiService extends ApiBase {
 				'code'    => 'success',
 				'message' => "訂單 #{$order_id} 透過 {$gateway->method_title} 退款成功",
 				'data'    => null,
+			],
+			200
+		);
+	}
+
+	/**
+	 * 退款按鈕狀態（後台 UI 決定顯示「取消授權」/「退款」或停用）
+	 *
+	 * 回應 data 為 null 表示金流不提供（UI 維持原樣）；否則為 gateway::get_refund_state() 的陣列，
+	 * 並補上 WC 剩餘可退金額 wc_remaining（max_amount 取兩者較小）。never-throw：查詢失敗時 gateway 會回 UNKNOWN。
+	 *
+	 * @param \WP_REST_Request $request Request.
+	 *
+	 * @return \WP_REST_Response
+	 */
+	public function get_refund_state_callback( \WP_REST_Request $request ): \WP_REST_Response {
+		$order_id = $request->get_param( 'order_id' );
+		$order    = \is_numeric( $order_id ) ? \wc_get_order( (int) $order_id ) : false;
+		if ( ! $order instanceof \WC_Order ) {
+			return self::error_response(
+				NormalizedError::from( ErrorCode::NOT_FOUND, \__( '找不到訂單', 'power_checkout' ) )
+			);
+		}
+
+		$gateway = \wc_get_payment_gateway_by_order( $order );
+		$state   = null;
+		if ( $gateway instanceof AbstractPaymentGateway ) {
+			try {
+				$state = $gateway->get_refund_state( $order );
+			} catch ( \Throwable $e ) {
+				$state = null; // 不讓按鈕全部失效：取不到就維持原 UI
+			}
+		}
+
+		if ( \is_array( $state ) ) {
+			$wc_remaining          = (float) $order->get_remaining_refund_amount();
+			$state['wc_remaining'] = $wc_remaining;
+			$max                   = $state['max_amount'] ?? null;
+			if ( \is_numeric( $max ) ) {
+				$state['max_amount'] = \min( (float) $max, $wc_remaining );
+			}
+		}
+
+		return new \WP_REST_Response(
+			[
+				'code'    => 'success',
+				'message' => '',
+				'data'    => $state,
 			],
 			200
 		);
