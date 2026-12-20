@@ -155,7 +155,18 @@ const hexColorRule = {
 	},
 }
 
-const rules = reactive<FormRules<TCheckoutEnhancementSettings>>({
+/** 免運提示開關是否開啟；關閉時文案／顏色／預覽整組收起、不驗證（issue #85） */
+const isFreeShippingHintOn = computed(() => form.free_shipping_hint === 'yes')
+
+/** 免運提示子欄位（關閉時不驗證、保留既有值） */
+const FREE_SHIPPING_FIELDS = [
+	'free_shipping_text_left',
+	'free_shipping_text_achieved',
+	'free_shipping_bg_color',
+	'free_shipping_text_color',
+] as const
+
+const freeShippingRules: FormRules<TCheckoutEnhancementSettings> = {
 	free_shipping_text_left: [
 		requiredText,
 		{
@@ -172,6 +183,18 @@ const rules = reactive<FormRules<TCheckoutEnhancementSettings>>({
 	free_shipping_text_achieved: [requiredText],
 	free_shipping_bg_color: [hexColorRule],
 	free_shipping_text_color: [hexColorRule],
+}
+
+// 開關關閉時不套用免運子欄位規則（不擋儲存；後端 merge_valid 對不合法值保留既有值）
+const rules = computed<FormRules<TCheckoutEnhancementSettings>>(() =>
+	isFreeShippingHintOn.value ? freeShippingRules : {}
+)
+
+// 關閉時清掉子欄位殘留的錯誤訊息
+watch(isFreeShippingHintOn, (on) => {
+	if (!on) {
+		formRef.value?.clearValidate([...FREE_SHIPPING_FIELDS])
+	}
 })
 
 const queryClient = useQueryClient()
@@ -251,10 +274,13 @@ const onSubmit = async () => {
 				>
 					<p class="mt-1 mb-0">
 						到 WordPress「頁面」編輯結帳頁。若內容有
-						<code class="break-all">[woocommerce_checkout]</code>，這個開關才會套用。若使用 WooCommerce 的「結帳」區塊，則由區塊自己的兩欄版面顯示。
+						<code class="break-all">[woocommerce_checkout]</code
+						>，這個開關才會套用。若使用 WooCommerce
+						的「結帳」區塊，則由區塊自己的兩欄版面顯示。
 					</p>
 					<p class="mt-1 mb-0">
-						啟用 woomp 的一頁式或兩頁式結帳、CheckoutWC 或 Fluid Checkout 時，預設使用這些外掛的版面。補付款與訂單完成頁也維持原版面。
+						啟用 woomp 的一頁式或兩頁式結帳、CheckoutWC 或 Fluid Checkout
+						時，預設使用這些外掛的版面。補付款與訂單完成頁也維持原版面。
 					</p>
 				</div>
 			</el-form-item>
@@ -282,52 +308,62 @@ const onSubmit = async () => {
 			/>
 		</el-form-item>
 
-		<el-form-item prop="free_shipping_text_left" label="未達門檻文案">
-			<el-input
-				v-model="form.free_shipping_text_left"
-				data-testid="pc-checkout-free_shipping_text_left"
-				clearable
-			/>
-			<div class="text-xs text-gray-400 mt-1">
-				使用 {price} 代表還差的金額，例如「再買 {price} 元即可享免運」
+		<!-- 開關關閉時整組收起（grid-template-rows 0fr↔1fr；inert 讓收起的欄位不可聚焦） -->
+		<div
+			:class="['pc-collapse', { 'is-open': isFreeShippingHintOn }]"
+			:inert="!isFreeShippingHintOn"
+			:aria-hidden="!isFreeShippingHintOn"
+			data-testid="pc-checkout-free_shipping_fields"
+		>
+			<div class="pc-collapse__inner">
+				<el-form-item prop="free_shipping_text_left" label="未達門檻文案">
+					<el-input
+						v-model="form.free_shipping_text_left"
+						data-testid="pc-checkout-free_shipping_text_left"
+						clearable
+					/>
+					<div class="text-xs text-gray-400 mt-1">
+						使用 {price} 代表還差的金額，例如「再買 {price} 元即可享免運」
+					</div>
+				</el-form-item>
+
+				<el-form-item prop="free_shipping_text_achieved" label="已達門檻文案">
+					<el-input
+						v-model="form.free_shipping_text_achieved"
+						data-testid="pc-checkout-free_shipping_text_achieved"
+						clearable
+					/>
+				</el-form-item>
+
+				<el-form-item prop="free_shipping_bg_color" label="背景顏色">
+					<el-color-picker
+						v-model="form.free_shipping_bg_color"
+						:show-alpha="false"
+					/>
+				</el-form-item>
+
+				<el-form-item prop="free_shipping_text_color" label="文字顏色">
+					<el-color-picker
+						v-model="form.free_shipping_text_color"
+						:show-alpha="false"
+					/>
+				</el-form-item>
+
+				<el-form-item label="預覽">
+					<div
+						class="w-full flex flex-col gap-y-2"
+						data-testid="pc-checkout-preview"
+					>
+						<div class="px-4 py-2 rounded text-center" :style="previewStyle">
+							{{ previewTextLeft }}
+						</div>
+						<div class="px-4 py-2 rounded text-center" :style="previewStyle">
+							{{ form.free_shipping_text_achieved }}
+						</div>
+					</div>
+				</el-form-item>
 			</div>
-		</el-form-item>
-
-		<el-form-item prop="free_shipping_text_achieved" label="已達門檻文案">
-			<el-input
-				v-model="form.free_shipping_text_achieved"
-				data-testid="pc-checkout-free_shipping_text_achieved"
-				clearable
-			/>
-		</el-form-item>
-
-		<el-form-item prop="free_shipping_bg_color" label="背景顏色">
-			<el-color-picker
-				v-model="form.free_shipping_bg_color"
-				:show-alpha="false"
-			/>
-		</el-form-item>
-
-		<el-form-item prop="free_shipping_text_color" label="文字顏色">
-			<el-color-picker
-				v-model="form.free_shipping_text_color"
-				:show-alpha="false"
-			/>
-		</el-form-item>
-
-		<el-form-item label="預覽">
-			<div
-				class="w-full flex flex-col gap-y-2"
-				data-testid="pc-checkout-preview"
-			>
-				<div class="px-4 py-2 rounded text-center" :style="previewStyle">
-					{{ previewTextLeft }}
-				</div>
-				<div class="px-4 py-2 rounded text-center" :style="previewStyle">
-					{{ form.free_shipping_text_achieved }}
-				</div>
-			</div>
-		</el-form-item>
+		</div>
 
 		<el-form-item class="[&_.el-form-item\_\_content]:justify-center">
 			<el-button
@@ -340,3 +376,31 @@ const onSubmit = async () => {
 		</el-form-item>
 	</el-form>
 </template>
+
+<style scoped>
+/* 收合區塊：grid-template-rows 0fr↔1fr 過渡（issue #85） */
+.pc-collapse {
+	display: grid;
+	grid-template-rows: 0fr;
+	opacity: 0;
+	transition:
+		grid-template-rows 0.25s ease,
+		opacity 0.2s ease;
+}
+
+.pc-collapse.is-open {
+	grid-template-rows: 1fr;
+	opacity: 1;
+}
+
+.pc-collapse__inner {
+	min-height: 0;
+	overflow: hidden;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.pc-collapse {
+		transition: none;
+	}
+}
+</style>
