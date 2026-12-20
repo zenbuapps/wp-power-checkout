@@ -34,6 +34,9 @@ const orderData = (window?.power_checkout_order_data ||
 const gatewayName =
 	orderData?.gateway?.method_title || DEFAULT_ORDER_DATA.gateway.method_title
 const order = orderData?.order || DEFAULT_ORDER_DATA.order
+
+// 只有本外掛金流能線上退款（issue #82）；舊版 PHP 未提供此欄位時維持原行為（攔截）
+const canAutoRefund = orderData?.gateway?.can_auto_refund !== false
 const dialogContent = `<p>執行退款，會將此訂單剩餘可退金額 ${order.remaining_refund_amount} 退還給用戶</p>`
 
 function handleSubmit(e: Event) {
@@ -45,6 +48,12 @@ function handleSubmit(e: Event) {
 	}
 
 	if (fromOrderStatus === toOrderStatus) {
+		return
+	}
+
+	// 非本外掛金流（貨到付款、銀行轉帳…）：不攔截，交回 WooCommerce 原生流程
+	// （WC 改為「已退款」時會自動建立一筆不打 API 的退款紀錄，與「手動退款」結果相同）
+	if (!canAutoRefund) {
 		return
 	}
 

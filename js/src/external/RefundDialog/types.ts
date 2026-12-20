@@ -2,6 +2,8 @@ export interface IOrderData {
     "gateway": {
         "id": string
         "method_title": string
+        /** 本外掛能否線上退款（issue #82；舊版 PHP 可能沒有此欄位） */
+        "can_auto_refund"?: boolean
     },
     "order": {
         "id": string
