@@ -14,6 +14,7 @@ import { merge, pick } from 'lodash-es'
 import { reactive, ref, toRaw, watch } from 'vue'
 
 import apiClient from '@/api'
+import HelpNote from '@/components/HelpNote.vue'
 import { TFormData } from '@/pages/Payments/PayuniSubscription/Shared/types'
 import { SETTINGS_FORM_LABEL_WIDTH } from '@/utils/form'
 
@@ -106,12 +107,15 @@ const rules = reactive<FormRules<TFormData>>({
 		:rules="rules"
 		style="max-width: 40rem"
 	>
-		<el-alert type="info" class="mb-4" :closable="false" show-icon>
-			<template #title>
-				PAYUNi 信用卡定期定額：需要 WooCommerce Subscriptions。首期導向 PAYUNi
+		<HelpNote
+			class="mb-4"
+			summary="需要 WooCommerce Subscriptions，並先向 PAYUNi 申請開通信用卡 Token 與幕後授權"
+		>
+			<p class="mt-1 mb-0">
+				PAYUNi 信用卡定期定額：首期導向 PAYUNi
 				付款頁並約定信用卡，之後每期由訂閱排程自動以信用卡 Token 扣款。商店代號
 				/ HashKey / HashIV 與「PAYUNi 統一金流」共用，請先在該頁設定。
-			</template>
+			</p>
 			<p class="mt-2 mb-1 font-bold">開始使用前：</p>
 			<ol class="pl-4 my-1 list-decimal">
 				<li>
@@ -122,7 +126,7 @@ const rules = reactive<FormRules<TFormData>>({
 				<li>把這個 IP 交給 PAYUNi，請他們綁定到你的商店代號</li>
 				<li>等 PAYUNi 回覆開通完成，再到這頁啟用此付款方式</li>
 			</ol>
-		</el-alert>
+		</HelpNote>
 
 		<el-divider>基本設定</el-divider>
 
@@ -158,13 +162,22 @@ const rules = reactive<FormRules<TFormData>>({
 				inactive-value="no"
 			/>
 		</el-form-item>
-		<el-alert
-			title="開啟後，從 woomp 的 PAYUNi 定期定額移轉過來的訂閱，續扣時會沿用 woomp 已存的信用卡 Token，顧客不必重新綁卡。只會讀取 woomp 的資料，不會修改或刪除。既有訂閱要改由本付款方式續扣，請在訂閱編輯頁把付款方式改為本付款方式，或使用 WP-CLI：wp power-checkout payuni-subscription migrate（預設只預覽，加 --yes 才會執行；需先停用 woomp 的 PAYUNi 定期定額）。"
-			type="warning"
+		<HelpNote
 			class="mb-4"
-			:closable="false"
-			show-icon
-		/>
+			summary="從 woomp 移轉的訂閱可沿用舊信用卡 Token，顧客不必重新綁卡"
+		>
+			<p class="mt-1 mb-0">
+				開啟後，從 woomp 的 PAYUNi 定期定額移轉過來的訂閱，續扣時會沿用 woomp
+				已存的信用卡 Token，顧客不必重新綁卡。只會讀取 woomp
+				的資料，不會修改或刪除。
+			</p>
+			<p class="mt-2 mb-0">
+				既有訂閱要改由本付款方式續扣，請在訂閱編輯頁把付款方式改為本付款方式，或使用
+				WP-CLI：<code>wp power-checkout payuni-subscription migrate</code
+				>（預設只預覽，加 <code>--yes</code> 才會執行；需先停用 woomp 的 PAYUNi
+				定期定額）。
+			</p>
+		</HelpNote>
 
 		<el-form-item class="[&_.el-form-item\_\_content]:justify-center">
 			<el-button :loading="isSavePending" type="primary" @click="onSubmit"
