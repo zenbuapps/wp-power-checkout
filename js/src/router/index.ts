@@ -34,46 +34,57 @@ const routes = [
 	{
 		path: '/payments/shopline_payment_redirect',
 		component: () => import('@/pages/Payments/SLP/index.vue'),
+		meta: { title: 'SHOPLINE Payments（跳轉支付）' },
 	}, // 請根據實際路徑調整
 	{
 		path: '/payments/shopline_payment_embedded',
 		component: () => import('@/pages/Payments/ShoplineEmbedded/index.vue'),
+		meta: { title: 'SHOPLINE Payments（嵌入支付）' },
 	},
 	{
 		path: '/payments/ecpay_aio',
 		component: () => import('@/pages/Payments/EcpayAio/index.vue'),
+		meta: { title: '綠界 ECPay 全方位金流（導轉）' },
 	},
 	{
 		path: '/payments/ecpay_ecpg',
 		component: () => import('@/pages/Payments/EcpayEcpg/index.vue'),
+		meta: { title: '綠界 ECPay 站內付（不跳轉）' },
 	},
 	{
 		path: '/payments/newebpay_mpg',
 		component: () => import('@/pages/Payments/NewebpayMpg/index.vue'),
+		meta: { title: '藍新金流（導轉）' },
 	},
 	{
 		path: '/payments/payuni_upp',
 		component: () => import('@/pages/Payments/PayuniUpp/index.vue'),
+		meta: { title: 'PAYUNi 統一金流（導轉）' },
 	},
 	{
 		path: '/payments/payuni_uni_embed',
 		component: () => import('@/pages/Payments/PayuniUniEmbed/index.vue'),
+		meta: { title: 'PAYUNi 信用卡（站內付，不跳轉）' },
 	},
 	{
 		path: '/payments/paynow',
 		component: () => import('@/pages/Payments/Paynow/index.vue'),
+		meta: { title: 'PayNow 立吉富' },
 	},
 	{
 		path: '/payments/tcat_pay',
 		component: () => import('@/pages/Payments/TcatPay/index.vue'),
+		meta: { title: '黑貓PAY（統一客樂得）' },
 	},
 	{
 		path: '/payments/linepay',
 		component: () => import('@/pages/Payments/Linepay/index.vue'),
+		meta: { title: 'LINE Pay' },
 	},
 	{
 		path: '/payments/payuni_subscription',
 		component: () => import('@/pages/Payments/PayuniSubscription/index.vue'),
+		meta: { title: 'PAYUNi 信用卡定期定額' },
 	},
 	{
 		path: '/logistics',
@@ -82,56 +93,69 @@ const routes = [
 	{
 		path: '/logistics/ecpay_logistics',
 		component: () => import('@/pages/Logistics/Ecpay/index.vue'),
+		meta: { title: '綠界 ECPay 全方位物流' },
 	},
 	{
 		path: '/logistics/payuni_logistics',
 		component: () => import('@/pages/Logistics/Payuni/index.vue'),
+		meta: { title: 'PAYUNi 統一金流物流' },
 	},
 	{
 		path: '/logistics/paynow_logistics',
 		component: () => import('@/pages/Logistics/Paynow/index.vue'),
+		meta: { title: 'PayNow 立吉富物流' },
 	},
 	{
 		path: '/logistics/tcat_logistics',
 		component: () => import('@/pages/Logistics/Tcat/index.vue'),
+		meta: { title: '黑貓宅急便（直串）' },
 	},
 	{
 		path: '/logistics/hct_logistics',
 		component: () => import('@/pages/Logistics/Hct/index.vue'),
+		meta: { title: '新竹物流' },
 	},
 	{
 		path: '/logistics/sf_express',
 		component: () => import('@/pages/Logistics/SfExpress/index.vue'),
+		meta: { title: '順豐速運' },
 	},
 	{
 		path: '/logistics/kerrytj_logistics',
 		component: () => import('@/pages/Logistics/Kerrytj/index.vue'),
+		meta: { title: '嘉里大榮' },
 	},
 	{ path: '/invoices', component: () => import('@/pages/Invoices/index.vue') },
 	{
 		path: '/invoices/amego',
 		component: () => import('@/pages/Invoices/Amego/index.vue'),
+		meta: { title: '光貿電子發票' },
 	},
 	{
 		path: '/invoices/ecpay',
 		component: () => import('@/pages/Invoices/Ecpay/index.vue'),
+		meta: { title: '綠界電子發票' },
 	},
 	{
 		path: '/invoices/ezpay',
 		component: () => import('@/pages/Invoices/Ezpay/index.vue'),
+		meta: { title: '藍新 ezPay 電子發票' },
 	},
 	{
 		path: '/invoices/paynow_invoice',
 		component: () => import('@/pages/Invoices/Paynow/index.vue'),
+		meta: { title: 'PayNow 立吉富電子發票' },
 	},
 	{ path: '/receipts', component: () => import('@/pages/Receipts/index.vue') },
 	{
 		path: '/receipts/ecpay_receipt',
 		component: () => import('@/pages/Receipts/Ecpay/index.vue'),
+		meta: { title: '綠界電子收據' },
 	},
 	{
 		path: '/checkout',
 		component: () => import('@/pages/Checkout/index.vue'),
+		meta: { title: '結帳設定' },
 	},
 ]
 

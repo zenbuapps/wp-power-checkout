@@ -138,6 +138,8 @@ Memory mode router (`createMemoryHistory`):
 
 `ROUTER_MAPPER` in `router/index.ts` maps provider IDs to routes.
 
+Settings pages carry `meta.title` (provider name). `App.vue` shows it as the page heading (placed after each page's「← 回《…》」link via flex `order`) and adds `.pc-settings-page`, whose shared CSS makes the form's **last** `el-form-item` (the 儲存 button) `position: sticky; bottom: 0` (issue #83). List pages have no `meta.title` and are untouched. New settings pages: add `meta.title` and keep 儲存 as the last `el-form-item` of the single root `el-form`.
+
 ## Error Messages by Domain
 
 `utils/error-code.ts` maps the normalized `error_code` to friendly text. The default table is payment/invoice wording (e.g. AUTH →「金流 / 發票憑證錯誤」); requests whose path is under `logistics/…` use the **logistics** table (`ERROR_DOMAIN.LOGISTICS`: AUTH →「物流憑證錯誤，請檢查帳號密碼」, NETWORK →「連線逾時」; codes not in it fall back to the backend `message`, which is already specific). Add new domain wording by extending `DOMAIN_ERROR_CODE_MESSAGE`, not by hardcoding text in pages. Provider-side failures reach the UI as HTTP **424** with `error_code` / `raw_code` / `message` (never 5xx, so CDN pages cannot swallow the message). The pure logic is covered by `pnpm test:js` (`tests/js/error-code.test.ts`).
