@@ -9,6 +9,7 @@ import { PAYMENT_METHODS, TFormData } from '@/pages/Payments/SLP/Shared/types'
 import { EPaymentMethods } from '@/pages/Payments/SLP/Shared/enums'
 import Checkbox from '@/components/Checkbox/index.vue'
 import TrimmedInput from '@/components/TrimmedInput.vue'
+import HelpNote from '@/components/HelpNote.vue'
 import { env } from '@/index'
 import merchantIdGuide from '../../../../../docs/images/slp-setup/merchant-id.jpg'
 import addApiKeyGuide from '../../../../../docs/images/slp-setup/add-api-key.jpg'
@@ -360,8 +361,10 @@ const webhookEvents = [
         <!--			<TrimmedInput v-model="form.platformId" :disabled="isTestMode" clearable />-->
         <!--		</el-form-item>-->
 
-        <el-alert type="info" class="mb-4" :closable="false" show-icon>
-            <template #title>取得方式：</template>
+        <HelpNote
+                class="mb-4"
+                summary="取得方式：到 SHOPLINE Payments 商家後台複製特店 ID、API Key、Client Key 和 Sign Key"
+        >
             <ol class="pl-4 my-1 list-decimal">
                 <li>登入 <a href="https://login.shoplinepayments.com/zh-Hant/signin/" target="_blank" rel="noopener noreferrer">SHOPLINE Payments 商家後台</a></li>
                 <li>在「設定」複製特店 ID，再進入「開發者管理」。</li>
@@ -369,7 +372,7 @@ const webhookEvents = [
                 <li>在「Webhook 管理」新增 Webhook，貼上本站通知網址，儲存後將這筆 Webhook 的 Sign Key 貼到下方。</li>
             </ol>
             <p class="my-1">※ 找不到「開發者管理」或設定處，請聯絡 SHOPLINE Payments 窗口。</p>
-        </el-alert>
+        </HelpNote>
 
         <details class="mb-4 rounded border border-gray-200 px-3 py-2 text-sm leading-relaxed">
             <summary class="cursor-pointer font-medium">看後台截圖：特店 ID、金鑰和付款通知</summary>

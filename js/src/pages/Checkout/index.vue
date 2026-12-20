@@ -6,6 +6,7 @@ import { pick } from 'lodash-es'
 import { computed, reactive, ref, toRaw, watch } from 'vue'
 
 import apiClient from '@/api'
+import HelpNote from '@/components/HelpNote.vue'
 import {
 	PRICE_PLACEHOLDER,
 	TCheckoutEnhancementSettings,
@@ -268,13 +269,14 @@ const onSubmit = async () => {
 					inactive-value="no"
 					:data-testid="`pc-checkout-${item.key}`"
 				/>
-				<div
+				<HelpNote
 					v-if="item.key === 'checkout_two_column'"
-					class="w-full break-words text-sm leading-relaxed text-gray-600"
+					class="mt-2"
+					summary="只套用在使用 [woocommerce_checkout] 短代碼的傳統結帳頁"
 				>
 					<p class="mt-1 mb-0">
 						到 WordPress「頁面」編輯結帳頁。若內容有
-						<code class="break-all">[woocommerce_checkout]</code
+						<code class="whitespace-nowrap">[woocommerce_checkout]</code
 						>，這個開關才會套用。若使用 WooCommerce
 						的「結帳」區塊，則由區塊自己的兩欄版面顯示。
 					</p>
@@ -282,7 +284,7 @@ const onSubmit = async () => {
 						啟用 woomp 的一頁式或兩頁式結帳、CheckoutWC 或 Fluid Checkout
 						時，預設使用這些外掛的版面。補付款與訂單完成頁也維持原版面。
 					</p>
-				</div>
+				</HelpNote>
 			</el-form-item>
 		</template>
 
