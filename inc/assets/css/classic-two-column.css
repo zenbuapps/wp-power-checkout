@@ -508,9 +508,14 @@ form.checkout.pc-tc-form.pc-tc-form--block {
 	cursor: pointer;
 }
 
+/* #93：選中態只換邊框、底色與 radio，不改字重（英文／混排名稱改粗體會變寬、造成位移）；
+   標題列最小高度 = logo 最大高度 24px，有無 logo 的卡片等高 */
+.pc-tc-layout #payment ul.payment_methods > li > label,
 .pc-tc-layout #payment ul.payment_methods > li:has(> input[type="radio"]:checked) > label {
-	font-weight: 600;
+	min-height: 24px;
+	font-weight: 500;
 }
+
 
 .pc-tc-layout #payment ul.payment_methods > li > label img {
 	float: none;
