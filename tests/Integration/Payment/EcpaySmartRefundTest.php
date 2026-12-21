@@ -391,6 +391,22 @@ final class EcpaySmartRefundTest extends TestCase {
 			);
 	}
 
+	/** @group edge */
+	public function test_resolve_沙盒實測_剛關帳ClsAmt為0沒有明細_不能當成已退完(): void {
+		// 沙盒 Action=C 後的實際回應：Status=To be captured、ClsAmt=0、沒有 CloseData
+		$state = CreditRefundRouter::resolve(
+			[
+				'TradeID'  => 14861557,
+				'Amount'   => 98,
+				'ClsAmt'   => 0,
+				'AuthTime' => '2026/12/21 14:25:38',
+				'Status'   => 'To be captured',
+			]
+		);
+		$this->assertSame( SmartRefundMode::CANCEL_CLOSE_OR_REFUND, $state->mode );
+		$this->assertSame( 98, $state->refundable_amount );
+	}
+
 	public function test_resolve_以最後一筆正向關帳明細判斷_退刷後上限為淨額(): void {
 		// 已關帳 300，之後退刷 100（負向明細）→ 剩 200
 		$state = CreditRefundRouter::resolve(

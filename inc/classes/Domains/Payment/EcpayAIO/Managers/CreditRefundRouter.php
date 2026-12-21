@@ -183,7 +183,11 @@ final class CreditRefundRouter {
 			$effective = $top;
 		}
 
-		$refundable = self::refundable( $closed, $close_data, $authorized );
+		// 「要關帳」時綠界還沒更新 ClsAmt（沙盒實測：Action=C 後 Status=To be captured、ClsAmt=0、沒有 CloseData），
+		// 不能把 0 當成已全額退刷；以關帳明細淨額為準，沒有明細就是整筆授權金額
+		$refundable = self::STATUS_TO_BE_CAPTURED === $effective && ( null === $closed || $closed <= 0 )
+			? self::refundable( null, $close_data, $authorized )
+			: self::refundable( $closed, $close_data, $authorized );
 
 		return match ( $effective ) {
 			self::STATUS_AUTHORIZED, self::STATUS_OPERATION_CANCELED => new SmartRefundStateDTO(
