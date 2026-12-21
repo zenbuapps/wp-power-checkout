@@ -104,9 +104,42 @@ final class DoActionClient {
 	}
 
 	/**
+	 * 取消關帳（Action=E）：「要關帳」的交易回到已授權，接著才能 N 放棄（官方 2883：要關帳全額退款 = E 再 N）
+	 *
+	 * @param string $trade_no 綠界交易編號 TradeNo（非 MerchantTradeNo）
+	 * @param float  $amount   關帳金額
+	 *
+	 * @return array{RtnCode: string, RtnMsg: string} DoAction 回應（RtnCode='1' 為成功）
+	 * @throws \Exception 連線失敗 / 缺 TradeNo / 回應無法解析 / RtnCode 非 1
+	 */
+	public function cancel_close( string $trade_no, float $amount ): array {
+		return $this->do_action( 'E', $trade_no, $amount, '取消關帳' );
+	}
+
+	/**
+	 * 依 Action 代碼送出（智慧退款分流用：N 放棄 / E 取消關帳 / R 退刷 / C 關帳）
+	 *
+	 * @param string $action   'C' | 'N' | 'R' | 'E'
+	 * @param string $trade_no 綠界交易編號 TradeNo
+	 * @param float  $amount   金額
+	 *
+	 * @return array{RtnCode: string, RtnMsg: string}
+	 * @throws \Exception 不支援的 Action / 連線失敗 / 回應無法解析 / RtnCode 非 1
+	 */
+	public function action( string $action, string $trade_no, float $amount ): array {
+		return match ( $action ) {
+			'R' => $this->refund( $trade_no, $amount ),
+			'N' => $this->cancel_auth( $trade_no, $amount ),
+			'E' => $this->cancel_close( $trade_no, $amount ),
+			'C' => $this->capture( $trade_no, $amount ),
+			default => throw new \Exception( "綠界 AIO DoAction 不支援的 Action：{$action}" ),
+		};
+	}
+
+	/**
 	 * 發送 DoAction（C 請款 / N 取消授權 / R 退款），共用組裝 + CMV + MOCK + 解析
 	 *
-	 * @param string $action    'C' | 'N' | 'R'
+	 * @param string $action    'C' | 'N' | 'R' | 'E'
 	 * @param string $trade_no  綠界交易編號 TradeNo（非 MerchantTradeNo）
 	 * @param float  $amount    金額（新台幣整數，無條件進位）
 	 * @param string $action_zh 動作中文（order note 用：請款 / 取消授權 / 退款）
@@ -130,7 +163,7 @@ final class DoActionClient {
 			'MerchantID'      => $this->settings->merchantId,
 			'MerchantTradeNo' => $merchant_trade_no,
 			'TradeNo'         => $trade_no,
-			'Action'          => $action, // C=請款 / N=取消授權 / R=退款
+			'Action'          => $action, // C=請款 / N=取消授權（放棄） / R=退款 / E=取消關帳
 			'TotalAmount'     => $total_amount,
 		];
 

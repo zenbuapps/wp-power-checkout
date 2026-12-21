@@ -57,6 +57,9 @@ final class UniDoActionClient {
 	/** @var int CloseType：退款（refund） */
 	private const CLOSE_TYPE_REFUND = 2;
 
+	/** @var int CloseType：取消請款（請款申請中 → 回到已授權） */
+	private const CLOSE_TYPE_CANCEL_CAPTURE = -1;
+
 	/** @var string 外層成功狀態值 */
 	private const STATUS_SUCCESS = 'SUCCESS';
 
@@ -107,6 +110,19 @@ final class UniDoActionClient {
 	}
 
 	/**
+	 * 信用卡取消請款（Close CloseType=-1）：請款申請中（CloseStatus=1）回到已授權，接著才能取消授權
+	 *
+	 * @param string $trade_no PAYUNi UNi 序號 TradeNo（非 MerTradeNo）
+	 * @param float  $amount   請款金額
+	 *
+	 * @return array<string, mixed> 回應內層
+	 * @throws \Exception 缺 TradeNo / 連線失敗 / Status 非 SUCCESS / 驗章失敗
+	 */
+	public function cancel_capture( string $trade_no, float $amount ): array {
+		return $this->do_close( self::CLOSE_TYPE_CANCEL_CAPTURE, $trade_no, $amount, '取消請款' );
+	}
+
+	/**
 	 * 信用卡取消授權（Cancel，Version=1.0）
 	 *
 	 * @param string $trade_no PAYUNi UNi 序號 TradeNo（非 MerTradeNo）
@@ -129,7 +145,7 @@ final class UniDoActionClient {
 	/**
 	 * 發送 Close（請款 / 退款），共用組裝內層 + 信封 + 解析
 	 *
-	 * @param int    $close_type CloseType（1 請款 / 2 退款）
+	 * @param int    $close_type CloseType（1 請款 / 2 退款 / -1 取消請款）
 	 * @param string $trade_no   PAYUNi UNi 序號 TradeNo
 	 * @param float  $amount     金額（新台幣整數，無條件進位）
 	 * @param string $action_zh  動作中文（order note 用）
@@ -149,7 +165,11 @@ final class UniDoActionClient {
 			'TradeAmt'  => (int) \ceil( $amount ),
 		];
 
-		$action_type = self::CLOSE_TYPE_REFUND === $close_type ? 'refund' : 'capture';
+		$action_type = match ( $close_type ) {
+			self::CLOSE_TYPE_REFUND => 'refund',
+			self::CLOSE_TYPE_CANCEL_CAPTURE => 'cancel_capture',
+			default => 'capture',
+		};
 		return $this->send( $this->get_endpoint( self::CLOSE_PATH ), $inner, $action_zh, $action_type );
 	}
 

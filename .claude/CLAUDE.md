@@ -362,7 +362,7 @@ Frontend access: always use `utils/env.ts`, never read `window` directly.
 | `power-checkout/v1` | GET/POST | `/settings/checkout_enhancement` | Nonce — special case inside `/settings/{id}` (see Checkout Enhancement Flow): GET fills defaults, POST validates per key |
 | `power-checkout/v1` | POST | `/refund` | Nonce |
 | `power-checkout/v1` | POST | `/refund/manual` | Nonce |
-| `power-checkout/v1` | GET | `/refund/state?order_id=` | Nonce — refund button state from `AbstractPaymentGateway::get_refund_state()` (default `null` = keep UI); NewebPay MPG credit returns `{mode, label, can_refund, partial_allowed, max_amount, reason, wc_remaining}` |
+| `power-checkout/v1` | GET | `/refund/state?order_id=` | Nonce — refund button state from `AbstractPaymentGateway::get_refund_state()` (default `null` = keep UI); credit orders of NewebPay MPG / ECPay AIO / ECPay ECPG / PAYUNi UNi Embed return `{mode, label, can_refund, partial_allowed, max_amount, reason, wc_remaining}` (`statuses` too for the three smart-refund gateways) |
 | `power-checkout/v1/invoices` | POST | `/issue/{order_id}` | Nonce |
 | `power-checkout/v1/invoices` | POST | `/cancel/{order_id}` | Nonce |
 | `power-checkout/v1` | POST | `/logistics/{order_id}/store-selection` | Nonce |
@@ -480,7 +480,7 @@ ECPay callbacks use `permission_callback: __return_true`; auth is verified insid
 
 | Payment Method | API Refund |
 |---|---|
-| Credit Card (one-time/installment/period) | Yes — DoAction Action=R (prod-only); response is URL-encoded (`parse_str`), not `RtnCode\|RtnMsg`; on failure: `fail_gateway_refund()` (see Refund Failure Handling) |
+| Credit Card (one-time/installment/period) | Yes — **smart refund** (see Smart Refund Routing below); DoAction (prod-only endpoint) response is URL-encoded (`parse_str`), not `RtnCode\|RtnMsg`; on failure: `fail_gateway_refund()` (see Refund Failure Handling) |
 | ATM / WebATM / CVS / BARCODE / ApplePay | No — manual via ECPay admin |
 
 ### ECPG Embedded (ecpay_ecpg)
@@ -490,7 +490,21 @@ ECPay callbacks use `permission_callback: __return_true`; auth is verified insid
 3. Frontend POSTs PayToken to `/wp-json/power-checkout/ecpay/ecpg/create-payment` (auth: order_key); orders that no longer `needs_payment()` → 400 (no second charge from a stale tab)
 4. Backend calls `EcpgApiClient::create_payment()` → if `ThreeDInfo.ThreeDURL` non-empty, returns `three_d_url` → frontend redirects to 3DS; otherwise waits for ReturnURL
 5. ECPay sends JSON POST to `/wp-json/power-checkout/ecpay/ecpg/return` — AES-128-CBC decrypted, TransCode + RtnCode double-checked; order lookup matches current trade no **and** history; already-paid/refunded orders are not re-settled (a different paid number only adds a「疑似重複付款」note); success writes the **settled** MerchantTradeNo back to `_pc_ecpay_trade_no` (refund DoAction pairs it with the detail's TradeNo)
-6. Refund: credit card only → DoAction via ecpayment domain; non-credit returns `WP_Error('refund_unsupported')`; on failure: `fail_gateway_refund()`
+6. Refund: credit card only → DoAction via ecpayment domain, **smart refund** (same router as AIO); non-credit returns `WP_Error('refund_unsupported')`; on failure: `fail_gateway_refund()`
+
+### Smart Refund Routing (ecpay_aio + ecpay_ecpg)
+
+`EcpayAIO/Managers/CreditRefundRouter` queries the credit detail **before** refunding — ecpayment `/1.0.0/CreditDetail/QueryTrade` (AES-JSON, by MerchantTradeNo; `Http/CreditDetailClient`, used for AIO too because the AIO `/CreditDetail/QueryTrade/V2` needs CreditRefundId + CreditCheckCode we do not store). Per-request cache shared by `process_refund` (validation) and `process_gateway_refund`; never-throw (query failure → `UNKNOWN` = old direct Action=R). Status = last positive-amount `CloseData` entry (fallback top-level `Status`):
+
+| ECPay status | Action | Amount |
+|---|---|---|
+| 已授權 / Authorized, 操作取消 / Operation canceled | `N` 放棄（取消授權） | **full only** (partial → `VALIDATION`, asks to capture first) |
+| 要關帳 / To be captured | full → `E` 取消關帳 then `N`; partial → `R` | max = remaining refundable |
+| 已關帳 / Captured | `R` 退刷 (partial OK) | max = `ClsAmt` minus refunds |
+| 已取消 / Canceled, 未授權 / Unauthorized, nothing left | none (`CONFLICT`, reason) | — |
+| query failure / no status | old direct `R` | — |
+
+Each step writes an order note with the sent amount; the query-result note is written outside the DB transaction. Mock fixture filter `power_checkout_ecpay_mock_credit_detail` (API_MODE=mock). `SmartRefundMode` / `SmartRefundStateDTO` (`Payment/Shared`) are shared with UNi Embed. Known limits: ECPay auto-captures daily ~20:15–20:30 (avoid DoAction then); UnionPay「要關帳」cannot `E`. [GAP: AIO DoAction is prod-only in code; stage DoAction / credit detail are mock-tested only]
 
 ---
 
@@ -567,7 +581,7 @@ Refund support (determined by `PaymentType` in `_pc_payuni_uni_payment_detail`):
 
 | Payment Method | API Refund |
 |---|---|
-| Credit Card (PaymentType=1) | Yes — Close CloseType=2 (`/api/trade/close`); wpdb TRANSACTION + ROLLBACK + `fail_gateway_refund()` on failure |
+| Credit Card (PaymentType=1) | Yes — **smart refund** (`Managers/RefundRouter`, trade query first, per-request cache, never-throw): `TradeStatus=3` → none; `CloseStatus` `9`/`3` (未請款/請款取消) → `/api/trade/cancel` (full only); `1` (請款申請中) → Close `CloseType=-1` (取消請款) then cancel (full only); `7` (處理中) → none; `2` (已請款) → Close CloseType=2 (partial OK, max `RemainAmt`, `0` → none); query failure → old direct CloseType=2. wpdb TRANSACTION + ROLLBACK + `fail_gateway_refund()` on failure. `UniQueryTradeClient` now flattens `Result[n]` (also fixes 查詢補單) |
 | Others | No — `WP_Error('refund_unsupported')`, manual via PAYUNi admin |
 
 Admin order actions (credit card only):

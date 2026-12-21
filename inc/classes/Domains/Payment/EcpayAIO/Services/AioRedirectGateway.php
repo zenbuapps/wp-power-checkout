@@ -9,6 +9,7 @@ use J7\PowerCheckout\Domains\Payment\EcpayAIO\DTOs\AioSettingsDTO;
 use J7\PowerCheckout\Domains\Payment\EcpayAIO\DTOs\RequestParams;
 use J7\PowerCheckout\Domains\Payment\EcpayAIO\Http\AioCallback;
 use J7\PowerCheckout\Domains\Payment\EcpayAIO\Http\DoActionClient;
+use J7\PowerCheckout\Domains\Payment\EcpayAIO\Managers\CreditRefundRouter;
 use J7\PowerCheckout\Domains\Payment\EcpayAIO\Shared\Helpers\AioBlocksIntegration;
 use J7\PowerCheckout\Domains\Payment\EcpayAIO\Shared\Helpers\EcpayMetaKeys;
 use J7\PowerCheckout\Domains\Payment\EcpayAIO\Shared\Helpers\EcpayPaymentType;
@@ -306,17 +307,28 @@ final class AioRedirectGateway extends AbstractPaymentGateway implements IGatewa
 
 	// endregion
 
-	// region 退款
+	// region 退款（信用卡依綠界請款 / 關帳狀態智慧分流：N 放棄 / E+N / R 退刷）
+
+	/** @var int 後台按鈕狀態查詢逾時秒數（避免卡住訂單頁） */
+	private const STATE_QUERY_TIMEOUT = 15;
+
+	/** @var string 部分退款要先請款的做法（未關帳時的提示） */
+	private const CAPTURE_HINT = '請先在訂單動作執行「綠界 ECPay 信用卡請款（關帳）」，關帳完成後再退';
 
 	/**
 	 * 能否處理退款（admin 點按退款時觸發的前置檢查）
 	 *
 	 * 退款分流（資安：判定依據為綠界回傳並存於 _pc_ecpay_payment_detail 的 PaymentType，非前端）：
-	 *  - 信用卡類（Credit_* / Flexible_*）→ 回 true，實際 API 退款於 handle_payment_gateway_refund。
+	 *  - 信用卡類（Credit_* / Flexible_*）→ 先查信用卡明細（CreditRefundRouter）：
+	 *      已授權 / 操作取消 → 只能整筆（放棄），部分金額擋下（VALIDATION）；
+	 *      要關帳 / 已關帳 → 金額不得超過綠界剩餘可退（VALIDATION）；
+	 *      已取消 / 未授權 / 已全額退刷 → 擋下（CONFLICT），不發 API；
+	 *      查詢失敗 → 回 true，沿用舊行為直接退刷。
+	 *    實際 DoAction 於 process_gateway_refund 發送。
 	 *  - 非信用卡（ATM/WebATM/CVS/BARCODE/ApplePay）→ 回 WP_Error('refund_unsupported')，不呼叫任何退款 API。
 	 *
 	 * @param int        $order_id 訂單 ID
-	 * @param float|null $amount   退款金額（WC 計算，僅作非空檢查）
+	 * @param float|null $amount   退款金額（WC 計算）
 	 * @param string     $reason   退款原因
 	 * @return bool|\WP_Error
 	 * @see WC_Payment_Gateway::process_refund
@@ -336,14 +348,30 @@ final class AioRedirectGateway extends AbstractPaymentGateway implements IGatewa
 			);
 		}
 
-		// 信用卡類：允許退款，實際 DoAction API 於 handle_payment_gateway_refund 發送
-		return true;
+		$error = CreditRefundRouter::for_order( $order, self::ID )->validate( (float) $amount, self::ID, '綠界 ECPay', self::CAPTURE_HINT );
+		return $error ?? true;
+	}
+
+	/**
+	 * 給後台 UI 的退款狀態（REST power-checkout/v1/refund/state）
+	 *
+	 * 只有信用卡會查綠界（其他付款方式回 null，UI 維持原樣）。
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @return array<string, mixed>|null
+	 */
+	public function get_refund_state( \WC_Order $order ): ?array {
+		if ( ! $this->is_this_gateway( $order ) || ! EcpayPaymentType::order_is_credit( $order ) ) {
+			return null;
+		}
+		return CreditRefundRouter::for_order( $order, self::ID, self::STATE_QUERY_TIMEOUT )->to_array();
 	}
 
 	/**
 	 * 退款 API 發送（退款創建 woocommerce_order_refunded 時觸發）
 	 *
-	 * 信用卡類訂單呼叫綠界 DoAction(Action=R)；非信用卡 process_refund 已擋下故不會走 API。
+	 * 信用卡依 CreditRefundRouter 分流：N 放棄 / E 取消關帳 + N 放棄 / R 退刷（每一步寫訂單備註）；
+	 * 非信用卡 process_refund 已擋下故不會走 API。
 	 * wpdb 交易；失敗收尾走 fail_gateway_refund（刪 refund + 全額退款狀態回滾 + 失敗原因透出給 REST 層）。
 	 *
 	 * @param int $order_id  訂單 id
@@ -370,7 +398,12 @@ final class AioRedirectGateway extends AbstractPaymentGateway implements IGatewa
 			return;
 		}
 
+		$state = CreditRefundRouter::for_order( $order, self::ID );
+		// 查詢結果先寫備註（在 DB 交易外，失敗回滾時也留得住）
+		$order->add_order_note( $state->note( '綠界 ECPay ' ) );
+
 		global $wpdb;
+		$error_code = ErrorCode::PROVIDER;
 		try {
 			$wpdb->query( 'START TRANSACTION' ); // phpcs:ignore
 
@@ -378,16 +411,23 @@ final class AioRedirectGateway extends AbstractPaymentGateway implements IGatewa
 			$amount   = (float) $refund->get_amount(); // 金額一律來自 WC refund 物件，非前端
 			$reason   = (string) $refund->get_reason();
 
-			$response = ( new DoActionClient( $order ) )->refund( $trade_no, $amount );
+			// 雙重防禦：process_refund 已檢查；直接觸發 hook 的路徑在此再擋一次（不發 API）
+			$invalid = $state->validate( $amount, self::ID, '綠界 ECPay', self::CAPTURE_HINT );
+			if ( $invalid instanceof \WP_Error ) {
+				$error_code = NormalizedError::get_code( $invalid ) ?? ErrorCode::VALIDATION;
+				throw new \Exception( $invalid->get_error_message() );
+			}
 
-			$note = \sprintf(
-				'✅ 綠界 ECPay 信用卡退款成功，金額 %1$s 元，TradeNo：%2$s，RtnMsg：%3$s。退款原因：%4$s',
-				(int) \ceil( $amount ),
+			$client = new DoActionClient( $order );
+			CreditRefundRouter::execute(
+				$order,
+				$state,
+				$amount,
 				$trade_no,
-				$response['RtnMsg'],
-				$reason
+				$reason,
+				'綠界 ECPay ',
+				static fn ( string $action, int $amt ): array => $client->action( $action, $trade_no, (float) $amt )
 			);
-			$order->add_order_note( $note );
 
 			$wpdb->query( 'COMMIT' ); // phpcs:ignore
 		} catch ( \Throwable $e ) {
@@ -395,7 +435,9 @@ final class AioRedirectGateway extends AbstractPaymentGateway implements IGatewa
 
 			// raw_code：DoActionClient 訊息含「失敗 RtnCode=XXXX」時抽出；「回應無法解析」/ 連線失敗 / 缺 TradeNo 等無綠界 RtnCode → null
 			$raw_code = \preg_match( '/失敗 RtnCode=([A-Za-z0-9]+)/u', $e->getMessage(), $m ) ? $m[1] : null;
-			self::fail_gateway_refund( $order, $refund, '綠界 ECPay', $e->getMessage(), $raw_code );
+			self::fail_gateway_refund( $order, $refund, '綠界 ECPay', $e->getMessage(), $raw_code, $error_code );
+		} finally {
+			CreditRefundRouter::forget( $order_id ); // 交易狀態已變，下一次判定重新查詢
 		}
 	}
 
