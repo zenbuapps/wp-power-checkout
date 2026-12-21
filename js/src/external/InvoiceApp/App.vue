@@ -130,7 +130,8 @@ const handleCancel = () => {
 			>
 		</div>
 		<template v-else>
-			<el-button type="primary" @click="dialogVisible = true">
+			<!-- #95：結帳頁是次要動作，用中性外框按鈕；頁面唯一實心主按鈕留給「確認付款」 -->
+			<el-button class="pc-invoice-trigger" @click="dialogVisible = true">
 				{{ MAPPER.ISSUE_INVOICE }}
 			</el-button>
 			<p v-if="checkoutDefaults.length" class="pc-invoice-defaults">
@@ -158,6 +159,46 @@ const handleCancel = () => {
 </template>
 
 <style scoped>
+/*
+ * #95：結帳頁「設定發票資訊」= 次要（外框）按鈕
+ * 白底、1px #d1d5db 邊框、6px 圓角、深色字，hover / focus 邊框轉深色並有 focus ring；
+ * 高度與兩欄式結帳輸入框一致（42px）。兩欄式的 --pc-tc-* 變數存在時跟著用，否則用同值的中性預設；
+ * 字型繼承佈景。只作用於前台結帳（.pc-invoice-checkout），後台 MetaBox 的「開立發票」不受影響。
+ */
+.pc-invoice-checkout .el-button.pc-invoice-trigger {
+	--el-button-text-color: var(--pc-tc-fg, #1a1a1a);
+	--el-button-bg-color: var(--pc-tc-card-bg, #fff);
+	--el-button-border-color: var(--pc-tc-input-border, #d1d5db);
+	--el-button-hover-text-color: var(--pc-tc-fg, #1a1a1a);
+	--el-button-hover-bg-color: var(--pc-tc-card-bg, #fff);
+	--el-button-hover-border-color: var(--pc-tc-fg, #1a1a1a);
+	--el-button-active-text-color: var(--pc-tc-fg, #1a1a1a);
+	--el-button-active-bg-color: #f9fafb;
+	--el-button-active-border-color: var(--pc-tc-fg, #1a1a1a);
+	--el-button-outline-color: transparent;
+
+	box-sizing: border-box;
+	height: auto;
+	min-height: 42px;
+	margin: 0;
+	padding: 10px 16px;
+	font-family: inherit;
+	font-size: 14px;
+	font-weight: 500;
+	line-height: 1.4;
+	border-radius: var(--pc-tc-radius-input, 6px);
+	box-shadow: none;
+	transition:
+		border-color 120ms,
+		box-shadow 120ms;
+}
+
+.pc-invoice-checkout .el-button.pc-invoice-trigger:focus-visible {
+	border-color: var(--pc-tc-fg, #1a1a1a);
+	outline: none;
+	box-shadow: var(--pc-tc-focus-ring, 0 0 0 3px rgba(26, 26, 26, 0.12));
+}
+
 .pc-invoice-summary {
 	display: grid;
 	grid-template-columns: auto minmax(0, 1fr) auto;
