@@ -23,6 +23,7 @@ declare(strict_types=1);
 
 namespace J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\Http;
 
+use J7\PowerCheckout\Domains\Payment\Payuni\Http\QueryTradeClient;
 use J7\PowerCheckout\Domains\Payment\Payuni\Shared\Helpers\PayuniCrypto;
 use J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\DTOs\PayuniUniEmbedSettingsDTO;
 use J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\Shared\Helpers\PayuniUniEmbedMetaKeys;
@@ -77,11 +78,16 @@ final class UniQueryTradeClient {
 			throw new \Exception( 'PAYUNi UNi Embed 交易查詢失敗（mock exception）' );
 		}
 
-		// 測試注入 mock 回應（陣列）→ 跳過真 HTTP
+		// 測試注入 mock 回應（陣列）→ 跳過真 HTTP（與真回應同樣攤平 Result）
 		$mock_response = \apply_filters( self::FILTER_MOCK_RESPONSE, null );
 		if ( \is_array( $mock_response ) ) {
 			/** @var array<string, mixed> $mock_response */
-			return $mock_response;
+			return QueryTradeClient::flatten_result( $mock_response, $mer_trade_no );
+		}
+
+		// MOCK 模式沒有注入 fixture → 不打真 API（視同查詢失敗，呼叫端沿用原本流程）
+		if ( self::is_mock() ) {
+			throw new \Exception( 'PAYUNi UNi Embed 交易查詢：MOCK 模式未提供查詢 fixture' );
 		}
 
 		$inner = [
@@ -122,7 +128,14 @@ final class UniQueryTradeClient {
 		// 驗章（不符 throw）→ 解密內層
 		$this->verify_hash_info( $resp_encrypt_info, $resp_hash_info );
 
-		return $crypto->decrypt( $resp_encrypt_info );
+		// 沙盒實測：解密後交易明細在 Result[n]（與 UPP 相同），攤平到最上層，呼叫端才讀得到 TradeStatus / CloseStatus
+		return QueryTradeClient::flatten_result( $crypto->decrypt( $resp_encrypt_info ), $mer_trade_no );
+	}
+
+	/** @return bool 是否為 MOCK 模式（API_MODE=mock） */
+	private static function is_mock(): bool {
+		$mode = \str_replace( ' ', '', \getenv( 'API_MODE' ) ?: '' );
+		return 'mock' === \strtolower( $mode );
 	}
 
 	/**

@@ -1,8 +1,9 @@
 /**
  * 退款按鈕狀態（REST power-checkout/v1/refund/state）→ 後台 UI 顯示
  *
- * 藍新信用卡剛授權、還沒請款時不能退款（藍新回 TRA10039），要改成取消授權，且只能整筆；
- * 已請款才走退款，可部分、上限為藍新剩餘可退金額；已取消授權 / 已退完則停用。
+ * 藍新 / 綠界（AIO、站內付）/ PAYUNi UNi Embed 信用卡剛授權、還沒請款時不能退款，要改成取消授權，且只能整筆；
+ * 已請款才走退款，可部分、上限為金流剩餘可退金額；已取消授權 / 已退完 / 請款處理中則停用。
+ * 綠界「要關帳」（cancel_close_or_refund）：整筆時後端先取消關帳再放棄，部分金額退刷，按鈕顯示「退款」。
  * 後端回 data=null（金流不提供）或 mode=unknown（查不到）時維持原本 UI。
  *
  * 純邏輯，無 Vue / DOM 依賴（node --test 可直接測）。
@@ -11,6 +12,7 @@
 export type TRefundMode =
 	| 'cancel_auth'
 	| 'cancel_capture_then_cancel_auth'
+	| 'cancel_close_or_refund'
 	| 'refund'
 	| 'unavailable'
 	| 'unknown'
@@ -99,7 +101,7 @@ export function checkRefundAmount(
 		return ''
 	}
 
-	// 藍新只收整數，後端以無條件進位送出
+	// 金流只收整數，後端以無條件進位送出
 	const amt = Math.ceil(amount)
 	if (!state.partial_allowed && amt !== Math.ceil(max)) {
 		return `這筆刷卡還沒請款，只能整筆${state.label}（${max} 元），請把退款金額改成 ${max}`

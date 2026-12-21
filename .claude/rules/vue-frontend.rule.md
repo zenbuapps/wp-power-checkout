@@ -18,7 +18,7 @@ Entry point `js/src/index.ts` creates four independent instances:
    - Mounts on order detail pages
    - Standalone mini-app for gateway refund actions
 
-   - Auto-refund button follows `GET refund/state` (NewebPay credit: 取消授權 / 退款 / disabled with reason); `null` / `unknown` keeps「自動退款」
+   - Auto-refund button follows `GET refund/state` (NewebPay / ECPay AIO / ECPG / PAYUNi UNi Embed credit: 取消授權 / 取消請款並取消授權 / 退款 / disabled with reason; ECPay「要關帳」= `cancel_close_or_refund`, shown as 退款 with partial allowed); `null` / `unknown` keeps「自動退款」
 
 2b. **RefundState** -- `MountRefundState()` from `external/RefundState/`
    - Plain TS on order detail pages: on the WC「退款」button click (capture-phase listener; WC returns false) fetches `refund/state` and relabels / disables `button.do-api-refund` (keeps WC's `.wc-order-refund-amount` span), checks `#refund_amount` (full-only modes / max) via `utils/refund-state.ts`

@@ -32,6 +32,7 @@ use J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\Http\PayuniUniEmbedFrontendA
 use J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\Http\TokenGetClient;
 use J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\Http\UniDoActionClient;
 use J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\Http\UniQueryTradeClient;
+use J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\Managers\RefundRouter;
 use J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\Managers\StatusManager;
 use J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\Shared\Enums\PayuniUniEmbedPaymentMethod;
 use J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\Shared\Helpers\PayuniUniEmbedMetaKeys;
@@ -331,7 +332,7 @@ final class PayuniUniEmbedGateway extends AbstractPaymentGateway implements IPay
 		];
 	}
 
-	// region 退款（信用卡 Close CloseType=2）
+	// region 退款（信用卡依 CloseStatus 智慧分流：取消授權 / 取消請款 + 取消授權 / Close CloseType=2）
 
 	/**
 	 * 能否處理退款（admin 點按退款時觸發的前置檢查）
@@ -372,7 +373,9 @@ final class PayuniUniEmbedGateway extends AbstractPaymentGateway implements IPay
 
 		// 信用卡才允許 API 退款；其餘擋下（依 PAYUNi PaymentType，非前端）
 		if ( self::is_credit_order( $order ) ) {
-			return true;
+			// 依 PAYUNi 請款狀態檢查金額（未請款只能整筆取消授權；已請款上限為剩餘可退；不能退直接擋）
+			$error = RefundRouter::for_order( $order )->validate( $amount, self::ID, RefundRouter::PROVIDER_NAME, self::CAPTURE_HINT );
+			return $error ?? true;
 		}
 
 		return NormalizedError::from(
@@ -382,13 +385,30 @@ final class PayuniUniEmbedGateway extends AbstractPaymentGateway implements IPay
 		);
 	}
 
+	/** @var string 部分退款要先請款的做法（未請款時的提示） */
+	private const CAPTURE_HINT = '請先在訂單動作執行「PAYUNi UNi Embed 信用卡請款（關帳）」，請款完成後再退';
+
+	/**
+	 * 給後台 UI 的退款狀態（REST power-checkout/v1/refund/state）
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @return array<string, mixed>|null 非信用卡回 null（UI 維持原樣）
+	 */
+	public function get_refund_state( \WC_Order $order ): ?array {
+		if ( $order->get_payment_method() !== self::ID || ! self::is_credit_order( $order ) ) {
+			return null;
+		}
+		return RefundRouter::for_order( $order )->to_array();
+	}
+
 	/**
 	 * 退款 API 發送（退款創建 woocommerce_order_refunded 時觸發，由父類 static 委派而來）
 	 *
 	 * ⚠️ 設計為 static（覆寫父類 AbstractPaymentGateway::handle_payment_gateway_refund static）：
 	 *    後台訂單操作 / REST /refund / 測試皆以靜態形式呼叫。
 	 *
-	 * 信用卡 → Close CloseType=2；非信用卡 process_refund 已擋下故不會走 API（此處雙重防禦）。
+	 * 信用卡依 RefundRouter（交易查詢 CloseStatus）分流：取消授權 / 取消請款 + 取消授權 / Close CloseType=2 退款；
+	 * 查詢失敗沿用直接退款。非信用卡 process_refund 已擋下故不會走 API（此處雙重防禦）。
 	 * wpdb 交易；失敗收尾走 fail_gateway_refund（刪 refund + 全額退款狀態回滾 + 失敗原因透出給 REST 層）。
 	 * 金額一律來自 WC refund 物件，非前端。
 	 *
@@ -413,35 +433,37 @@ final class PayuniUniEmbedGateway extends AbstractPaymentGateway implements IPay
 			return;
 		}
 
+		$state = RefundRouter::for_order( $order );
+		// 查詢結果先寫備註（在 DB 交易外，失敗回滾時也留得住）
+		$order->add_order_note( $state->note( RefundRouter::PROVIDER_NAME . ' ' ) );
+
 		global $wpdb;
+		$error_code = ErrorCode::PROVIDER;
 		try {
 			$wpdb->query( 'START TRANSACTION' ); // phpcs:ignore
 
 			$amount   = (float) $refund->get_amount(); // 金額一律來自 WC refund 物件，非前端
 			$reason   = (string) $refund->get_reason();
-			$response = ( new UniDoActionClient( $order ) )->refund( $order, $amount );
-			$trade_no = (string) ( $response['TradeNo'] ?? ( new PayuniUniEmbedMetaKeys( $order ) )->get_payment_detail()['TradeNo'] ?? '' );
+			$trade_no = (string) ( ( new PayuniUniEmbedMetaKeys( $order ) )->get_payment_detail()['TradeNo'] ?? '' );
 
-			$order->add_order_note(
-				\sprintf(
-					'✅ PAYUNi UNi Embed 信用卡退款成功，金額 %1$d 元，TradeNo：%2$s。退款原因：%3$s',
-					(int) \ceil( $amount ),
-					$trade_no,
-					$reason
-				)
-			);
+			// 雙重防禦：process_refund 已檢查；直接觸發 hook 的路徑在此再擋一次（不發 API）
+			$invalid = $state->validate( $amount, self::ID, RefundRouter::PROVIDER_NAME, self::CAPTURE_HINT );
+			if ( $invalid instanceof \WP_Error ) {
+				$error_code = NormalizedError::get_code( $invalid ) ?? ErrorCode::VALIDATION;
+				throw new \Exception( $invalid->get_error_message() );
+			}
+
+			RefundRouter::execute( $order, $state, $amount, $trade_no, $reason );
 
 			$wpdb->query( 'COMMIT' ); // phpcs:ignore
-
-			// 退款成功後寫入 capture_status='refunded'（僅供對帳 / 顯示；
-			// WC refund 物件仍是退款冪等的真實來源，不以此 meta 做冪等判斷）。
-			( new PayuniUniEmbedMetaKeys( $order ) )->update_capture_status( 'refunded' );
 		} catch ( \Throwable $e ) {
 			$wpdb->query( 'ROLLBACK' ); // phpcs:ignore
 
 			// raw_code：UniDoActionClient 訊息含 PAYUNi 外層「Status=XXXX」時抽出
 			$raw_code = \preg_match( '/Status=([A-Za-z0-9_]+)/', $e->getMessage(), $m ) ? $m[1] : null;
-			self::fail_gateway_refund( $order, $refund, 'PAYUNi UNi Embed', $e->getMessage(), $raw_code );
+			self::fail_gateway_refund( $order, $refund, 'PAYUNi UNi Embed', $e->getMessage(), $raw_code, $error_code );
+		} finally {
+			RefundRouter::forget( $order_id ); // 交易狀態已變，下一次判定重新查詢
 		}
 	}
 

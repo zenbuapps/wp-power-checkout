@@ -96,3 +96,21 @@ test('可部分退款時，超過上限才擋', () => {
 test('unknown 不擋任何金額（沿用直接退款）', () => {
 	assert.equal(checkRefundAmount({ ...base, mode: 'unknown' }, 9999), '')
 })
+
+test('綠界要關帳（cancel_close_or_refund）→ 顯示退款，可部分、上限為剩餘可退', () => {
+	const state: IRefundState = {
+		...base,
+		mode: 'cancel_close_or_refund',
+		label: '退款',
+		partial_allowed: true,
+		max_amount: 300,
+		reason: '綠界正在關帳（要關帳）：整筆退款會先取消關帳再放棄交易；部分金額直接退刷，最多 300 元',
+	}
+	const view = getRefundButtonView(state)
+	assert.equal(view?.actionLabel, '退款')
+	assert.equal(view?.disabled, false)
+	assert.equal(view?.hintType, 'info')
+	assert.equal(checkRefundAmount(state, 100), '')
+	assert.equal(checkRefundAmount(state, 300), '')
+	assert.match(checkRefundAmount(state, 301), /最多只能退 300 元/)
+})

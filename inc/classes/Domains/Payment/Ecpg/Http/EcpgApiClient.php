@@ -229,7 +229,6 @@ final class EcpgApiClient {
 	 *
 	 * ⚠️ 雙 Domain：退款端點在 ecpayment domain（$settings->paymentEndpoint），非 ecpg，混用會 404。
 	 * ⚠️ 金額一律來自呼叫端傳入的 WC refund 物件，非前端。TradeNo 為綠界回傳的交易編號，非 MerchantTradeNo。
-	 * ⚠️ 官方規格（9073.md）：測試環境因無法實際授權故無法使用此 API，僅正式環境可退款。
 	 *
 	 * @param string $merchant_trade_no MerchantTradeNo（特店交易編號）
 	 * @param string $trade_no          綠界交易編號 TradeNo
@@ -239,8 +238,59 @@ final class EcpgApiClient {
 	 * @throws \Exception 缺 TradeNo / 傳輸層 / 業務層失敗
 	 */
 	public function refund( string $merchant_trade_no, string $trade_no, float $amount ): array {
+		return $this->do_action( 'R', $merchant_trade_no, $trade_no, $amount );
+	}
+
+	/**
+	 * 信用卡放棄（DoAction Action=N）：關帳前取消授權，一律整筆（官方 9073）
+	 *
+	 * @param string $merchant_trade_no MerchantTradeNo
+	 * @param string $trade_no          綠界交易編號 TradeNo
+	 * @param float  $amount            授權金額
+	 *
+	 * @return array<string, mixed> 解密後的 Data
+	 * @throws \Exception 缺 TradeNo / 傳輸層 / 業務層失敗
+	 */
+	public function cancel_auth( string $merchant_trade_no, string $trade_no, float $amount ): array {
+		return $this->do_action( 'N', $merchant_trade_no, $trade_no, $amount );
+	}
+
+	/**
+	 * 信用卡取消關帳（DoAction Action=E）：「要關帳」回到已授權（全額退款 = E 再 N）
+	 *
+	 * @param string $merchant_trade_no MerchantTradeNo
+	 * @param string $trade_no          綠界交易編號 TradeNo
+	 * @param float  $amount            關帳金額
+	 *
+	 * @return array<string, mixed> 解密後的 Data
+	 * @throws \Exception 缺 TradeNo / 傳輸層 / 業務層失敗
+	 */
+	public function cancel_close( string $merchant_trade_no, string $trade_no, float $amount ): array {
+		return $this->do_action( 'E', $merchant_trade_no, $trade_no, $amount );
+	}
+
+	/**
+	 * 信用卡請退款 DoAction（ecpayment domain /1.0.0/Credit/DoAction）
+	 *
+	 * @param string $action            C 關帳 / R 退刷 / E 取消關帳 / N 放棄
+	 * @param string $merchant_trade_no MerchantTradeNo
+	 * @param string $trade_no          綠界交易編號 TradeNo
+	 * @param float  $amount            金額（新台幣整數，無條件進位）
+	 *
+	 * @return array<string, mixed> 解密後的 Data（業務層成功，RtnCode=1）
+	 * @throws \Exception 不支援的 Action / 缺 TradeNo / 傳輸層 / 業務層失敗
+	 */
+	public function do_action( string $action, string $merchant_trade_no, string $trade_no, float $amount ): array {
+		$action_zh = match ( $action ) {
+			'R' => '退款',
+			'N' => '放棄（取消授權）',
+			'E' => '取消關帳',
+			'C' => '關帳（請款）',
+			default => throw new \Exception( "綠界站內付 DoAction 不支援的 Action：{$action}" ),
+		};
+
 		if ( '' === $trade_no ) {
-			$msg = '綠界站內付退款缺少 TradeNo（綠界交易編號）';
+			$msg = "綠界站內付{$action_zh}缺少 TradeNo（綠界交易編號）";
 			$this->order->add_order_note( "❌ {$msg}" );
 			throw new \Exception( $msg );
 		}
@@ -250,12 +300,12 @@ final class EcpgApiClient {
 			'MerchantID'      => $this->settings->merchantId,
 			'MerchantTradeNo' => $merchant_trade_no,
 			'TradeNo'         => $trade_no,
-			'Action'          => 'R', // R=退款
+			'Action'          => $action,
 			// 綠界僅收新台幣整數，無條件進位避免少退
 			'TotalAmount'     => (int) \ceil( $amount ),
 		];
 
-		// MOCK 模式：不打真 API（測試環境連 Stage 都不可用），回固定 fixture
+		// MOCK 模式：不打真 API，回固定 fixture
 		if ( self::is_mock() ) {
 			return [
 				'RtnCode'         => 1,
@@ -266,7 +316,7 @@ final class EcpgApiClient {
 			];
 		}
 
-		// 退款走 ecpayment domain（非 ecpg）
+		// 請退款走 ecpayment domain（非 ecpg）
 		$url = $this->settings->paymentEndpoint . self::PATH_DO_ACTION;
 		return $this->request( $url, $data );
 	}

@@ -41,7 +41,7 @@ const order = orderData?.order || DEFAULT_ORDER_DATA.order
 const canAutoRefund = orderData?.gateway?.can_auto_refund !== false
 const dialogContent = `<p>執行退款，會將此訂單剩餘可退金額 ${order.remaining_refund_amount} 退還給用戶</p>`
 
-// 依金流交易狀態切換按鈕（藍新信用卡：未請款 → 取消授權；已請款 → 退款；已取消 / 退完 → 停用）
+// 依金流交易狀態切換按鈕（藍新 / 綠界 AIO / 綠界站內付 / PAYUNi UNi Embed 信用卡：未請款 → 取消授權；已請款 → 退款；已取消 / 退完 → 停用）
 // 每次打開對話框重新查詢；查不到（null / unknown）維持原本的「自動退款」按鈕
 const { data: refundState, isFetching: isFetchingState } = useQuery({
 	queryKey: ['refund-state', order.id],
