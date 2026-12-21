@@ -43,3 +43,14 @@
 #_pc_issue_invoice_params {
     display: none !important;
 }
+/*
+ * 供應商卡片列表（金流／物流／電子發票／電子收據共用，issue #92）
+ * 欄數依「列表本身的寬度」決定，不依視窗寬度：每張卡片至少 300px，
+ * WP 側欄展開、平板寬度時自動減欄，不會把卡片擠窄；比 300px 還窄（手機）時單欄填滿。
+ */
+.pc-provider-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
+    gap: 1.25rem;
+    padding-bottom: 1.5rem;
+}
