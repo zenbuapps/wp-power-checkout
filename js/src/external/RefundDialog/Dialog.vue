@@ -143,7 +143,7 @@ onUnmounted(() => {
 		v-model="showDialog"
 		title="請選擇退款方式"
 		width="min(600px, calc(100vw - 32px))"
-		align-center
+		top="12vh"
 		:z-index="999999"
 	>
 		<!-- eslint-disable-next-line vue/no-v-html -->
