@@ -36,17 +36,55 @@ const pageTitle = computed(() =>
 }
 
 @media (max-width: 809px) {
+	/*
+	 * 窄寬：單行、可橫捲的底線頁籤列（issue #104，對齊 zenbu-site-2.0 AdminTabStrip）
+	 * - 不換行，放不下時頁籤列自己橫捲，頁面寬度不變
+	 * - 灰線用 inset box-shadow 畫在頁籤列內容區裡，選中頁籤的 2px 底線蓋在上面，不用負 margin 溢出
+	 * - 選中只換顏色與底線，字重固定，切換時頁籤寬度不變
+	 * - 不用背景色表示 hover / focus（手機點過會殘留灰塊，看起來像第二個選中項）
+	 */
 	.el-menu--vertical {
 		display: flex;
-		flex-wrap: wrap;
+		flex-wrap: nowrap;
+		align-items: stretch;
 		gap: 0.25rem;
+		overflow-x: auto;
+		overflow-y: hidden;
+		white-space: nowrap;
+		scrollbar-width: thin;
 		border-right: 0;
-		border-bottom: 1px solid var(--el-menu-border-color);
+		border-bottom: 0;
+		box-shadow: inset 0 -1px 0 var(--el-menu-border-color);
 		margin-bottom: 1rem;
 	}
 
 	.el-menu--vertical :deep(.el-menu-item) {
-		padding-inline: 0.625rem;
+		flex: 0 0 auto;
+		height: 2.5rem;
+		line-height: 2.5rem;
+		padding-inline: 0.75rem;
+		white-space: nowrap;
+		font-weight: 500;
+		color: #50575e;
+		background-color: transparent;
+		border-bottom: 2px solid transparent;
+	}
+
+	.el-menu--vertical :deep(.el-menu-item:hover),
+	.el-menu--vertical :deep(.el-menu-item:focus),
+	.el-menu--vertical :deep(.el-menu-item:focus-visible) {
+		color: #1d2327;
+		background-color: transparent;
+	}
+
+	.el-menu--vertical :deep(.el-menu-item:focus-visible) {
+		outline: 2px solid var(--el-color-primary);
+		outline-offset: -2px;
+	}
+
+	.el-menu--vertical :deep(.el-menu-item.is-active) {
+		color: #1d2327;
+		border-bottom-color: var(--el-color-primary);
 	}
 
 	:deep(.el-form-item) {
