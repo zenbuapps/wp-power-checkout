@@ -14,6 +14,7 @@ import { merge, pick } from 'lodash-es'
 import { computed, reactive, ref, toRaw, watch } from 'vue'
 
 import apiClient from '@/api'
+import HelpNote from '@/components/HelpNote.vue'
 import TrimmedInput from '@/components/TrimmedInput.vue'
 import {
 	HCT_PRODUCT_TYPE_OPTIONS,
@@ -359,13 +360,17 @@ const rules = reactive<FormRules<TFormData>>({
 
 		<el-divider>託運單號段</el-divider>
 
-		<el-alert
-			title="填入新竹物流核發的貨號區間（9 碼本體，不含最後一碼檢查碼），系統會依序配號並自動加上 MOD 7 檢查碼；起訖皆留空則由新竹系統配號。貨號 100 天內不可重複，號段用罄時建單會失敗，請提前補新號段。"
-			type="info"
+		<HelpNote
 			class="mb-4"
-			:closable="false"
-			show-icon
-		/>
+			summary="填入新竹物流核發的 9 碼貨號區間；起訖皆留空由新竹系統配號"
+		>
+			<p class="my-1">
+				填入新竹物流核發的貨號區間（9
+				碼本體，不含最後一碼檢查碼），系統會依序配號並自動加上 MOD 7
+				檢查碼；起訖皆留空則由新竹系統配號。貨號 100
+				天內不可重複，號段用罄時建單會失敗，請提前補新號段。
+			</p>
+		</HelpNote>
 
 		<el-form-item prop="waybill_start" label="起號">
 			<el-input

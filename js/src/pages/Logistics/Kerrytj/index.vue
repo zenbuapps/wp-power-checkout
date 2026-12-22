@@ -14,6 +14,7 @@ import { merge, pick } from 'lodash-es'
 import { computed, reactive, ref, toRaw, watch } from 'vue'
 
 import apiClient from '@/api'
+import HelpNote from '@/components/HelpNote.vue'
 import TrimmedInput from '@/components/TrimmedInput.vue'
 import {
 	KERRYTJ_SENDER_FIELD_LABELS,
@@ -375,13 +376,16 @@ const rules = reactive<FormRules<TFormData>>({
 
 		<el-divider>託運單號段</el-divider>
 
-		<el-alert
-			title="嘉里大榮不回傳單號，由系統依嘉里大榮核發的號段依序配號。常溫填 11 碼；低溫（冷藏 / 冷凍）填 9 碼流水號，或含檢查碼的 10 碼單號。退貨取件也會使用常溫號段。號段用罄時建單會失敗，請提前補新號段。"
-			type="info"
+		<HelpNote
 			class="mb-4"
-			:closable="false"
-			show-icon
-		/>
+			summary="依嘉里大榮核發的號段配號：常溫 11 碼，低溫 9 碼或 10 碼"
+		>
+			<p class="my-1">
+				嘉里大榮不回傳單號，由系統依嘉里大榮核發的號段依序配號。常溫填 11
+				碼；低溫（冷藏 / 冷凍）填 9 碼流水號，或含檢查碼的 10
+				碼單號。退貨取件也會使用常溫號段。號段用罄時建單會失敗，請提前補新號段。
+			</p>
+		</HelpNote>
 
 		<el-form-item prop="ambient_waybill_start" label="常溫起號">
 			<el-input

@@ -7,6 +7,7 @@ import { computed, reactive, ref, toRaw, watch } from 'vue'
 
 import apiClient from '@/api'
 import Checkbox from '@/components/Checkbox/index.vue'
+import HelpNote from '@/components/HelpNote.vue'
 import TrimmedInput from '@/components/TrimmedInput.vue'
 import { env } from '@/index'
 import { TFormData } from '@/pages/Invoices/Amego/Shared/types'
@@ -221,14 +222,16 @@ const rules = reactive<FormRules<TFormData>>({
 			/>
 		</el-form-item>
 
-		<el-alert type="info" class="mb-4" :closable="false" show-icon>
-			<template #title>取得方式：</template>
+		<HelpNote
+			class="mb-4"
+			summary="取得方式：向光貿開通帳號並申請 API App Key，再貼到下方"
+		>
 			<ol class="pl-4 my-1 list-decimal">
 				<li>向光貿申請電子發票服務，用公司統編開通帳號</li>
 				<li>聯絡光貿客服，申請「API 串接」的 App Key</li>
 				<li>把公司統編與 App Key 貼到下方</li>
 			</ol>
-		</el-alert>
+		</HelpNote>
 
 		<el-form-item :required="!isTestMode" prop="invoice">
 			<template #label>

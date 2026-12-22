@@ -6,6 +6,7 @@ import { merge, pick } from 'lodash-es'
 import { computed, reactive, ref, toRaw, watch } from 'vue'
 
 import apiClient from '@/api'
+import HelpNote from '@/components/HelpNote.vue'
 import PayuniCredentialsGuide from '@/components/PayuniCredentialsGuide.vue'
 import TrimmedInput from '@/components/TrimmedInput.vue'
 import { env } from '@/index'
@@ -208,7 +209,9 @@ const rules = computed<FormRules<TFormData>>(() => {
 				</el-radio>
 			</el-radio-group>
 			<p class="w-full mt-1 mb-0 text-sm leading-relaxed text-gray-600">
-				依 PAYUNi 合約開通的服務選擇。包裹先送物流中心、再配送到門市，選 B2C。自行拿包裹到超商寄件，選 C2C。若不確定開通了哪一種，請先向 PAYUNi 客服確認，避免建立物流單時失敗。
+				依 PAYUNi 合約開通的服務選擇。包裹先送物流中心、再配送到門市，選
+				B2C。自行拿包裹到超商寄件，選 C2C。若不確定開通了哪一種，請先向 PAYUNi
+				客服確認，避免建立物流單時失敗。
 			</p>
 		</el-form-item>
 
@@ -261,13 +264,17 @@ const rules = computed<FormRules<TFormData>>(() => {
 
 		<el-divider>物流狀態自動更新</el-divider>
 
-		<el-alert
-			type="info"
+		<HelpNote
 			class="mb-4"
-			:closable="false"
-			show-icon
-			title="沒在 PAYUNi 後台設定貨態通知網址時，系統收不到物流狀態變化。開啟後，建立物流單後會自動定期向 PAYUNi 查詢；包裹送達、被取走、退回或取消就停止。收到 PAYUNi 的通知後，那張單也會自動停止查詢。"
-		/>
+			summary="沒設定貨態通知網址時，可開啟自動查詢物流狀態"
+		>
+			<p class="my-1">
+				沒在 PAYUNi
+				後台設定貨態通知網址時，系統收不到物流狀態變化。開啟後，建立物流單後會自動定期向
+				PAYUNi 查詢；包裹送達、被取走、退回或取消就停止。收到 PAYUNi
+				的通知後，那張單也會自動停止查詢。
+			</p>
+		</HelpNote>
 
 		<el-form-item label="自動查詢物流狀態">
 			<el-switch
@@ -312,21 +319,24 @@ const rules = computed<FormRules<TFormData>>(() => {
 
 		<el-divider>API 設定</el-divider>
 
-		<el-alert
-			v-if="notifyUrl"
-			type="info"
-			class="mb-4"
-			:closable="false"
-			show-icon
-		>
-			<template #title>
-				設定貨態通知網址
-			</template>
-			<p class="my-1">
-				在 PAYUNi 商家後台點「物流中心 → 物流設定」，選擇商店及要設定的配送方式，將下方網址貼到貨態通知（Notify URL）欄位後儲存。PAYUNi 才能把物流進度傳回本站。
-			</p>
-			<code class="break-all select-all">{{ notifyUrl }}</code>
-		</el-alert>
+		<template v-if="notifyUrl">
+			<HelpNote
+				class="mb-4"
+				summary="把下方貨態通知網址貼到 PAYUNi 商家後台，才收得到物流進度"
+			>
+				<p class="my-1">
+					在 PAYUNi 商家後台點「物流中心 →
+					物流設定」，選擇商店及要設定的配送方式，將下方網址貼到貨態通知（Notify
+					URL）欄位後儲存。PAYUNi 才能把物流進度傳回本站。
+				</p>
+			</HelpNote>
+			<!-- #105：網址要一直看得到、可複製，不收進說明 -->
+			<el-form-item label="貨態通知網址">
+				<code class="break-all select-all leading-relaxed">{{
+					notifyUrl
+				}}</code>
+			</el-form-item>
+		</template>
 
 		<el-form-item
 			:class="{
