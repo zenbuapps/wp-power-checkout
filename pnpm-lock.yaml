@@ -38,6 +38,7 @@ overrides:
   markdown-it@>=14.0.0 <14.3.3: 14.3.3
   minimatch@>=9.0.0 <9.0.7: 9.0.7
   nanoid@>=3.0.0 <3.3.18: 3.3.18
+  papaparse@>=5.0.0 <5.7.1: 5.7.1
   path-to-regexp@<0.1.13: 0.1.13
   path-to-regexp@>=8.0.0 <8.4.0: 8.4.0
   picomatch@>=2.0.0 <2.3.2: 2.3.2
@@ -7718,8 +7719,8 @@ packages:
   pako@1.0.10:
     resolution: {integrity: sha512-0DTvPVU3ed8+HNXOu5Bs+o//Mbdj9VNQMUOe9oKCwh8l0GNwpTDMKCWbRjgtD291AWnkAgkqA/LOnQS8AmS1tw==}
 
-  papaparse@5.5.3:
-    resolution: {integrity: sha512-5QvjGxYVjxO59MGU2lHVYpRWBBtKHnlIAcSe1uNFCkkptUh63NFRj0FJQm7nR67puEruUci/ZkjmEFrjCAyP4A==}
+  papaparse@5.7.1:
+    resolution: {integrity: sha512-qOR+UDWv6D3hMxnWWOk0ZpBdCkd+kw5Yh7aXOaNSQU8A+73EA2bhW7EiUix/hY0yulUi5FRvt7PpYSI2VDvY0g==}
 
   param-case@3.0.4:
     resolution: {integrity: sha512-RXlj7zCYokReqWpOPH9oYivUzLYZ5vAPIfEmCTNViosC78F8F0H9y7T7gG2M39ymgutxF5gcFEsyZQSph9Bp3A==}
@@ -12904,7 +12905,7 @@ snapshots:
       '@types/react-dom': 18.3.7(@types/react@18.3.28)
       lodash: 4.18.1
       lodash-es: 4.18.1
-      papaparse: 5.5.3
+      papaparse: 5.7.1
       pluralize: 8.0.0
       qs: 6.16.1
       react: 18.3.1
@@ -19381,7 +19382,7 @@ snapshots:
 
   pako@1.0.10: {}
 
-  papaparse@5.5.3: {}
+  papaparse@5.7.1: {}
 
   param-case@3.0.4:
     dependencies:
