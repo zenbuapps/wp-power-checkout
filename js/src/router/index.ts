@@ -1,5 +1,8 @@
 // router/index.js
-import { createRouter, createMemoryHistory } from 'vue-router'
+import { nextTick } from 'vue'
+import { createRouter, createMemoryHistory, START_LOCATION } from 'vue-router'
+
+import { scrollSettingsAppToTop } from '@/utils/settings-scroll'
 
 export const ROUTER_MAPPER = {
 	shopline_payment_redirect: '/payments/shopline_payment_redirect',
@@ -162,6 +165,15 @@ const routes = [
 const router = createRouter({
 	history: createMemoryHistory(),
 	routes,
+})
+
+// memory history 不會自動捲動：換頁（列表 ↔ 設定頁、左側選單）後捲回設定 app 頂端，扣掉 WP / WC 固定頁首（issue #103）
+// 首次進入（START_LOCATION）不捲動，維持 WordPress 原本的載入位置
+router.afterEach((to, from, failure) => {
+	if (failure || from === START_LOCATION || to.fullPath === from.fullPath) {
+		return
+	}
+	nextTick(scrollSettingsAppToTop)
 })
 
 export default router

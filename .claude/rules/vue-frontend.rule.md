@@ -12,6 +12,7 @@ Entry point `js/src/index.ts` creates four independent instances:
 
 1. **Settings SPA** -- mounted on `#power-checkout-wc-setting-app` (injected into WC `#mainform`)
    - Full router + Element Plus + TanStack Vue Query
+   - Memory history never scrolls by itself: `router.afterEach` (skips the initial `START_LOCATION`) calls `utils/settings-scroll.ts` `scrollSettingsAppToTop()` so list ↔ settings / left-menu navigation brings the app top back under the fixed WP admin bar + WC「設定」header (issue #103; only scrolls up, never down; pure logic in `pnpm test:js`)
    - Only mounts on its own tab (`page=wc-settings&tab=power_checkout_wc_settings`, guard `utils/settings-mount.ts`, covered by `pnpm test:js`). The bundle also loads on other admin pages and every WC settings tab shares `#mainform`, so never strip `#mainform` / `.submit` elsewhere (issue #67: removed the「儲存設定」button on all WC / woomp tabs)
 
 2. **RefundDialog** -- `MountRefundDialog()` from `external/RefundDialog/`
