@@ -14,6 +14,7 @@ import { merge, pick } from 'lodash-es'
 import { computed, reactive, ref, toRaw, watch } from 'vue'
 
 import apiClient from '@/api'
+import HelpNote from '@/components/HelpNote.vue'
 import TrimmedInput from '@/components/TrimmedInput.vue'
 import {
 	SF_CARGO_TYPE_OPTIONS,
@@ -227,8 +228,10 @@ const rules = reactive<FormRules<TFormData>>({
 			</el-radio-group>
 		</el-form-item>
 
-		<el-alert type="info" class="mb-4" :closable="false" show-icon>
-			<template #title>取得方式：</template>
+		<HelpNote
+			class="mb-4"
+			summary="取得方式：從順豐開放平台與 IUOP 後台複製金鑰、客戶編碼與月結卡號"
+		>
 			<ol class="pl-4 my-1 list-decimal">
 				<li>
 					登入<a
@@ -250,7 +253,7 @@ const rules = reactive<FormRules<TFormData>>({
 				</li>
 			</ol>
 			<p class="my-1">※ 沙箱與正式的值不同，別混用。</p>
-		</el-alert>
+		</HelpNote>
 
 		<el-form-item prop="app_key" label="appKey">
 			<TrimmedInput v-model="form.app_key" clearable />
@@ -320,13 +323,16 @@ const rules = reactive<FormRules<TFormData>>({
 
 		<el-divider>軌跡推送（選填）</el-divider>
 
-		<el-alert
-			title="軌跡推送需 email 順豐客戶經理（並抄送 open_intl@sf-express.com）申請聯調，聯調時順豐會提供簽章金鑰；伺服器有防火牆時需開放順豐推送 IP。未設定金鑰時推送一律拒收，貨態改由後台查詢更新。"
-			type="info"
+		<HelpNote
 			class="mb-4"
-			:closable="false"
-			show-icon
-		/>
+			summary="軌跡推送需向順豐申請聯調並取得簽章金鑰；未設定時改由後台查詢貨態"
+		>
+			<p class="my-1">
+				軌跡推送需 email 順豐客戶經理（並抄送
+				open_intl@sf-express.com）申請聯調，聯調時順豐會提供簽章金鑰；伺服器有防火牆時需開放順豐推送
+				IP。未設定金鑰時推送一律拒收，貨態改由後台查詢更新。
+			</p>
+		</HelpNote>
 		<el-form-item label="推送接收網址">
 			<el-input :model-value="trackPushUrl" readonly />
 		</el-form-item>

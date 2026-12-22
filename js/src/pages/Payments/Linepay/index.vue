@@ -14,6 +14,7 @@ import { merge, pick } from 'lodash-es'
 import { computed, reactive, ref, toRaw, watch } from 'vue'
 
 import apiClient from '@/api'
+import HelpNote from '@/components/HelpNote.vue'
 import TrimmedInput from '@/components/TrimmedInput.vue'
 import { TFormData } from '@/pages/Payments/Linepay/Shared/types'
 import { SETTINGS_FORM_LABEL_WIDTH } from '@/utils/form'
@@ -203,13 +204,17 @@ const rules = reactive<FormRules<TFormData>>({
 			/>
 		</el-form-item>
 
-		<el-alert
-			title="LINE Pay 沒有付款通知（webhook）：顧客認證後會被導回本站完成扣款；若顧客中途關閉瀏覽器，系統約 5 分鐘後自動查詢補單（需 WP-Cron / Action Scheduler 正常運作），亦可在訂單頁使用「LINE Pay 重新查詢付款狀態（補單）」。"
-			type="info"
+		<HelpNote
 			class="mb-4"
-			:closable="false"
-			show-icon
-		/>
+			summary="沒有付款通知：顧客中途關閉瀏覽器時，系統約 5 分鐘後自動補單"
+		>
+			<p class="my-1">
+				LINE Pay
+				沒有付款通知（webhook）：顧客認證後會被導回本站完成扣款；若顧客中途關閉瀏覽器，系統約
+				5 分鐘後自動查詢補單（需 WP-Cron / Action Scheduler
+				正常運作），亦可在訂單頁使用「LINE Pay 重新查詢付款狀態（補單）」。
+			</p>
+		</HelpNote>
 
 		<el-form-item class="[&_.el-form-item\_\_content]:justify-center">
 			<el-button :loading="isSavePending" type="primary" @click="onSubmit"
