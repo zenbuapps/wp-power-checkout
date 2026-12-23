@@ -146,14 +146,16 @@ const rules = reactive<FormRules<TFormData>>({
 			<el-input v-model="form.bind_amount" class="w-full">
 				<template #suffix><span>NT$</span></template>
 			</el-input>
+			<HelpNote
+				class="mt-2"
+				summary="首期 0 元（例如免費試用）時，用來授權綁卡的金額"
+			>
+				<p class="mt-1 mb-0">
+					首期金額為
+					0（例如免費試用）時，會以此金額授權信用卡以完成約定，授權成功後立即取消授權，不會請款。
+				</p>
+			</HelpNote>
 		</el-form-item>
-		<el-alert
-			title="首期金額為 0（例如免費試用）時，會以此金額授權信用卡以完成約定，授權成功後立即取消授權，不會請款。"
-			type="info"
-			class="mb-4"
-			:closable="false"
-			show-icon
-		/>
 
 		<el-form-item label="沿用 woomp 舊信用卡 Token">
 			<el-switch
@@ -161,23 +163,23 @@ const rules = reactive<FormRules<TFormData>>({
 				active-value="yes"
 				inactive-value="no"
 			/>
+			<HelpNote
+				class="mt-2"
+				summary="從 woomp 移轉的訂閱可沿用舊信用卡 Token，顧客不必重新綁卡"
+			>
+				<p class="mt-1 mb-0">
+					開啟後，從 woomp 的 PAYUNi 定期定額移轉過來的訂閱，續扣時會沿用 woomp
+					已存的信用卡 Token，顧客不必重新綁卡。只會讀取 woomp
+					的資料，不會修改或刪除。
+				</p>
+				<p class="mt-2 mb-0">
+					既有訂閱要改由本付款方式續扣，請在訂閱編輯頁把付款方式改為本付款方式，或使用
+					WP-CLI：<code>wp power-checkout payuni-subscription migrate</code
+					>（預設只預覽，加 <code>--yes</code> 才會執行；需先停用 woomp 的
+					PAYUNi 定期定額）。
+				</p>
+			</HelpNote>
 		</el-form-item>
-		<HelpNote
-			class="mb-4"
-			summary="從 woomp 移轉的訂閱可沿用舊信用卡 Token，顧客不必重新綁卡"
-		>
-			<p class="mt-1 mb-0">
-				開啟後，從 woomp 的 PAYUNi 定期定額移轉過來的訂閱，續扣時會沿用 woomp
-				已存的信用卡 Token，顧客不必重新綁卡。只會讀取 woomp
-				的資料，不會修改或刪除。
-			</p>
-			<p class="mt-2 mb-0">
-				既有訂閱要改由本付款方式續扣，請在訂閱編輯頁把付款方式改為本付款方式，或使用
-				WP-CLI：<code>wp power-checkout payuni-subscription migrate</code
-				>（預設只預覽，加 <code>--yes</code> 才會執行；需先停用 woomp 的 PAYUNi
-				定期定額）。
-			</p>
-		</HelpNote>
 
 		<el-form-item class="[&_.el-form-item\_\_content]:justify-center">
 			<el-button :loading="isSavePending" type="primary" @click="onSubmit"
