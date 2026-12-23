@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { useMutation, useQuery } from '@tanstack/vue-query'
+import { ElLoading, ElNotification } from 'element-plus'
 import { computed, ref, onMounted, onUnmounted } from 'vue'
 
 import apiClient from '@/api'
@@ -84,16 +85,42 @@ function handleSubmit(e: Event) {
 	showDialog.value = true
 }
 
+/** 成功通知停留多久後重新整理（讓使用者看得到右下角通知） */
+const RELOAD_DELAY_MS = 1200
+
+/**
+ * 退款成功後：關閉對話框 → 顯示「更新中」→ 重新整理訂單頁（issue #116）
+ *
+ * - 成功通知由 API 攔截器統一彈出（後端回傳 message 時）；不再用 window.alert
+ * - 只有後端沒回 message（攔截器不會通知）時才補一則，確保畫面上剛好一則成功通知
+ */
+function reloadAfterRefund(message: unknown, fallback: string) {
+	if (!message) {
+		ElNotification({
+			title: '成功',
+			message: fallback,
+			position: 'bottom-right',
+			type: 'success',
+		})
+	}
+
+	showDialog.value = false
+	ElLoading.service({
+		lock: true,
+		text: '退款完成，正在重新整理訂單…',
+		background: 'rgba(255, 255, 255, 0.6)',
+	})
+	window.setTimeout(() => window.location.reload(), RELOAD_DELAY_MS)
+}
+
 const { mutateAsync: refundManual, isPending: isPendingManual } = useMutation({
 	mutationFn: async () => {
 		return apiClient.post('refund/manual', {
 			order_id: order.id,
 		})
 	},
-	onSuccess(data) {
-		// eslint-disable-next-line no-alert
-		window.alert(`${data?.data?.message || '手動退款成功'}，即將刷新頁面`)
-		window.location.reload()
+	onSuccess(response) {
+		reloadAfterRefund(response?.data?.message, '手動退款成功')
 	},
 })
 
@@ -107,10 +134,8 @@ const { mutateAsync: refund, isPending } = useMutation({
 			order_id: order.id,
 		})
 	},
-	onSuccess(data) {
-		// eslint-disable-next-line no-alert
-		window.alert(`${data?.data?.message || '退款成功'}，即將刷新頁面`)
-		window.location.reload()
+	onSuccess(response) {
+		reloadAfterRefund(response?.data?.message, '退款成功')
 	},
 	onError(error) {
 		// interceptor 已彈出錯誤通知；此處僅針對 UNSUPPORTED 補一塊

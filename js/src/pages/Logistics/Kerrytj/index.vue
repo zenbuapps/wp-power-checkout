@@ -313,13 +313,13 @@ const rules = reactive<FormRules<TFormData>>({
 
 		<el-form-item label="測試連線">
 			<div class="flex flex-col gap-y-2 w-full">
-				<div class="flex items-center gap-x-2">
+				<div>
 					<el-button :loading="isPingPending" @click="ping()">
 						測試連線
 					</el-button>
-					<span class="text-xs text-gray-500"
-						>使用「已儲存」的帳號密碼驗證（不建立、不修改任何託運單）</span
-					>
+				</div>
+				<div class="text-xs leading-5 text-gray-500">
+					使用「已儲存」的帳號密碼驗證（不建立、不修改任何託運單）
 				</div>
 				<el-alert
 					v-if="pingResult"
@@ -338,7 +338,10 @@ const rules = reactive<FormRules<TFormData>>({
 			</div>
 		</el-form-item>
 
-		<el-divider>寄件人（建單寄件人 / 退貨收件人）</el-divider>
+		<el-divider>寄件人</el-divider>
+		<div class="-mt-2 mb-4 text-center text-xs leading-5 text-gray-500">
+			建單時作為寄件人，退貨取件時作為收件人
+		</div>
 
 		<el-form-item prop="sender_name">
 			<template #label>

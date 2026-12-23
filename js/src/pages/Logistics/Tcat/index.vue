@@ -292,13 +292,13 @@ const rules = reactive<FormRules<TFormData>>({
 
 		<el-form-item label="測試連線">
 			<div class="flex flex-col gap-y-2 w-full">
-				<div class="flex items-center gap-x-2">
+				<div>
 					<el-button :loading="isPingPending" @click="ping()">
 						測試連線
 					</el-button>
-					<span class="text-xs text-gray-500"
-						>使用「已儲存」的設定查詢寄件地址郵號</span
-					>
+				</div>
+				<div class="text-xs leading-5 text-gray-500">
+					使用「已儲存」的設定查詢寄件地址郵號
 				</div>
 				<el-alert
 					v-if="pingResult"
