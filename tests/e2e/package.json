@@ -20,6 +20,7 @@
     "cross-spawn": "7.1.1",
     "fast-xml-builder@<1.1.7": "1.1.7",
     "fast-xml-parser@>=5.0.0 <5.12.1": "5.12.1",
+    "http-cache-semantics@<4.3.0": "4.3.0",
     "js-yaml@>=3.0.0 <3.15.2": "3.15.2",
     "path-to-regexp@<0.1.13": "0.1.13",
     "proxy-addr@>=2.0.0 <2.0.8": "2.0.8",
