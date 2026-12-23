@@ -36,6 +36,7 @@
 	},
 	"require": {
 		"j7-dev/wp-utils": "^0.3",
+		"j7-dev/wp-plugin-trait": "^0.2.23",
 		"giggsey/libphonenumber-for-php-lite": "^9.0"
 	},
 	"require-dev": {
