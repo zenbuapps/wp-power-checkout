@@ -1,16 +1,20 @@
 name: Release
 
 on:
-  push:
-    tags:
-      - 'v*'
+  # 只在手動觸發時執行（rel1223 事故：tag push 觸發後覆蓋了人工上傳並驗證過的 release asset）
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '要建置的既有 tag（例如 v1.2.3）'
+        required: true
+        type: string
 
 permissions:
   contents: write
 
 # 同一 tag 觸發的多次 workflow 不互相取消（避免半途中斷導致 Release 狀態不一致）
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.tag }}
   cancel-in-progress: false
 
 jobs:
@@ -21,12 +25,34 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+
+      - name: 檢查 tag 存在且尚無 release（不覆蓋既有 release / asset）
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::tag 格式需為 vX.Y.Z"
+            exit 1
+          fi
+          if ! git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null; then
+            echo "::error::tag $TAG 不存在，請先建立 tag"
+            exit 1
+          fi
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::$TAG 已有 release（含 draft），為避免覆蓋已驗證的 asset，本 workflow 不處理既有 release"
+            exit 1
+          fi
 
       - name: 解析版本號
         id: version
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
           # 從 tag 取版本號（去掉 v 前綴）
-          TAG="${GITHUB_REF_NAME}"
+          TAG="$INPUT_TAG"
           VERSION="${TAG#v}"
           echo "tag=$TAG" >> $GITHUB_OUTPUT
           echo "version=$VERSION" >> $GITHUB_OUTPUT
@@ -126,4 +152,6 @@ jobs:
           tag_name: ${{ steps.version.outputs.tag }}
           name: ${{ steps.version.outputs.tag }}
           generate_release_notes: true
+          draft: true
+          overwrite_files: false
           files: ${{ steps.package.outputs.zip_path }}
