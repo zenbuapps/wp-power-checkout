@@ -334,9 +334,9 @@ const rules = reactive<FormRules<TFormData>>({
 
 		<el-form-item label="付款通知網址">
 			<el-input :model-value="apnUrl" readonly />
-			<small class="text-gray-500"
-				>複製上方網址，貼到黑貓PAY 後台「APN-主動發送訊息網址」並儲存。請確認黑貓PAY 可從外部連到本站。</small
-			>
+			<p class="mt-1 mb-0 text-sm leading-relaxed text-gray-600">
+				複製上方網址，貼到黑貓PAY 後台「APN-主動發送訊息網址」並儲存。請確認黑貓PAY 可從外部連到本站。
+			</p>
 		</el-form-item>
 
 		<el-form-item class="[&_.el-form-item\_\_content]:justify-center">
