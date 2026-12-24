@@ -1,5 +1,5 @@
 <script lang="ts" setup>
-import { Back, InfoFilled, WarningFilled } from '@element-plus/icons-vue'
+import { ArrowRight, Back, InfoFilled, WarningFilled } from '@element-plus/icons-vue'
 import { computed, reactive, ref, toRaw, watch } from 'vue'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/vue-query'
 import apiClient from '@/api'
@@ -374,19 +374,18 @@ const webhookEvents = [
             <p class="my-1">※ 找不到「開發者管理」或設定處，請聯絡 SHOPLINE Payments 窗口。</p>
         </HelpNote>
 
-        <details class="mb-4 rounded border border-gray-200 px-3 py-2 text-sm leading-relaxed">
-            <summary class="cursor-pointer font-medium">看後台截圖：特店 ID、金鑰和付款通知</summary>
-            <ol class="pl-5 mt-3 mb-0 list-decimal">
+        <HelpNote class="mb-4" summary="看後台截圖：特店 ID、金鑰和付款通知">
+            <ol class="pl-5 mt-2 mb-0 list-decimal">
                 <li v-for="{ src, caption } in credentialScreenshots" :key="src" class="mb-3">
                     <figure class="m-0">
                         <figcaption class="mb-1">{{ caption }}</figcaption>
                         <a :href="src" target="_blank" rel="noopener noreferrer" :aria-label="`另開大圖：${caption}`">
-                            <img :src="src" :alt="caption" width="1200" height="628" loading="lazy" class="block max-w-full h-auto rounded border border-gray-200" />
+                            <img :src="src" :alt="caption" width="1200" height="628" loading="lazy" class="block max-w-full h-auto rounded border border-solid border-gray-200" />
                         </a>
                     </figure>
                 </li>
             </ol>
-        </details>
+        </HelpNote>
 
         <el-form-item :required="!isTestMode" prop="merchantId">
             <template #label>
@@ -421,8 +420,11 @@ const webhookEvents = [
             <p>
                 通知網址（Webhook URL）：<code class="break-all">{{ apiUrl }}/power-checkout/slp/webhook</code>
             </p>
-            <details class="text-sm text-gray-500">
-                <summary class="cursor-pointer">工程師用：通知事件代碼（預設全開，通常不用設定）</summary>
+            <details class="group text-sm text-gray-500">
+                <summary class="inline-flex items-center gap-1 cursor-pointer list-none [&::-webkit-details-marker]:hidden">
+                    <el-icon class="transition-transform duration-200 group-open:rotate-90 motion-reduce:transition-none"><ArrowRight /></el-icon>
+                    工程師用：通知事件代碼（預設全開，通常不用設定）
+                </summary>
                 <p class="flex flex-wrap gap-1 mt-2">
                     <code v-for="event in webhookEvents" :key="event">{{ event }}</code>
                 </p>
@@ -501,16 +503,13 @@ const webhookEvents = [
             </el-checkbox-group>
         </el-form-item>
 
-        <details
-                class="mb-4 rounded border border-gray-200 px-3 py-2 text-sm leading-relaxed"
-        >
-            <summary class="cursor-pointer font-medium">為什麼結帳時沒有分期選項？</summary>
-            <ol class="pl-5 mt-2 mb-0 list-decimal">
+        <HelpNote class="mb-4" summary="為什麼結帳時沒有分期選項？">
+            <ol class="pl-4 my-1 list-decimal">
                 <li>確認上方「允許的付款方式」已勾選要提供的信用卡或中租分期，並選好要提供的期數後儲存。</li>
                 <li>仍未顯示時，請提供此處使用的特店 ID 給 SHOPLINE Payments 窗口，確認該特店已開通對應的分期服務和期數。</li>
                 <li>確認開通後，以符合分期條件的訂單金額重新測試前台結帳。</li>
             </ol>
-        </details>
+        </HelpNote>
 
         <el-form-item class="[&_.el-form-item\_\_content]:justify-center">
             <el-button :loading="isSavePending" type="primary" @click="onSubmit"

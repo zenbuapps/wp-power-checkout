@@ -7,6 +7,7 @@ import { computed, reactive, ref, toRaw, watch } from 'vue'
 
 import apiClient from '@/api'
 import Checkbox from '@/components/Checkbox/index.vue'
+import HelpNote from '@/components/HelpNote.vue'
 import TrimmedInput from '@/components/TrimmedInput.vue'
 import { env } from '@/index'
 import {
@@ -226,14 +227,11 @@ const rules = reactive<FormRules<TFormData>>({
 			/>
 		</el-form-item>
 
-		<el-alert
+		<HelpNote
 			v-if="!isTestMode"
-			type="info"
 			class="mb-4"
-			:closable="false"
-			show-icon
+			summary="取得方式：到綠界廠商後台複製金流的特店編號、HashKey、HashIV"
 		>
-			<template #title>取得方式：</template>
 			<ol class="pl-4 my-1 list-decimal">
 				<li>
 					登入
@@ -250,7 +248,7 @@ const rules = reactive<FormRules<TFormData>>({
 			<p class="my-1">
 				※ 發票、物流用的是另一組金鑰，別貼錯。找不到請問綠界客服。
 			</p>
-		</el-alert>
+		</HelpNote>
 
 		<el-form-item :required="!isTestMode" prop="merchantId">
 			<template #label>

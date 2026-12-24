@@ -6,6 +6,7 @@ import { merge, pick } from 'lodash-es'
 import { computed, reactive, ref, toRaw, watch } from 'vue'
 
 import apiClient from '@/api'
+import HelpNote from '@/components/HelpNote.vue'
 import TrimmedInput from '@/components/TrimmedInput.vue'
 import { env } from '@/index'
 import {
@@ -284,14 +285,11 @@ const rules = reactive<FormRules<TFormData>>({
 			/>
 		</el-form-item>
 
-		<el-alert
+		<HelpNote
 			v-if="!isTestMode"
-			type="info"
 			class="mb-4"
-			:closable="false"
-			show-icon
+			summary="取得方式：向 PayNow 申請串接金鑰，再把公鑰、私鑰貼到下方"
 		>
-			<template #title>取得方式：</template>
 			<ol class="pl-4 my-1 list-decimal">
 				<li>
 					到
@@ -305,7 +303,7 @@ const rules = reactive<FormRules<TFormData>>({
 				</li>
 				<li>把 PayNow 提供的公鑰、私鑰貼到下方</li>
 			</ol>
-		</el-alert>
+		</HelpNote>
 
 		<el-form-item
 			:required="!isTestMode"

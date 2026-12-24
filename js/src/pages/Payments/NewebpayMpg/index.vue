@@ -7,6 +7,7 @@ import { computed, reactive, ref, toRaw, watch } from 'vue'
 
 import apiClient from '@/api'
 import Checkbox from '@/components/Checkbox/index.vue'
+import HelpNote from '@/components/HelpNote.vue'
 import TrimmedInput from '@/components/TrimmedInput.vue'
 import { env } from '@/index'
 import { ENewebpayMpgPaymentMethod } from '@/pages/Payments/NewebpayMpg/Shared/enums'
@@ -309,14 +310,11 @@ const rules = reactive<FormRules<TFormData>>({
 			/>
 		</el-form-item>
 
-		<el-alert
+		<HelpNote
 			v-if="!isTestMode"
-			type="info"
 			class="mb-4"
-			:closable="false"
-			show-icon
+			summary="取得方式：到藍新金流商店管理複製商店代號、HashKey、HashIV"
 		>
-			<template #title>取得方式：</template>
 			<ol class="pl-4 my-1 list-decimal">
 				<li>
 					登入<a
@@ -329,7 +327,7 @@ const rules = reactive<FormRules<TFormData>>({
 				<li>點「會員中心 &gt; 商店管理」，在商店那一列點「詳細資料」</li>
 				<li>複製商店代號，及「API 串接金鑰」的 HashKey、HashIV，貼到下方</li>
 			</ol>
-		</el-alert>
+		</HelpNote>
 
 		<el-form-item prop="version">
 			<template #label>
