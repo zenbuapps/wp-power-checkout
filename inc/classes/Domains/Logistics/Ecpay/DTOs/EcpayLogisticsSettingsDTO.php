@@ -60,7 +60,7 @@ final class EcpayLogisticsSettingsDTO extends BaseSettingsDTO {
 	public string $method_title = '綠界 ECPay 全方位物流';
 
 	/** @var string $method_description 後台描述 */
-	public string $method_description = '綠界 ECPay 全方位物流 v2（AllInOne，AES-128-CBC），B2C / C2C 帳號切換，超商取貨 + 宅配。';
+	public string $method_description = '綠界 ECPay 全方位物流，7-11 / 全家 / 萊爾富超商取貨與宅配，B2C / C2C 帳號皆可。';
 
 	// endregion 基礎通用欄位
 

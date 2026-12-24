@@ -47,7 +47,7 @@ final class EcpgSettingsDTO extends BaseSettingsDTO {
 	public string $method_title = '綠界 ECPay 站內付（不跳轉）';
 
 	/** @var string $method_description 後台描述 */
-	public string $method_description = '綠界 ECPay 站內付 2.0，內嵌式信用卡收單，AES-128-CBC 加密，雙 Domain（ecpg / ecpayment）';
+	public string $method_description = '綠界 ECPay 站內付 2.0，內嵌式信用卡收單，不跳轉即完成付款（含 3D 驗證）';
 
 	/** @var string 前台顯示付款方式按鈕文字 */
 	public string $orderButtonText = '確認付款';

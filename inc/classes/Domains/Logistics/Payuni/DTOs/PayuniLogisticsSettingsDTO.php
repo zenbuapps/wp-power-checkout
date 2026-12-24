@@ -47,7 +47,7 @@ final class PayuniLogisticsSettingsDTO extends BaseSettingsDTO {
 	public string $method_title = 'PAYUNi 統一金流物流';
 
 	/** @var string $method_description 後台描述 */
-	public string $method_description = 'PAYUNi 統一金流物流（AES-256-GCM），7-ELEVEN 超商取貨 + 黑貓宅配，B2C / C2C 店到店。';
+	public string $method_description = 'PAYUNi 統一金流物流，7-ELEVEN 超商取貨與黑貓宅配，B2C / C2C 店到店。';
 
 	// endregion 基礎通用欄位
 

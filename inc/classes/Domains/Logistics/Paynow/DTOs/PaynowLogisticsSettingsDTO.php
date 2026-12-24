@@ -59,7 +59,7 @@ final class PaynowLogisticsSettingsDTO extends BaseSettingsDTO {
 	public string $method_title = 'PayNow 立吉富物流';
 
 	/** @var string $method_description 後台描述 */
-	public string $method_description = 'PayNow 立吉富物流（TripleDES），超商取貨 + 黑貓宅配，後台手動建單。';
+	public string $method_description = 'PayNow 立吉富物流，超商取貨與黑貓宅配，後台手動建單。';
 
 	// endregion 基礎通用欄位
 
