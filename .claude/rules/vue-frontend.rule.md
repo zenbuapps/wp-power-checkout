@@ -81,6 +81,10 @@ const nonce = window.power_checkout_data.env.NONCE
 
 Available env values: `SITE_URL`, `API_URL`, `CURRENT_USER_ID`, `CURRENT_POST_ID`, `PERMALINK`, `APP_NAME`, `KEBAB`, `SNAKE`, `NONCE`, `APP1_SELECTOR`
 
+## URLs the merchant pastes elsewhere
+
+Webhook / notify URLs shown on settings pages use `components/CopyableUrl.vue` (readonly monospace input + 「複製」 button, description in the default slot below; `utils/clipboard.ts` falls back to `execCommand('copy')` on non-https admins). Do not print them in `<code>`. The URL must be visible while the provider is disabled: `GET /settings/{id}` adds `track_push_url` (sf_express) / default `notify_url` (payuni_logistics) to the disabled-provider response without writing `wp_options` (issue #138).
+
 ## API Client
 
 Use the centralized `apiClient` from `@/api/index.ts`:

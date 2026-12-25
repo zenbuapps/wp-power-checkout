@@ -6,6 +6,7 @@ import { merge, pick } from 'lodash-es'
 import { computed, reactive, ref, toRaw, watch } from 'vue'
 
 import apiClient from '@/api'
+import CopyableUrl from '@/components/CopyableUrl.vue'
 import HelpNote from '@/components/HelpNote.vue'
 import PayuniCredentialsGuide from '@/components/PayuniCredentialsGuide.vue'
 import TrimmedInput from '@/components/TrimmedInput.vue'
@@ -319,24 +320,14 @@ const rules = computed<FormRules<TFormData>>(() => {
 
 		<el-divider>API 設定</el-divider>
 
-		<template v-if="notifyUrl">
-			<HelpNote
-				class="mb-4"
-				summary="把下方貨態通知網址貼到 PAYUNi 商家後台，才收得到物流進度"
-			>
-				<p class="my-1">
-					在 PAYUNi 商家後台點「物流中心 →
-					物流設定」，選擇商店及要設定的配送方式，將下方網址貼到貨態通知（Notify
-					URL）欄位後儲存。PAYUNi 才能把物流進度傳回本站。
-				</p>
-			</HelpNote>
-			<!-- #105：網址要一直看得到、可複製，不收進說明 -->
-			<el-form-item label="貨態通知網址">
-				<code class="break-all select-all leading-relaxed">{{
-					notifyUrl
-				}}</code>
-			</el-form-item>
-		</template>
+		<!-- #105：網址要一直看得到、可複製，不收進說明 -->
+		<el-form-item v-if="notifyUrl" label="貨態通知網址">
+			<CopyableUrl :url="notifyUrl" label="貨態通知網址">
+				複製上方網址，到 PAYUNi 商家後台點「物流中心 →
+				物流設定」，選擇商店及要設定的配送方式，貼到貨態通知（Notify
+				URL）欄位後儲存。PAYUNi 才能把物流進度傳回本站。
+			</CopyableUrl>
+		</el-form-item>
 
 		<el-form-item
 			:class="{

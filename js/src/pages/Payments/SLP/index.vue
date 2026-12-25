@@ -9,6 +9,7 @@ import { PAYMENT_METHODS, TFormData } from '@/pages/Payments/SLP/Shared/types'
 import { EPaymentMethods } from '@/pages/Payments/SLP/Shared/enums'
 import Checkbox from '@/components/Checkbox/index.vue'
 import TrimmedInput from '@/components/TrimmedInput.vue'
+import CopyableUrl from '@/components/CopyableUrl.vue'
 import HelpNote from '@/components/HelpNote.vue'
 import { env } from '@/index'
 import merchantIdGuide from '../../../../../docs/images/slp-setup/merchant-id.jpg'
@@ -18,7 +19,7 @@ import webhookSignKeyGuide from '../../../../../docs/images/slp-setup/webhook-si
 import { SETTINGS_FORM_LABEL_WIDTH } from '@/utils/form'
 
 const gatewayId = 'shopline_payment_redirect'
-const apiUrl = env.API_URL
+const webhookUrl = `${env.API_URL}/power-checkout/slp/webhook`
 const isLocal = env.IS_LOCAL
 
 const credentialScreenshots = [
@@ -414,18 +415,20 @@ const webhookEvents = [
                 :required="!isTestMode"
                 prop="signKey"
                 label="Sign Key"
-                class="[&_p]:text-sm [&_p]:text-gray-500 [&_p]:mb-2 [&_p]:mt-0"
         >
-            <TrimmedInput class="mb-4" v-model="form.signKey" clearable />
-            <p>
-                通知網址（Webhook URL）：<code class="break-all">{{ apiUrl }}/power-checkout/slp/webhook</code>
-            </p>
-            <details class="group text-sm text-gray-500">
+            <TrimmedInput v-model="form.signKey" clearable />
+        </el-form-item>
+
+        <el-form-item label="通知網址（Webhook）">
+            <CopyableUrl :url="webhookUrl" label="通知網址（Webhook）">
+                複製上方網址，貼到 SHOPLINE Payments 後台「Webhook 管理 → 新增 Webhook」並儲存，就能取得上方的 Sign Key。
+            </CopyableUrl>
+            <details class="group mt-2 text-sm text-gray-500">
                 <summary class="inline-flex items-center gap-1 cursor-pointer list-none [&::-webkit-details-marker]:hidden">
                     <el-icon class="transition-transform duration-200 group-open:rotate-90 motion-reduce:transition-none"><ArrowRight /></el-icon>
                     工程師用：通知事件代碼（預設全開，通常不用設定）
                 </summary>
-                <p class="flex flex-wrap gap-1 mt-2">
+                <p class="flex flex-wrap gap-1 mt-2 mb-2">
                     <code v-for="event in webhookEvents" :key="event">{{ event }}</code>
                 </p>
             </details>
