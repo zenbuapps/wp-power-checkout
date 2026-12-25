@@ -121,7 +121,7 @@
 		"antd": "5.26.1",
 		"antd-img-crop": "4.25.0",
 		"antd-style": "^3.7.1",
-		"axios": "^1.21.0",
+		"axios": "^1.22.0",
 		"dayjs": "1.11.13",
 		"element-plus": "^2.11.2",
 		"immer": "^10.1.1",
