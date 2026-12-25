@@ -1,11 +1,10 @@
 <script lang="ts" setup>
-import { computed, ref } from 'vue'
 import { Setting } from '@element-plus/icons-vue'
-import { useMutation, useQueryClient } from '@tanstack/vue-query'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { TProvider } from '../types'
-import apiClient from '@/api'
+import BreakableTitle from '@/components/BreakableTitle.vue'
+import ProviderStatusSwitch from '@/components/ProviderStatusSwitch.vue'
 import { ROUTER_MAPPER } from '@/router'
 import { resolveSettingsRoute } from '@/utils/settings-route'
 
@@ -14,31 +13,6 @@ const props = withDefaults(defineProps<TProvider>(), {
     icon: '',
     enabled: 'yes',
 })
-
-const isEnabled = ref<boolean>(props.enabled === 'yes')
-
-const statusText = computed(() => (isEnabled.value ? '已啟用' : '已停用'))
-
-const queryClient = useQueryClient()
-
-const { mutateAsync: toggleGateway, isPending } = useMutation({
-    mutationFn: async () => {
-        return apiClient.post(`settings/${props.id}/toggle`)
-    },
-    onSuccess() {
-        queryClient.invalidateQueries({ queryKey: ['settings'] })
-    },
-})
-
-// 當 switch 改變時觸發 mutation
-const handleChange: () => Promise<boolean> = async () => {
-    try {
-        await toggleGateway()
-        return true // 成功 → 允許切換
-    } catch (e) {
-        return false // 失敗 → 阻止切換
-    }
-}
 
 const router = useRouter()
 
@@ -75,7 +49,7 @@ const openSettings = () => {
             <div class="flex-1 min-w-0">
                 <!-- #79：16px + leading-snug（1.375），兩行標題不疊字；對齊 zenbu-site-2.0 LoginProviderCard（text-base font-semibold） -->
                 <h5 class="text-gray-900 font-semibold text-base m-0 leading-snug">
-                    {{ method_title }}
+                    <BreakableTitle :title="method_title" />
                 </h5>
             </div>
         </div>
@@ -87,16 +61,7 @@ const openSettings = () => {
         <template #footer>
             <!-- #80：不論啟用與否都有帶文字的「設定」按鈕（不改啟用狀態）；狀態文字中文且等寬，切換時不位移 -->
             <div class="flex justify-between items-center gap-x-3">
-                <div class="flex items-center gap-x-2">
-                    <el-switch
-                            v-model="isEnabled"
-                            :aria-label="`${method_title}：${statusText}`"
-                            :before-change="handleChange"
-                            :loading="isPending"
-                            size="small"
-                    />
-                    <span class="pc-card-status text-sm text-gray-600 whitespace-nowrap">{{ statusText }}</span>
-                </div>
+                <ProviderStatusSwitch :id="id" :title="method_title" :enabled="enabled" />
                 <el-button
                         :icon="Setting"
                         class="pc-card-settings"

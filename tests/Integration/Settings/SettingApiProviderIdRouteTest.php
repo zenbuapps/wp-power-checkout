@@ -147,4 +147,19 @@ final class SettingApiProviderIdRouteTest extends TestCase {
 		$this->assertIsArray( $payload['data'] ?? null );
 		$this->assertSame( 'route', $payload['data']['marker'] ?? null, '應回傳路由上的 provider 設定' );
 	}
+
+	/** 設定頁切換啟用後再儲存表單（表單不含 enabled），啟用狀態不變（issue #136） */
+	public function test_切換啟用後儲存表單不改回啟用狀態(): void {
+		\update_option( 'woocommerce_hct_logistics_settings', [ 'enabled' => 'no' ] );
+
+		\rest_do_request( new \WP_REST_Request( 'POST', '/power-checkout/v1/settings/hct_logistics/toggle' ) );
+		$save = new \WP_REST_Request( 'POST', '/power-checkout/v1/settings/hct_logistics' );
+		$save->set_header( 'Content-Type', 'application/json' );
+		$save->set_body( (string) \wp_json_encode( [ 'title' => '新竹' ] ) );
+		\rest_do_request( $save );
+
+		$option = \get_option( 'woocommerce_hct_logistics_settings' );
+		$this->assertSame( 'yes', $option['enabled'] );
+		$this->assertSame( '新竹', $option['title'] );
+	}
 }

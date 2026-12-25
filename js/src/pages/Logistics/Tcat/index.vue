@@ -90,6 +90,7 @@ const { mutate: save, isPending: isSavePending } = useMutation({
 const pingResult = ref<TPingResult | null>(null)
 
 const { mutate: ping, isPending: isPingPending } = useMutation({
+	scope: { id: 'ping' }, // 測試連線可能較久，不跟儲存 / 啟用切換排同一隊
 	mutationFn: async () =>
 		await apiClient.post<{ code: string; message: string; data: TPingResult }>(
 			`logistics/${gatewayId}/ping`
