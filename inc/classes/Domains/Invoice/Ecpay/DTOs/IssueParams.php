@@ -26,6 +26,8 @@ namespace J7\PowerCheckout\Domains\Invoice\Ecpay\DTOs;
 use J7\PowerCheckout\Domains\Invoice\Ecpay\Shared\Enums\ECarrierType;
 use J7\PowerCheckout\Domains\Invoice\Ecpay\Shared\Enums\ETaxType;
 use J7\PowerCheckout\Domains\Invoice\Shared\DTOs\InvoiceParams;
+use J7\PowerCheckout\Domains\Invoice\Shared\DTOs\InvoiceTaxBreakdown;
+use J7\PowerCheckout\Domains\Invoice\Shared\DTOs\InvoiceTaxSettingsDTO;
 use J7\PowerCheckout\Domains\Invoice\Shared\Enums\EIndividual;
 use J7\PowerCheckout\Domains\Invoice\Shared\Enums\EInvoiceType;
 use J7\PowerCheckout\Domains\Invoice\Shared\Helpers\MetaKeys;
@@ -87,7 +89,7 @@ final class IssueParams extends DTO {
 	/** @var string 發票類型 '07'=一般 '08'=特種 */
 	public string $InvType = '07';
 
-	// 以下欄位只有公司發票的特定課稅別才會設定；未設定時 to_array() 不會輸出
+	// 以下欄位只有特定課稅別才會設定；未設定時 to_array() 不會輸出
 
 	/** @var int 特種稅額類別，TaxType='3'（免稅）時為 8 */
 	public int $SpecialTaxType;
@@ -115,6 +117,26 @@ final class IssueParams extends DTO {
 	 * @return self
 	 */
 	public static function from_order( \WC_Order $order, string $merchant_id ): self {
+		$invoice_args = self::resolve_invoice_args( $order );
+		$is_company   = !empty( $invoice_args['CustomerIdentifier'] );
+		$breakdown    = InvoiceTaxBreakdown::for_item_tax_setting( $order );
+
+		// 公司發票、或「商品課稅別」開啟且含免稅／零稅率商品時，依課稅別組明細；其他送出的資料維持不變
+		if ($is_company || $breakdown) {
+			$args = self::resolve_tax_args( $breakdown ?? InvoiceTaxBreakdown::from_item_meta( $order ) );
+			if ($breakdown?->has_zero_rated()) {
+				$zero_tax                  = InvoiceTaxSettingsDTO::get_zero_tax_params( $order );
+				$args['ClearanceMark']     = $zero_tax['clearance_mark'];
+				$args['ZeroTaxRateReason'] = $zero_tax['zero_tax_rate_reason'];
+			}
+			if ($is_company) {
+				$args = self::resolve_company_args( $order, $args );
+			}
+			return new self(
+				\wp_parse_args( $args, \wp_parse_args( $invoice_args, self::get_base_args( $order, $merchant_id ) ) )
+			);
+		}
+
 		$sales_amount = 0;
 		$items        = [];
 		$seq          = 1;
@@ -154,15 +176,6 @@ final class IssueParams extends DTO {
 				'ItemTaxType' => self::map_tax_type( $item )->value,
 				'ItemAmount'  => $total,
 			];
-		}
-
-		$invoice_args = self::resolve_invoice_args( $order );
-		// 公司發票的課稅別與明細另外處理，其他類型送出的資料維持不變
-		if (!empty( $invoice_args['CustomerIdentifier'] )) {
-			$company_args = self::resolve_company_args( $order, $items );
-			return new self(
-				\wp_parse_args( $company_args, \wp_parse_args( $invoice_args, self::get_base_args( $order, $merchant_id ) ) )
-			);
 		}
 
 		// 確保 SalesAmount 與 Items 加總一致（綠界要求加總相符），以訂單總額為準微調尾差
@@ -209,51 +222,50 @@ final class IssueParams extends DTO {
 	}
 
 	/**
-	 * 公司發票的地址、課稅別、明細與總額
+	 * 課稅別、明細與總額
 	 *
 	 * 總額一定等於訂單總額，明細加總等於總額；稅額由綠界依課稅別計算。
 	 *
-	 * @param \WC_Order                        $order 訂單
-	 * @param array<int, array<string, mixed>> $items 依訂單項目組出的明細（尚未處理尾差）
+	 * @param InvoiceTaxBreakdown $breakdown 依課稅別拆分的明細
 	 *
 	 * @return array<string, mixed>
 	 */
-	private static function resolve_company_args( \WC_Order $order, array $items ): array {
-		$items       = self::allocate_discount_by_tax_type( $order, $items );
-		$order_total = (int) \round( (float) $order->get_total() );
-		$diff        = $order_total - (int) \array_sum( \array_column( $items, 'ItemAmount' ) );
-
-		// 尾差（外加的營業稅、四捨五入）屬於應稅商品，優先併入最後一筆應稅明細
-		if ($items && $diff) {
-			$taxable_keys                  = \array_keys( \array_column( $items, 'ItemTaxType' ), ETaxType::TAXABLE->value, true );
-			$index                         = $taxable_keys ? \end( $taxable_keys ) : \count( $items ) - 1;
-			$items[ $index ]['ItemAmount'] = (int) $items[ $index ]['ItemAmount'] + $diff;
-		}
-
-		$amounts = [];
-		foreach ( $items as $index => $item ) {
+	private static function resolve_tax_args( InvoiceTaxBreakdown $breakdown ): array {
+		$items = [];
+		foreach ( $breakdown->lines as $index => $line ) {
 			// 綠界規定單價 × 數量 = 合計，除不盡時單價帶小數（最多 7 位）
-			$price                        = (int) $item['ItemAmount'] / \max( 1, (int) $item['ItemCount'] );
-			$items[ $index ]['ItemPrice'] = \is_int( $price ) ? $price : \round( $price, 7 );
-			$items[ $index ]['ItemSeq']   = $index + 1;
-
-			$type             = (string) $item['ItemTaxType'];
-			$amounts[ $type ] = ( $amounts[ $type ] ?? 0 ) + (int) $item['ItemAmount'];
+			$price   = $line['amount'] / \max( 1, $line['quantity'] );
+			$items[] = [
+				'ItemSeq'     => $index + 1,
+				'ItemName'    => $line['name'],
+				'ItemCount'   => $line['quantity'],
+				'ItemWord'    => '件',
+				'ItemPrice'   => \is_int( $price ) ? $price : \round( $price, 7 ),
+				'ItemTaxType' => (string) $line['tax_type'],
+				'ItemAmount'  => $line['amount'],
+			];
 		}
 
-		$tax_types = \array_map( 'strval', \array_keys( \array_filter( $amounts ) ) );
-		$args      = [
-			'SalesAmount' => $order_total,
+		$args = [
+			'SalesAmount' => $breakdown->total,
 			'Items'       => $items,
-			'TaxType'     => match (\count( $tax_types )) {
-				0       => ETaxType::TAXABLE->value,
-				1       => $tax_types[0],
-				default => ETaxType::MIXED->value,
-			},
+			'TaxType'     => (string) $breakdown->get_tax_type()->value,
 		];
 		if (ETaxType::EXEMPT->value === $args['TaxType']) {
 			$args['SpecialTaxType'] = 8;
 		}
+		return $args;
+	}
+
+	/**
+	 * 公司發票的地址與參數調整
+	 *
+	 * @param \WC_Order            $order 訂單
+	 * @param array<string, mixed> $args  課稅別、明細與總額
+	 *
+	 * @return array<string, mixed>
+	 */
+	private static function resolve_company_args( \WC_Order $order, array $args ): array {
 		if (!\trim( OrderUtils::get_full_address( $order ) )) {
 			$args['CustomerAddr'] = self::EMPTY_ADDRESS;
 		}
@@ -262,7 +274,7 @@ final class IssueParams extends DTO {
 		 * 調整綠界公司發票的開立參數
 		 *
 		 * 含零稅率商品時綠界要求 ClearanceMark（通關方式）與 ZeroTaxRateReason（零稅率原因），
-		 * 屬於商家的申報內容，外掛不代為猜測，由此 filter 補上。
+		 * 屬於商家的申報內容，外掛不代為猜測。設定「商品課稅別」開啟時由設定頁帶入，關閉時由此 filter 補上。
 		 *
 		 * @param array<string, mixed> $args  開立參數
 		 * @param \WC_Order            $order 訂單
@@ -270,59 +282,6 @@ final class IssueParams extends DTO {
 		$filtered = \apply_filters( 'power_checkout_ecpay_company_invoice_params', $args, $order );
 
 		return \is_array( $filtered ) ? $filtered : $args;
-	}
-
-	/**
-	 * 訂單含免稅 / 零稅率商品時，把折價券依商品課稅別分攤
-	 *
-	 * 折價券本身沒有課稅別，直接當成應稅會讓全免稅訂單變成混合稅別，也會算錯混合稅別的稅額。
-	 *
-	 * @param \WC_Order                        $order 訂單
-	 * @param array<int, array<string, mixed>> $items 明細
-	 *
-	 * @return array<int, array<string, mixed>>
-	 */
-	private static function allocate_discount_by_tax_type( \WC_Order $order, array $items ): array {
-		$has_non_taxable = (bool) \array_filter(
-			$items,
-			static fn( array $item ): bool => (int) $item['ItemAmount'] > 0 && ETaxType::TAXABLE->value !== $item['ItemTaxType']
-		);
-		if (!$has_non_taxable) {
-			return $items;
-		}
-
-		$discounts = [];
-		foreach ( $order->get_items() as $item ) {
-			if (!$item instanceof \WC_Order_Item_Product) {
-				continue;
-			}
-			$type               = self::map_tax_type( $item )->value;
-			$discounts[ $type ] = ( $discounts[ $type ] ?? 0.0 ) + (float) $item->get_subtotal() - (float) $item->get_total();
-		}
-		if (!\array_filter( $discounts )) {
-			return $items;
-		}
-
-		$others = \array_values(
-			\array_filter( $items, static fn( array $item ): bool => !\str_starts_with( (string) $item['ItemName'], '折價券' ) || (int) $item['ItemAmount'] > 0 )
-		);
-		foreach ( $discounts as $type => $discount ) {
-			$amount = (int) \round( $discount ) * -1;
-			if (!$amount) {
-				continue;
-			}
-			$others[] = [
-				'ItemSeq'     => 0,
-				'ItemName'    => '折價券',
-				'ItemCount'   => 1,
-				'ItemWord'    => '件',
-				'ItemPrice'   => $amount,
-				'ItemTaxType' => (string) $type,
-				'ItemAmount'  => $amount,
-			];
-		}
-
-		return $others;
 	}
 
 	/**

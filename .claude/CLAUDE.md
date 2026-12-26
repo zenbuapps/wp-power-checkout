@@ -360,6 +360,7 @@ Frontend access: always use `utils/env.ts`, never read `window` directly.
 | `power-checkout/v1` | GET/POST | `/settings/{id}` | Nonce |
 | `power-checkout/v1` | POST | `/settings/{id}/toggle` | Nonce |
 | `power-checkout/v1` | GET/POST | `/settings/checkout_enhancement` | Nonce — special case inside `/settings/{id}` (see Checkout Enhancement Flow): GET fills defaults, POST validates per key |
+| `power-checkout/v1` | GET/POST | `/settings/invoice_tax` | Nonce — special case inside `/settings/{id}`: item tax type settings (see Item Tax Type) |
 | `power-checkout/v1` | POST | `/refund` | Nonce |
 | `power-checkout/v1` | POST | `/refund/manual` | Nonce |
 | `power-checkout/v1` | GET | `/refund/state?order_id=` | Nonce — refund button state from `AbstractPaymentGateway::get_refund_state()` (default `null` = keep UI); credit orders of NewebPay MPG / ECPay AIO / ECPay ECPG / PAYUNi UNi Embed return `{mode, label, can_refund, partial_allowed, max_amount, reason, wc_remaining}` (`statuses` too for the three smart-refund gateways) |
@@ -856,6 +857,17 @@ Three layers, same rules (blank or wrong company UBN never reaches a provider; i
 - Zero-rated items need `ClearanceMark` (+ `ZeroTaxRateReason`): never guessed, supplied through filter `power_checkout_ecpay_company_invoice_params` `( array $args, \WC_Order $order )`; otherwise ECPay answers `5000007`
 - `pc_issued_data` of company invoices carries `api=b2c` + `tax_type`; void / allowance follow it. Company data without the mark (old versions) still uses the B2B endpoints. Mixed-tax (`9`) invoices cannot get an automatic allowance (`VALIDATION`)
 
+## Item Tax Type (`invoice_tax`, shared by all invoice providers)
+
+Virtual provider id `invoice_tax` (no provider class, not in the container): option `woocommerce_invoice_tax_settings`, `GET/POST /settings/invoice_tax` (special case in `SettingApiService`, per-key validation), Vue route `/invoices/tax`「商品課稅別」(entry on the invoice list). **Default `no` for both existing and new sites.**
+
+- **Off = byte-identical payloads** for all four providers, including sites whose developers write `_pc_tax_type` themselves. Locked by `InvoiceTaxSwitchOffTest` + `fixtures/invoice-tax-off.json` (generated from the code **before** this feature; never regenerate it with newer code)
+- `ItemTaxTypeService`: product / variation field `_pc_invoice_tax_type` (`1` taxable / `2` zero-rated / `3` exempt; unset = taxable, unset variation = parent). A new key on purpose: `_pc_tax_type` already affects ECPay company + Amego invoices while the switch is off. The product's WooCommerce tax status is never read. The value is copied to the order item when the item is first saved, so later product edits do not touch old orders; orders placed before enabling stay taxable. Resolve order: item `_pc_tax_type` → recorded value → taxable, filter `power_checkout_invoice_item_tax_type`
+- `InvoiceTaxBreakdown`: the only calculator (extracted from the ECPay company invoice). `for_item_tax_setting()` returns `null` when off, when everything is taxable or total is 0 → the provider keeps its original assembly; `from_item_meta()` = ECPay company invoice path. Fees are always taxable (use the filter to change); shipping follows WooCommerce, see next bullet; negative fees / coupons without item discount are split by product amount; rounding goes to the last taxable item
+- Shipping: WooCommerce only knows taxed / not taxed (never exempt vs zero-rated), and `WC_Order_Item_Shipping::get_tax_status()` / `get_tax_class()` read the **current** settings, not the order's. So `record_order_item()` stores `_pc_invoice_shipping_follows_items = yes` on the new shipping item when taxes are enabled, its tax is 0 and (method tax status `none` or shipping tax class `inherit`). `resolve()` then uses the product type **only if every paid product has the same one**; everything else (taxes disabled, shipping tax > 0, fixed shipping tax class, mixed products, old orders) = taxable
+- `InvoiceTaxGuard`: blocks with `VALIDATION` + reason instead of silently issuing a taxable invoice — exempt + zero-rated together, a tax type with a negative sum, ezPay company + mixed, zero-rated without clearance mark / reason (ezPay needs only the clearance mark; per-order filter `power_checkout_invoice_zero_tax_params`). Mixed invoices get no automatic allowance; single-type invoices follow `pc_issued_data.tax_type`
+- ECPay mixed (`TaxType=9`) needs prior approval from ECPay; the failure message says so
+
 ## ezPay Invoice Flow (ezpay)
 
 1. `issue()` → `InvoiceApiClient::issue()` → POST `invoice_issue` v1.5 (AES-256-CBC encrypted + CheckCode verified) → `Status=1` means immediate issuance → writes `pc_issued_data` (includes `invoice_trans_no` + `random_num`)
@@ -974,7 +986,9 @@ Existing TW display format (`DefaultSetting::modify_tw_address_formats`) stays a
 | `_pc_invoice_issue_failed` / `_pc_invoice_issue_failure` / `_pc_invoice_issue_failure_notified` | Invoice issue failure: flag `1` (order list filter) / detail (reason, error_code, raw_code, provider_id, failed_at) / notified reason signatures; all deleted on success |
 | `pc_provider_id` | Which invoice provider was used |
 | `pc_issue_params` | Checkout-submitted invoice info |
-| `_pc_tax_type` | Product tax type (for invoicing) |
+| `_pc_tax_type` | Order item tax type written by site developers (ECPay company + Amego invoices; wins over `_pc_invoice_tax_type`) |
+| `_pc_invoice_shipping_follows_items` | Shipping order item: `yes` = WooCommerce did not tax shipping at checkout, invoice tax type follows the products (used only while `invoice_tax` is enabled) |
+| `_pc_invoice_tax_type` | Product / variation / order item: invoice tax type `1` / `2` / `3` (used only while `invoice_tax` is enabled) |
 | `_pc_ecpay_trade_no` | ECPay MerchantTradeNo — AIO / ECPG: latest attempt, overwritten with the settled attempt on payment success |
 | `_pc_ecpay_trade_no_history` | AIO / ECPG: every MerchantTradeNo ever sent for the order (callback lookup fallback; retry payments generate new numbers) |
 | `_pc_ecpay_redirect_pending` | AIO: `process_payment` ran and the order-received page should auto-redirect to ECPay once |
