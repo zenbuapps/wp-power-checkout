@@ -124,6 +124,13 @@ final class EzpayInvoiceProvider extends BaseService implements IInvoiceService,
 		// endregion 統一驗證層.
 
 		try {
+			// 雲端發票沒有 Email 時 ezPay 一定退回，先擋下並說明原因，不打 API.
+			if ( IssueParams::is_cloud_without_email( $order ) ) {
+				$message = \__( 'ezPay 雲端發票需要買受人 Email，這張訂單沒有填寫。請先在訂單的帳單資料補上 Email 再開立，或改用手機條碼等其他方式開立。', 'power_checkout' );
+				self::logger( "開立發票失敗 #{$order->get_id()}：{$message}", 'warning', [], 0, $order );
+				return NormalizedError::from( ErrorCode::VALIDATION, $message, [ 'provider' => self::ID ] );
+			}
+
 			$client   = new InvoiceApiClient( $order );
 			$response = $client->issue( self::ID );
 

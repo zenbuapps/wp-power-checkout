@@ -12,7 +12,7 @@
  *   平台僅檢核兩式：每項 ItemAmt = ItemCount × ItemPrice；TotalAmt = Amt + TaxAmt。
  *
  * ⚠️ 載具映射 6 種 + 互斥（concepts §載具/捐贈）：
- *   cloud → CarrierType=2 + BuyerEmail 必填；barcode → CarrierType=0 + CarrierNum；moica → CarrierType=1；
+ *   cloud → CarrierType=2 + CarrierNum（訂單 Email）+ BuyerEmail 必填；barcode → CarrierType=0 + CarrierNum；moica → CarrierType=1；
  *   paper → PrintFlag=Y 無載具；donate → LoveCode（CarrierType 必空）；company → Category=B2B + BuyerUBN + PrintFlag=Y。
  *   載具與捐贈互斥：CarrierType 與 LoveCode 同時有值 → throw \InvalidArgumentException（訊息含「載具與捐贈不可同時指定」）。
  *
@@ -308,10 +308,7 @@ final class IssueParams {
 		$issue_params = ( new MetaKeys( $order ) )->get_issue_params();
 		if ( ! $issue_params ) {
 			// 無發票資訊：預設 B2C ezPay 電子發票載具（雲端）.
-			return [
-				'Category'    => ECategory::B2C->value,
-				'CarrierType' => ECarrierType::EZPAY->value,
-			];
+			return self::get_cloud_args( $order );
 		}
 
 		$args = InvoiceParams::create( $issue_params );
@@ -339,10 +336,7 @@ final class IssueParams {
 		// 個人（依載具類別）.
 		if ( isset( $args->individual ) ) {
 			return match ( $args->individual ) {
-				EIndividual::CLOUD   => [
-					'Category'    => ECategory::B2C->value,
-					'CarrierType' => ECarrierType::EZPAY->value,
-				],
+				EIndividual::CLOUD   => self::get_cloud_args( $order ),
 				EIndividual::BARCODE => [
 					'Category'    => ECategory::B2C->value,
 					'CarrierType' => ECarrierType::MOBILE->value,
@@ -361,10 +355,40 @@ final class IssueParams {
 			};
 		}
 
+		return self::get_cloud_args( $order );
+	}
+
+	/**
+	 * 雲端發票（ezPay 電子發票載具）欄位
+	 *
+	 * 載具類別（CarrierType）有值時載具編號（CarrierNum）必填，缺少時 ezPay 一律退回 INV10013。
+	 * 載具編號是賣方自訂、可識別買受人的代號，這裡用訂單 Email：
+	 * CarrierType=2 時 BuyerEmail 本來就必填，且訪客訂單也有。
+	 *
+	 * @param \WC_Order $order 訂單.
+	 *
+	 * @return array{Category: string, CarrierType: string, CarrierNum: string}
+	 */
+	private static function get_cloud_args( \WC_Order $order ): array {
 		return [
 			'Category'    => ECategory::B2C->value,
 			'CarrierType' => ECarrierType::EZPAY->value,
+			'CarrierNum'  => \trim( $order->get_billing_email() ),
 		];
+	}
+
+	/**
+	 * 這張訂單會開成雲端發票，但沒有 Email 可當載具編號
+	 *
+	 * 雲端發票必須有買受人 Email（只有手機號碼也會被退回），沒有時送出一定失敗。
+	 *
+	 * @param \WC_Order $order 訂單.
+	 *
+	 * @return bool
+	 */
+	public static function is_cloud_without_email( \WC_Order $order ): bool {
+		$args = self::resolve_invoice_args( $order );
+		return ECarrierType::EZPAY->value === ( $args['CarrierType'] ?? '' ) && '' === ( $args['CarrierNum'] ?? '' );
 	}
 
 	/**
