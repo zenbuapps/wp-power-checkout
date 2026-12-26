@@ -824,6 +824,16 @@ Three layers, same rules (blank or wrong company UBN never reaches a provider; i
 
 `InvoiceParams::create()` treats `''` for `invoiceType` / `individual` as "not specified" (Blocks checkout stores every key, unused ones as `''`).
 
+## Invoice Issue Failure (shared by all invoice providers; issue #150)
+
+`Invoice/Shared/Services/InvoiceIssueFailureService` is the only place that calls a provider's `issue()` (REST manual issue → `issue()`; `ProviderRegister::run_auto_action()` → `try_issue()` per provider, then one `record()` only if **no** provider succeeded). Never-throw: a failure must not break payment or order status changes.
+
+- **Record**: `_pc_invoice_issue_failed` = `1` (exists only while failed) + `_pc_invoice_issue_failure`. Exceptions become `ErrorCode::UNKNOWN` (REST message stays generic; the original text is only in the stored reason). Cleared on success, also inside `MetaKeys::update_issued_data()`
+- **Email** `InvoiceIssueFailedEmail` (`WC_Email`, id `pc_invoice_issue_failed`, templates `inc/templates/emails/`): same order + same reason (digits ignored) is sent once; the signature is stored only when actually sent; reset on success
+- **Order list** `InvoiceOrderList` (HPOS + legacy): column `pc_invoice_status`, filter `pc_invoice_filter=failed` shown only when a failed order exists. Orders that need no invoice (`cancelled` / `failed` / `refunded` / trash) are excluded by status at query time (result, count, filter visibility); the failure meta is kept, so the order re-appears when it becomes active again. Partially refunded orders stay listed
+- **New vs existing site** `InvoiceFailureDefaults` (`init` p1, once; must run before `TwoColumnLayoutService` p5): option `power_checkout_invoice_failure_new_install` = `yes` (email on, column visible) / `no` (email off, column hidden, also added to users' saved hidden-column preferences)
+- `cancel()` idempotency: `cancelled_data` counts only when there is no `issued_data` (issue → cancel → re-issue → cancel must really send the second void)
+
 ---
 
 ## ezPay Invoice Flow (ezpay)
@@ -941,6 +951,7 @@ Existing TW display format (`DefaultSetting::modify_tw_address_formats`) stays a
 | `_pc_slp_reference_history` | SLP embedded: every `referenceOrderId` sent to `trade/payment/create` (format `{order_id}-{attempt}-{6 hex}`, written **before** the API call; SLP rejects duplicates with 1001). A new-format reference belongs to an order **only** if it is in that order's history (webhook `OrderResolver`, `EmbeddedSyncManager`, redirect return sync). Previous-attempt notices: SUCCEEDED settles only while the order still needs payment (identity re-pointed to the settled trade), otherwise note only (疑似重複付款 / 非目前交易) |
 | `pc_issued_data` | Invoice issuance response (ezPay: includes `invoice_trans_no` + `random_num`; allowance_data includes `allowance_no`) |
 | `pc_cancelled_data` | Invoice void response |
+| `_pc_invoice_issue_failed` / `_pc_invoice_issue_failure` / `_pc_invoice_issue_failure_notified` | Invoice issue failure: flag `1` (order list filter) / detail (reason, error_code, raw_code, provider_id, failed_at) / notified reason signatures; all deleted on success |
 | `pc_provider_id` | Which invoice provider was used |
 | `pc_issue_params` | Checkout-submitted invoice info |
 | `_pc_tax_type` | Product tax type (for invoicing) |
@@ -1042,6 +1053,8 @@ Existing TW display format (`DefaultSetting::modify_tw_address_formats`) stays a
 | `before_woocommerce_init` | Declare HPOS + Blocks compatibility |
 | `wc_payment_gateways_initialized` | Populate ProviderUtils::$container |
 | `woocommerce_order_status_{status}` | Auto issue/void invoices |
+| `woocommerce_email_classes` | Invoice issue failure email (`PC_Email_Invoice_Issue_Failed`) |
+| `woocommerce_shop_order_list_table_*` / `manage_edit-shop_order_columns` / `restrict_manage_posts` / `request` / `default_hidden_columns` | Order list invoice column + failed filter (HPOS / legacy) |
 | `woocommerce_checkout_fields` | Classic checkout invoice fields; (p1000) strip billing address fields for all-virtual cart (`virtual_hide_address`) |
 | `woocommerce_get_country_locale` | Checkout Enhancement: `NameOrderService` (p20, TW last/first name order) + `VirtualCartAddressService` (p1000, TW hidden address fields); always write the explicit `TW` key |
 | `woocommerce_states` | Checkout Enhancement: TW → 22 counties dropdown (`tw_address`) |
