@@ -80,7 +80,8 @@ final class InvoiceParamsValidator {
 	 *
 	 * 第一性原理：表單級 {@see self::validate()} 只能擋住「結帳當下能驗的格式」，
 	 * 但發票真正派送（dispatch）到第三方前，仍須以跨 provider 一致的不變式再守一道：
-	 *   1. 財政部統一編號 checksum（表單級只驗 8 碼格式，不驗檢核碼；僅 B2B 有買方統編時驗）
+	 *   1. 公司發票必須有買方統編（空白就擋，避免送出空統編或被當成個人發票開立，issue #143 / #150）；
+	 *      有買方統編時再驗財政部 checksum（表單級只驗 8 碼格式，不驗檢核碼）
 	 *   2. 載具 / 捐贈互斥（einvoice carrier∩donation mutex）
 	 *   3. 金額守恆 salesAmount + taxAmount === totalAmount（整數 TWD）
 	 *
@@ -89,7 +90,7 @@ final class InvoiceParamsValidator {
 	 * 由呼叫端（provider issue()）直接 return，**不打第三方 API**。
 	 *
 	 * @param array<string, mixed> $params 待派送的發票參數，慣例鍵：
-	 *                                      provider / companyId / carrier / donateCode /
+	 *                                      provider / invoiceType / companyId / carrier / donateCode /
 	 *                                      salesAmount / taxAmount / totalAmount
 	 * @return \WP_Error|null 通過回 null；任一不變式失敗回正規化 VALIDATION 錯誤
 	 */
@@ -118,7 +119,8 @@ final class InvoiceParamsValidator {
 	 *   若第 7 碼（0-indexed 6）為 7：valid = (sum % 5 === 0) || ((sum + 1) % 5 === 0)
 	 *   否則：valid = (sum % 5 === 0)
 	 *
-	 * 僅在有買方統編（B2B）時驗；companyId 為空（B2C）直接放行。
+	 * 公司發票（invoiceType = company）統編空白 → 不合法。
+	 * 其他類型 companyId 為空（B2C）直接放行；有值（B2B）則驗 checksum。
 	 * 非 8 碼數字一律視為不合法（dispatch 級即使表單級漏放也須擋）。
 	 *
 	 * @param array<string, mixed> $params   發票參數
@@ -128,8 +130,17 @@ final class InvoiceParamsValidator {
 	private static function validate_ubn_checksum( array $params, string $provider ): ?\WP_Error {
 		$company_id = self::sanitize( $params['companyId'] ?? '' );
 
-		// B2C（無買方統編）不驗 checksum
 		if ('' === $company_id) {
+			$invoice_type = self::sanitize( $params['invoiceType'] ?? '' );
+			if (EInvoiceType::COMPANY->value === $invoice_type) {
+				return self::validation_error(
+					\__( '公司發票必須填寫統一編號', 'power_checkout' ),
+					$provider,
+					null
+				);
+			}
+
+			// B2C（無買方統編）不驗 checksum
 			return null;
 		}
 
