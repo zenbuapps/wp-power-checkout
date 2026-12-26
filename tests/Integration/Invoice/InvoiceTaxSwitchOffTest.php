@@ -37,7 +37,7 @@ final class InvoiceTaxSwitchOffTest extends TestCase {
 		'未填'    => [],
 		'雲端載具'  => [ 'invoiceType' => 'individual', 'individual' => 'cloud' ],
 		'手機條碼'  => [ 'invoiceType' => 'individual', 'individual' => 'barcode', 'carrier' => '/ABC1234' ],
-		'自然人憑證' => [ 'invoiceType' => 'individual', 'individual' => 'moica', 'moica' => 'AB12345678901234' ],
+		'自然人憑證' => [ 'invoiceType' => 'individual', 'individual' => 'moica', 'moica' => 'TP12345678901234' ],
 		'紙本'    => [ 'invoiceType' => 'individual', 'individual' => 'paper' ],
 		'捐贈'    => [ 'invoiceType' => 'donate', 'donateCode' => '168001' ],
 		'公司'    => [ 'invoiceType' => 'company', 'companyName' => '測試公司', 'companyId' => '04595257' ],

@@ -85,7 +85,7 @@ final class InvoiceTaxGuard {
 		$is_company   = EInvoiceType::COMPANY->value === ( \is_array( $issue_params ) ? $issue_params['invoiceType'] ?? '' : '' );
 		$is_ezpay     = EzpayInvoiceProvider::ID === $provider_id;
 		if ( $is_ezpay && $is_company && ETaxType::MIXED === $breakdown->get_tax_type() ) {
-			return \__( 'ezPay 的公司（統編）發票不接受混合稅別：這筆訂單同時有應稅與免稅／零稅率的項目（運費與手續費算應稅）。請到 ezPay 後台，依課稅別分成兩張發票開立。', 'power_checkout' );
+			return \__( 'ezPay 的公司（統編）發票不接受混合稅別：這筆訂單同時有應稅與免稅／零稅率的項目（手續費算應稅；運費依 WooCommerce 的稅務設定）。請到 ezPay 後台，依課稅別分成兩張發票開立。', 'power_checkout' );
 		}
 
 		if ( $breakdown->has_zero_rated() ) {

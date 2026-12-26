@@ -28,6 +28,9 @@ final class ItemTaxTypeService {
 	 */
 	public const META_KEY = '_pc_invoice_tax_type';
 
+	/** @var string 運費項目 meta key：下單時 WooCommerce 設定為運費不課稅，或運費稅級沿用購物車商品，值為 yes */
+	public const SHIPPING_FOLLOWS_META_KEY = '_pc_invoice_shipping_follows_items';
+
 	/** 註冊 hooks */
 	public static function register_hooks(): void {
 		\add_action( 'woocommerce_product_options_general_product_data', [ __CLASS__, 'render_product_field' ] );
@@ -42,7 +45,7 @@ final class ItemTaxTypeService {
 	/**
 	 * 取得訂單項目開立發票時的課稅別
 	 *
-	 * 工程師寫入的 _pc_tax_type → 下單時的紀錄 → 應稅。運費、手續費沒有紀錄，一律應稅。
+	 * 工程師寫入的 _pc_tax_type → 下單時的紀錄 → 應稅。運費見 get_shipping_tax_type()，手續費一律應稅。
 	 *
 	 * @param \WC_Order_Item $item  訂單項目
 	 * @param \WC_Order      $order 訂單
@@ -51,17 +54,43 @@ final class ItemTaxTypeService {
 	 */
 	public static function resolve( \WC_Order_Item $item, \WC_Order $order ): ETaxType {
 		$type = $item->get_meta( '_pc_tax_type' ) ? OrderUtils::get_tax_type( $item ) : self::parse( $item->get_meta( self::META_KEY ) );
+		if ( !$type && $item instanceof \WC_Order_Item_Shipping ) {
+			$type = self::get_shipping_tax_type( $item, $order );
+		}
 
 		/**
 		 * 調整訂單項目開立發票時的課稅別（只在設定「商品課稅別」開啟時觸發）
 		 *
-		 * 例：免稅或零稅率商品的運費要跟著商品課稅別時，對 \WC_Order_Item_Shipping 回傳 3 或 2。
+		 * 例：手續費要算免稅時，對 \WC_Order_Item_Fee 回傳 3。
 		 *
 		 * @param int            $type  1 應稅 / 2 零稅率 / 3 免稅
 		 * @param \WC_Order_Item $item  訂單項目
 		 * @param \WC_Order      $order 訂單
 		 */
 		return self::parse( \apply_filters( 'power_checkout_invoice_item_tax_type', $type->value ?? ETaxType::TAXABLE->value, $item, $order ) ) ?? ETaxType::TAXABLE;
+	}
+
+	/**
+	 * 運費的課稅別：跟著 WooCommerce 下單時的運費稅務結果
+	 *
+	 * WooCommerce 只知道運費「有沒有課稅」，分不出免稅與零稅率，所以沒課稅時看商品：
+	 * 整張訂單的商品都是免稅（或都是零稅率）才跟著商品，其他情況判斷不出來，一律應稅。
+	 *
+	 * @param \WC_Order_Item_Shipping $item  運費項目
+	 * @param \WC_Order               $order 訂單
+	 */
+	private static function get_shipping_tax_type( \WC_Order_Item_Shipping $item, \WC_Order $order ): ETaxType {
+		if ( 'yes' !== $item->get_meta( self::SHIPPING_FOLLOWS_META_KEY ) || 0.0 !== (float) $item->get_total_tax() ) {
+			return ETaxType::TAXABLE;
+		}
+
+		$types = [];
+		foreach ( $order->get_items() as $product_item ) {
+			if ( $product_item instanceof \WC_Order_Item_Product && (float) $product_item->get_total() > 0 ) {
+				$types[ self::resolve( $product_item, $order )->value ] = true;
+			}
+		}
+		return 1 === \count( $types ) ? ETaxType::from( (int) \array_key_first( $types ) ) : ETaxType::TAXABLE;
 	}
 
 	/**
@@ -88,6 +117,10 @@ final class ItemTaxTypeService {
 	 */
 	public static function record_order_item( mixed $item ): void {
 		try {
+			if ( $item instanceof \WC_Order_Item_Shipping ) {
+				self::record_shipping_item( $item );
+				return;
+			}
 			if ( !$item instanceof \WC_Order_Item_Product || $item->get_id() || $item->get_meta( self::META_KEY ) || !InvoiceTaxSettingsDTO::is_enabled() ) {
 				return;
 			}
@@ -175,6 +208,23 @@ final class ItemTaxTypeService {
 	}
 
 	/**
+	 * 記錄運費下單當時的 WooCommerce 稅務設定
+	 *
+	 * 訂單上只留有運費的稅額；稅務狀態與運送稅級之後都是即時讀目前設定，所以要在下單時記下來。
+	 * 稅級指定為固定稅級時不記：稅額 0 分不出是免稅、零稅率，還是沒有建立稅率。
+	 *
+	 * @param \WC_Order_Item_Shipping $item 運費項目
+	 */
+	private static function record_shipping_item( \WC_Order_Item_Shipping $item ): void {
+		if ( $item->get_id() || !InvoiceTaxSettingsDTO::is_enabled() || !\wc_tax_enabled() || 0.0 !== (float) $item->get_total_tax() ) {
+			return;
+		}
+		if ( 'none' === $item->get_tax_status() || 'inherit' === \get_option( 'woocommerce_shipping_tax_class' ) ) {
+			$item->update_meta_data( self::SHIPPING_FOLLOWS_META_KEY, 'yes' );
+		}
+	}
+
+	/**
 	 * 訂單頁不直接顯示內部 meta key
 	 *
 	 * @param mixed $keys 隱藏的 meta key
@@ -184,6 +234,7 @@ final class ItemTaxTypeService {
 	public static function hide_order_item_meta( mixed $keys ): mixed {
 		if ( \is_array( $keys ) ) {
 			$keys[] = self::META_KEY;
+			$keys[] = self::SHIPPING_FOLLOWS_META_KEY;
 		}
 		return $keys;
 	}
