@@ -43,6 +43,34 @@ final class PaymentInfoDTO {
 	}
 
 	/**
+	 * 繳費期限的 timestamp
+	 *
+	 * 金流回傳的期限都是台灣時間（與網站時區無關）；只有日期時視為當天 23:59:59。
+	 * 只接受已確認的格式：日期 Y/m/d｜Y-m-d｜Ymd，時間 H:i｜H:i:s｜His。其他格式不猜，回 null。
+	 *
+	 * @return int|null 沒有期限或格式無法確認時回 null
+	 */
+	public function get_expire_timestamp(): ?int {
+		$pattern = '/^(\d{4})([\/-]?)(\d{2})\2(\d{2})(?:[ T](\d{2}):?(\d{2})(?::?(\d{2}))?)?$/';
+		if ( 1 !== \preg_match( $pattern, $this->expire, $matches ) ) {
+			return null;
+		}
+
+		$has_time = isset( $matches[5] );
+		$hour     = $has_time ? (int) $matches[5] : 23;
+		$minute   = $has_time ? (int) ( $matches[6] ?? 0 ) : 59;
+		$second   = $has_time ? (int) ( $matches[7] ?? 0 ) : 59;
+		if ( ! \checkdate( (int) $matches[3], (int) $matches[4], (int) $matches[1] ) || $hour > 23 || $minute > 59 || $second > 59 ) {
+			return null;
+		}
+
+		return ( new \DateTimeImmutable( 'now', new \DateTimeZone( 'Asia/Taipei' ) ) )
+			->setDate( (int) $matches[1], (int) $matches[3], (int) $matches[4] )
+			->setTime( $hour, $minute, $second )
+			->getTimestamp();
+	}
+
+	/**
 	 * 依顯示順序排列的欄位；空值不列出
 	 *
 	 * @return array<int, array{label: string, value: string, copyable: bool}>
