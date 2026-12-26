@@ -398,6 +398,85 @@ final class InvoiceIssueFailureTest extends TestCase {
 
 	/**
 	 * @test
+	 * @group edge
+	 * @dataProvider order_storage_modes
+	 */
+	public function test_不需補開的訂單不列入篩選_恢復後重新出現( bool $hpos ): void {
+		$storage = static fn(): string => $hpos ? 'yes' : 'no';
+		\add_filter( 'pre_option_woocommerce_custom_orders_table_enabled', $storage );
+		try {
+			$this->assertSame( $hpos, OrderUtil::custom_orders_table_usage_is_enabled() );
+			// 回傳 [ 訂單 ID 清單, 總筆數 ]
+			$search  = static function ( string $status = '' ) use ( $hpos ): array {
+				$_GET['pc_invoice_filter'] = 'failed';
+				if ($hpos) {
+					$args   = [ 'limit' => 20, 'return' => 'ids', 'type' => 'shop_order', 'paginate' => true, 'status' => $status ? [ $status ] : \array_keys( \wc_get_order_statuses() ) ];
+					$result = \wc_get_orders( InvoiceOrderList::filter_query( $args ) );
+					return [ \array_map( 'intval', $result->orders ), (int) $result->total ];
+				}
+				$GLOBALS['pagenow'] = 'edit.php';
+				$query              = new \WP_Query( InvoiceOrderList::filter_legacy_request( [ 'post_type' => 'shop_order', 'post_status' => $status ] ) + [ 'fields' => 'ids' ] );
+				return [ \array_map( 'intval', $query->posts ), (int) $query->found_posts ];
+			};
+			$visible = static function (): bool {
+				unset( $_GET['pc_invoice_filter'] );
+				\ob_start();
+				InvoiceOrderList::render_filter( 'shop_order' );
+				return '' !== \ob_get_clean();
+			};
+
+			$order = $this->create_wc_order( [ 'status' => 'processing' ] );
+			$order->set_total( '100' );
+			$order->save();
+			InvoiceIssueFailureService::record( $order, $this->error(), 'amego' );
+			$id = $order->get_id();
+
+			// 部分退款不改變訂單狀態，仍需補開
+			$this->assertNotWPError( \wc_create_refund( [ 'order_id' => $id, 'amount' => '30' ] ) );
+			$this->assertSame( [ [ $id ], 1 ], $search() );
+			$this->assertSame( [ [ $id ], 1 ], $search( 'wc-processing' ) );
+			$this->assertTrue( $visible() );
+
+			foreach ([ 'cancelled', 'failed' ] as $status) {
+				\wc_get_order( $id )->update_status( $status );
+				$this->assertSame( [ [], 0 ], $search(), $status );
+				$this->assertSame( [ [], 0 ], $search( "wc-{$status}" ), "{$status} 分頁" );
+				$this->assertFalse( $visible(), $status );
+				$this->assertSame( '商品名稱過長', \substr( $this->failure( $order )['reason'], -18 ), '失敗紀錄保留' );
+
+				\ob_start();
+				InvoiceIssueFailureService::render_notice( \wc_get_order( $id ) );
+				$notice = (string) \ob_get_clean();
+				$this->assertStringContainsString( '商品名稱過長', $notice );
+				$this->assertStringNotContainsString( '請儘快補開', $notice );
+
+				\wc_get_order( $id )->update_status( 'on-hold' );
+				$this->assertSame( [ [ $id ], 1 ], $search(), "{$status} 恢復後重新出現" );
+				$this->assertTrue( $visible() );
+			}
+
+			// 垃圾桶
+			\wc_get_order( $id )->delete( false );
+			$this->assertSame( [ [], 0 ], $search() );
+			$this->assertSame( [ [], 0 ], $search( 'trash' ) );
+			$this->assertFalse( $visible() );
+			$trashed = \wc_get_order( $id );
+			$trashed->set_status( 'on-hold' );
+			$trashed->save();
+
+			// 退完剩餘金額 = 全額退款，WooCommerce 會轉為 refunded
+			$this->assertNotWPError( \wc_create_refund( [ 'order_id' => $id, 'amount' => '70' ] ) );
+			$this->assertSame( 'refunded', \wc_get_order( $id )->get_status() );
+			$this->assertSame( [ [], 0 ], $search() );
+			$this->assertFalse( $visible() );
+		} finally {
+			\remove_filter( 'pre_option_woocommerce_custom_orders_table_enabled', $storage );
+			$GLOBALS['pagenow'] = 'index.php';
+		}
+	}
+
+	/**
+	 * @test
 	 * @group security
 	 */
 	public function test_欄位與訂單方塊顯示原因並跳脫(): void {

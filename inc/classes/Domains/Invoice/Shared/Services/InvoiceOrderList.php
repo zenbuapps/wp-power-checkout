@@ -7,6 +7,7 @@ namespace J7\PowerCheckout\Domains\Invoice\Shared\Services;
 use J7\PowerCheckout\Domains\Invoice\Shared\Helpers\MetaKeys;
 use J7\PowerCheckout\Domains\Invoice\Shared\Interfaces\IInvoiceService;
 use J7\PowerCheckout\Plugin;
+use J7\PowerCheckout\Shared\Utils\OrderUtils;
 use J7\PowerCheckout\Shared\Utils\ProviderUtils;
 
 /**
@@ -28,6 +29,14 @@ final class InvoiceOrderList {
 
 	/** @var string 篩選值：開立失敗 */
 	private const FILTER_FAILED = 'failed';
+
+	/**
+	 * 不需要補開發票的訂單狀態（已取消、失敗、全額退款）：不列入篩選，但保留失敗紀錄，
+	 * 訂單恢復成有效狀態時會重新出現。部分退款不會改變訂單狀態，因此仍會列出。
+	 *
+	 * @var array<string>
+	 */
+	private const EXCLUDED_STATUSES = [ 'cancelled', 'failed', 'refunded', 'trash' ];
 
 	/** @return void */
 	public static function register_hooks(): void {
@@ -155,7 +164,7 @@ final class InvoiceOrderList {
 	}
 
 	/**
-	 * 套用篩選（HPOS）
+	 * 套用篩選（HPOS）；不需要補開的訂單狀態在查詢時就排除，筆數與分頁一併正確
 	 *
 	 * @param mixed $args wc_get_orders() 參數
 	 * @return mixed
@@ -164,11 +173,14 @@ final class InvoiceOrderList {
 		if (!\is_array( $args ) || !self::is_filter_active()) {
 			return $args;
 		}
-		$condition = [
+		$statuses       = self::get_reissue_statuses( $args['status'] ?? '' );
+		$args['status'] = $statuses ?: [ 'trash' ];
+		$condition      = [
 			'key'   => MetaKeys::get_issue_failed_key(),
-			'value' => '1',
+			// 只看「已取消」等被排除的狀態時沒有符合的訂單：標記只會是 1，用不存在的值查無結果
+			'value' => $statuses ? '1' : 'none',
 		];
-		$existing  = $args['meta_query'] ?? [];
+		$existing       = $args['meta_query'] ?? [];
 		// phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query
 		$args['meta_query'] = \is_array( $existing ) && $existing ? [
 			'relation' => 'AND',
@@ -189,7 +201,16 @@ final class InvoiceOrderList {
 		if ('edit.php' !== $pagenow || !\is_array( $query_vars ) || 'shop_order' !== ( $query_vars['post_type'] ?? '' )) {
 			return $query_vars;
 		}
-		return self::filter_query( $query_vars );
+		if (!self::is_filter_active()) {
+			return $query_vars;
+		}
+		$query_vars['status'] = $query_vars['post_status'] ?? '';
+		$query_vars           = self::filter_query( $query_vars );
+		if (\is_array( $query_vars )) {
+			$query_vars['post_status'] = $query_vars['status'];
+			unset( $query_vars['status'] );
+		}
+		return $query_vars;
 	}
 
 	/** @return bool 目前是否套用「發票開立失敗」篩選 */
@@ -198,12 +219,41 @@ final class InvoiceOrderList {
 		return self::FILTER_FAILED === ( $_GET[ self::QUERY_VAR ] ?? '' ); // 只做全等比對，不輸出也不進查詢
 	}
 
-	/** @return bool 是否有發票開立失敗的訂單（不含垃圾桶） */
+	/**
+	 * 訂單目前的狀態是否需要補開發票
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @return bool
+	 */
+	public static function needs_reissue( \WC_Order $order ): bool {
+		return !$order->has_status( self::EXCLUDED_STATUSES );
+	}
+
+	/**
+	 * 從目前查詢的狀態中排除不需要補開的狀態
+	 *
+	 * @param mixed $statuses 目前查詢的狀態；空值、all、any 代表全部訂單狀態
+	 * @return array<string>
+	 */
+	private static function get_reissue_statuses( mixed $statuses ): array {
+		$statuses = \array_filter( (array) $statuses, 'is_string' );
+		if (!\array_diff( $statuses, [ '', 'all', 'any' ] )) {
+			$statuses = \array_keys( \wc_get_order_statuses() );
+		}
+		return \array_values(
+			\array_filter(
+				$statuses,
+				static fn( string $status ): bool => !\in_array( OrderUtils::strip_prefix( $status ), self::EXCLUDED_STATUSES, true )
+			)
+		);
+	}
+
+	/** @return bool 是否有需要補開發票的失敗訂單 */
 	private static function has_failed_orders(): bool {
 		$ids = \wc_get_orders(
 			[
 				'type'       => 'shop_order',
-				'status'     => \array_keys( \wc_get_order_statuses() ),
+				'status'     => self::get_reissue_statuses( '' ),
 				'limit'      => 1,
 				'return'     => 'ids',
 				'meta_key'   => MetaKeys::get_issue_failed_key(), // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key

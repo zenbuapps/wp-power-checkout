@@ -143,7 +143,9 @@ final class InvoiceIssueFailureService {
 		}
 		\printf(
 			'<div class="pc-invoice-failure" style="margin-top:12px;padding:10px 12px;border-left:3px solid #d63638;background:#fcf0f1;color:#1d2327;font-size:13px;line-height:1.5;overflow-wrap:anywhere;"><strong style="color:#b32d2e;">%1$s</strong><br>%2$s<br><span style="color:#50575e;font-size:12px;">%3$s</span></div>',
-			\esc_html__( '發票開立失敗，請儘快補開', 'power_checkout' ),
+			InvoiceOrderList::needs_reissue( $order )
+				? \esc_html__( '發票開立失敗，請儘快補開', 'power_checkout' )
+				: \esc_html__( '發票開立失敗', 'power_checkout' ),
 			\esc_html( $failure['reason'] ?? '' ),
 			\esc_html( self::format_time( $failure['failed_at'] ?? 0 ) )
 		);

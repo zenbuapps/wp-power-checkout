@@ -830,7 +830,7 @@ Three layers, same rules (blank or wrong company UBN never reaches a provider; i
 
 - **Record**: `_pc_invoice_issue_failed` = `1` (exists only while failed) + `_pc_invoice_issue_failure`. Exceptions become `ErrorCode::UNKNOWN` (REST message stays generic; the original text is only in the stored reason). Cleared on success, also inside `MetaKeys::update_issued_data()`
 - **Email** `InvoiceIssueFailedEmail` (`WC_Email`, id `pc_invoice_issue_failed`, templates `inc/templates/emails/`): same order + same reason (digits ignored) is sent once; the signature is stored only when actually sent; reset on success
-- **Order list** `InvoiceOrderList` (HPOS + legacy): column `pc_invoice_status`, filter `pc_invoice_filter=failed` shown only when a failed order exists
+- **Order list** `InvoiceOrderList` (HPOS + legacy): column `pc_invoice_status`, filter `pc_invoice_filter=failed` shown only when a failed order exists. Orders that need no invoice (`cancelled` / `failed` / `refunded` / trash) are excluded by status at query time (result, count, filter visibility); the failure meta is kept, so the order re-appears when it becomes active again. Partially refunded orders stay listed
 - **New vs existing site** `InvoiceFailureDefaults` (`init` p1, once; must run before `TwoColumnLayoutService` p5): option `power_checkout_invoice_failure_new_install` = `yes` (email on, column visible) / `no` (email off, column hidden, also added to users' saved hidden-column preferences)
 - `cancel()` idempotency: `cancelled_data` counts only when there is no `issued_data` (issue → cancel → re-issue → cancel must really send the second void)
 
