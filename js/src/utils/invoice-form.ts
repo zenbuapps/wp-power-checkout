@@ -30,6 +30,9 @@ export type TInvoiceField =
 
 const CARRIER_PATTERN = /^\/[0-9A-Z+\-.]{7}$/
 const MOICA_PATTERN = /^[A-Z]{2}[0-9]{14}$/
+
+/** 光貿只接受 TP 開頭：https://invoice.amego.tw/info_detail?mid=74 */
+const AMEGO_MOICA_PATTERN = /^TP[0-9]{14}$/
 const COMPANY_ID_PATTERN = /^[0-9]{8}$/
 const DONATE_CODE_PATTERN = /^[0-9]{3,7}$/
 
@@ -102,8 +105,10 @@ export function getInvoiceFieldError(
 			return check(
 				form.moica,
 				'請填寫自然人憑證',
-				MOICA_PATTERN,
-				'自然人憑證格式不正確，需為 2 碼大寫英文加 14 碼數字'
+				form.provider === 'amego' ? AMEGO_MOICA_PATTERN : MOICA_PATTERN,
+				form.provider === 'amego'
+					? '自然人憑證格式不正確，需為 TP 開頭加 14 碼數字'
+					: '自然人憑證格式不正確，需為 2 碼大寫英文加 14 碼數字'
 			)
 		case 'companyName':
 			return check(form.companyName, '請填寫公司名稱')

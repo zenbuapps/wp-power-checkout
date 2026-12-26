@@ -194,6 +194,21 @@ final class IssueInvoiceParamsDTO extends DTO {
 		return [];
 	}
 
+	/**
+	 * Constructor
+	 *
+	 * 父類別只把驗證錯誤寫進 log，物件仍會留下 SalesAmount = 0 的內容；
+	 * 再驗一次讓錯誤往外拋，不送出金額錯誤的發票。
+	 *
+	 * @param array<string, mixed>|null $dto_data 參數
+	 *
+	 * @throws \Exception 載具、買方名稱等內容不符合光貿規定
+	 */
+	public function __construct( array|null $dto_data = [] ) {
+		parent::__construct( $dto_data );
+		$this->validate();
+	}
+
 	/** 初始化後 */
 	protected function after_init(): void {
 		// 有打統編才需計算5%稅額，沒打統編發票一律帶0。

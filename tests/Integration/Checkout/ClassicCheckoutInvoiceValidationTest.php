@@ -69,6 +69,7 @@ final class ClassicCheckoutInvoiceValidationTest extends CheckoutTestCase {
 			'個人 沒選種類'     => [ [ 'invoiceType' => 'individual' ], '個人發票類型不正確' ],
 			'手機條碼 空白'     => [ [ 'invoiceType' => 'individual', 'individual' => 'barcode', 'carrier' => '' ], '手機條碼載具格式不正確' ],
 			'自然人憑證 空白'   => [ [ 'invoiceType' => 'individual', 'individual' => 'moica', 'moica' => '' ], '自然人憑證格式不正確' ],
+			'自然人憑證 光貿非 TP 開頭' => [ [ 'invoiceType' => 'individual', 'individual' => 'moica', 'moica' => 'AB12345678901234' ], '需為 TP 開頭加 14 碼數字' ],
 			'捐贈 沒填捐贈碼'   => [ [ 'invoiceType' => 'donate', 'donateCode' => '' ], '捐贈碼需為 3~7 碼數字' ],
 			'不存在的發票類型' => [ [ 'invoiceType' => 'xxx' ], '發票類型不正確' ],
 		];
@@ -96,7 +97,8 @@ final class ClassicCheckoutInvoiceValidationTest extends CheckoutTestCase {
 			'雲端發票'                   => [ '{"provider":"amego","invoiceType":"individual","individual":"cloud"}' ],
 			'雲端發票 殘留隱藏欄位不擋' => [ '{"provider":"amego","invoiceType":"individual","individual":"cloud","companyId":"12","carrier":"x","donateCode":"1"}' ],
 			'手機條碼'                   => [ '{"provider":"amego","invoiceType":"individual","individual":"barcode","carrier":"/ABC+12."}' ],
-			'自然人憑證'                 => [ '{"provider":"amego","invoiceType":"individual","individual":"moica","moica":"AB12345678901234"}' ],
+			'自然人憑證'                 => [ '{"provider":"amego","invoiceType":"individual","individual":"moica","moica":"TP12345678901234"}' ],
+			'自然人憑證 綠界不限 TP'       => [ '{"provider":"ecpay","invoiceType":"individual","individual":"moica","moica":"AB12345678901234"}' ],
 			'捐贈'                       => [ '{"provider":"amego","invoiceType":"donate","donateCode":"168"}' ],
 		];
 	}

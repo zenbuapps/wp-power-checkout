@@ -11,7 +11,7 @@
  *   - invoiceType ∈ {individual, company, donate}
  *   - individual（僅 individual 類型）∈ {cloud, barcode, moica, paper}
  *   - barcode 載具：/^\/[0-9A-Z+\-.]{7}$/（手機條碼）
- *   - moica 自然人憑證：/^[A-Z]{2}[0-9]{14}$/
+ *   - moica 自然人憑證：/^[A-Z]{2}[0-9]{14}$/；光貿只接受 TP 開頭（/^TP[0-9]{14}$/）
  *   - company 統編：8 碼數字（companyId）；companyName 必填
  *   - donate 捐贈碼：3~7 碼數字（donateCode）
  *
@@ -23,6 +23,7 @@ declare(strict_types=1);
 
 namespace J7\PowerCheckout\Domains\Invoice\Shared\Helpers;
 
+use J7\PowerCheckout\Domains\Invoice\Amego\Services\AmegoProvider;
 use J7\PowerCheckout\Domains\Invoice\Shared\Enums\EIndividual;
 use J7\PowerCheckout\Domains\Invoice\Shared\Enums\EInvoiceType;
 use J7\PowerCheckout\Shared\Errors\ErrorCode;
@@ -41,6 +42,12 @@ final class InvoiceParamsValidator {
 
 	/** @var string 自然人憑證格式：2 碼大寫英文 + 14 碼數字 */
 	private const MOICA_PATTERN = '/^[A-Z]{2}[0-9]{14}$/';
+
+	/**
+	 * @var string 光貿的自然人憑證格式：TP 開頭 + 14 碼數字，比財政部的格式嚴格
+	 * @see https://invoice.amego.tw/info_detail?mid=74
+	 */
+	private const AMEGO_MOICA_PATTERN = '/^TP[0-9]{14}$/';
 
 	/** @var string 統一編號格式：8 碼數字 */
 	private const COMPANY_ID_PATTERN = '/^[0-9]{8}$/';
@@ -83,7 +90,8 @@ final class InvoiceParamsValidator {
 	 *   1. 公司發票必須有買方統編（空白就擋，避免送出空統編或被當成個人發票開立，issue #143 / #150）；
 	 *      有買方統編時再驗財政部 checksum（表單級只驗 8 碼格式，不驗檢核碼）
 	 *   2. 載具 / 捐贈互斥（einvoice carrier∩donation mutex）
-	 *   3. 金額守恆 salesAmount + taxAmount === totalAmount（整數 TWD）
+	 *   3. 自然人憑證格式（呼叫端有帶 individual 才檢查；目前只有光貿）
+	 *   4. 金額守恆 salesAmount + taxAmount === totalAmount（整數 TWD）
 	 *
 	 * 與表單級分工：表單級 throw \InvalidArgumentException（結帳流程攔截）；
 	 * dispatch 級回 \WP_Error（成功回 null），失敗即 NormalizedError(VALIDATION)，
@@ -91,6 +99,7 @@ final class InvoiceParamsValidator {
 	 *
 	 * @param array<string, mixed> $params 待派送的發票參數，慣例鍵：
 	 *                                      provider / invoiceType / companyId / carrier / donateCode /
+	 *                                      individual / moica（選填）/
 	 *                                      salesAmount / taxAmount / totalAmount
 	 * @return \WP_Error|null 通過回 null；任一不變式失敗回正規化 VALIDATION 錯誤
 	 */
@@ -105,6 +114,14 @@ final class InvoiceParamsValidator {
 		$mutex_error = self::validate_carrier_donate_mutex( $params, $provider );
 		if (null !== $mutex_error) {
 			return $mutex_error;
+		}
+
+		// 換成捐贈或公司後，個人發票類型可能還留著，只檢查目前選的類型
+		if (EInvoiceType::INDIVIDUAL->value === ( $params['invoiceType'] ?? '' ) && EIndividual::MOICA->value === ( $params['individual'] ?? '' )) {
+			$moica_message = self::get_moica_error( self::sanitize( $params['moica'] ?? '' ), $provider );
+			if ('' !== $moica_message) {
+				return self::validation_error( $moica_message, $provider, null );
+			}
 		}
 
 		return self::validate_amount_conservation( $params, $provider );
@@ -161,8 +178,8 @@ final class InvoiceParamsValidator {
 
 		// 第 7 碼（0-indexed 6）為 7 的進位特例
 		$is_valid = '7' === $company_id[6]
-			? ( 0 === $sum % 5 || 0 === ( $sum + 1 ) % 5 )
-			: ( 0 === $sum % 5 );
+		? ( 0 === $sum % 5 || 0 === ( $sum + 1 ) % 5 )
+		: ( 0 === $sum % 5 );
 
 		if (!$is_valid) {
 			return self::validation_error(
@@ -200,7 +217,25 @@ final class InvoiceParamsValidator {
 	}
 
 	/**
-	 * 不變式 3：金額守恆 salesAmount + taxAmount === totalAmount（整數 TWD）
+	 * 自然人憑證格式錯誤訊息
+	 *
+	 * @param string $moica    自然人憑證條碼
+	 * @param string $provider 發票服務 id
+	 * @return string 通過回空字串
+	 */
+	private static function get_moica_error( string $moica, string $provider ): string {
+		if (AmegoProvider::ID === $provider) {
+			return 1 === \preg_match( self::AMEGO_MOICA_PATTERN, $moica )
+			? ''
+			: \__( '自然人憑證格式不正確，需為 TP 開頭加 14 碼數字', 'power_checkout' );
+		}
+		return 1 === \preg_match( self::MOICA_PATTERN, $moica )
+		? ''
+		: \__( '自然人憑證格式不正確，需為 2 碼大寫英文加 14 碼數字', 'power_checkout' );
+	}
+
+	/**
+	 * 不變式 4：金額守恆 salesAmount + taxAmount === totalAmount（整數 TWD）
 	 *
 	 * @param array<string, mixed> $params   發票參數
 	 * @param string               $provider 發票服務 id
@@ -267,8 +302,9 @@ final class InvoiceParamsValidator {
 			$moica = '';
 		} elseif (EIndividual::MOICA === $ind_enum) {
 			// 自然人憑證：必填且格式正確
-			if ('' === $moica || 1 !== \preg_match( self::MOICA_PATTERN, $moica )) {
-				throw new \InvalidArgumentException( \__( '自然人憑證格式不正確', 'power_checkout' ) );
+			$moica_message = self::get_moica_error( $moica, $provider );
+			if ('' !== $moica_message) {
+				throw new \InvalidArgumentException( \esc_html( $moica_message ) );
 			}
 			$carrier = '';
 		} else {
