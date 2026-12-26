@@ -1,10 +1,14 @@
 <script lang="ts" setup>
+import HelpNote from '@/components/HelpNote.vue'
+
 defineProps<{ logistics?: boolean }>()
 </script>
 
 <template>
-	<el-alert type="info" class="mb-4" :closable="false" show-icon>
-		<template #title>取得 PAYUNi 串接資料</template>
+	<HelpNote
+		class="mb-4"
+		summary="取得方式：到 PAYUNi 商家後台複製商店代號、Hash Key、IV Key"
+	>
 		<ol class="pl-4 my-1 list-decimal">
 			<li>
 				登入 <a href="https://www.payuni.com.tw/" target="_blank" rel="noopener noreferrer">PAYUNi 商家後台</a>。
@@ -15,5 +19,5 @@ defineProps<{ logistics?: boolean }>()
 		<p v-if="logistics" class="my-1">
 			同一家商店的金流與物流可填同一組串接資料。請先確認這家商店已開通要使用的物流服務。
 		</p>
-	</el-alert>
+	</HelpNote>
 </template>
