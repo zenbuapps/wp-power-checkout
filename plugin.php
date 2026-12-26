@@ -61,6 +61,45 @@ final class Plugin {
 				'lc'               => 'ZmFsc2',
 			]
 		);
+
+		\add_action( 'network_admin_notices', [ __CLASS__, 'network_woocommerce_notice' ] );
+	}
+
+	/**
+	 * 多站台「網路管理 > 外掛」頁：所有子網站都沒有啟用 WooCommerce 時顯示說明
+	 *
+	 * 單站與子網站後台由 J7_Required_Plugins 顯示，它不支援網路管理頁。
+	 *
+	 * @return void
+	 */
+	public static function network_woocommerce_notice(): void {
+		$screen = \get_current_screen();
+		if ( null === $screen || 'plugins-network' !== $screen->id || !\current_user_can( 'manage_network_plugins' ) ) {
+			return;
+		}
+		if ( !\is_plugin_active_for_network( \plugin_basename( __FILE__ ) ) || \class_exists( 'WooCommerce' ) ) {
+			return;
+		}
+
+		// WooCommerce 可以只在部分子網站啟用，這種網路是正常的，不顯示
+		/** @var int[] $site_ids */
+		$site_ids = \get_sites(
+			[
+				'fields' => 'ids',
+				'number' => 100,
+			]
+		);
+		foreach ( $site_ids as $site_id ) {
+			if ( \in_array( 'woocommerce/woocommerce.php', (array) \get_blog_option( $site_id, 'active_plugins', [] ), true ) ) {
+				return;
+			}
+		}
+
+		\printf(
+			'<div class="notice notice-error"><p><strong>%1$s</strong> %2$s</p></div>',
+			\esc_html( self::$app_name ),
+			\esc_html__( '需要 WooCommerce 才能運作。請安裝 WooCommerce，並在整個網路或要使用的子網站啟用。', 'power_checkout' )
+		);
 	}
 
 	/**

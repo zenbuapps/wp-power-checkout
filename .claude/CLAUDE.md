@@ -307,6 +307,10 @@ Three `wp_localize_script` data objects power the frontend:
 
 Frontend access: always use `utils/env.ts`, never read `window` directly.
 
+### Activation without WooCommerce
+
+`register_activation_hook` callbacks in `plugin.php` run in the activation request, where WooCommerce may be missing or inactive. They must not touch any class that extends a WC class — even reading `SomeGateway::ID` autoloads `WC_Payment_Gateway` and is fatal. They only write options, so everything is initialized even if WooCommerce comes later (guard: `ActivationWithoutWooCommerceTest`, runs in a process without WC). The WooCommerce notice comes from `J7_Required_Plugins` (site admin only); Network Admin > Plugins has its own `Plugin::network_woocommerce_notice()`.
+
 ---
 
 ## Coding Standards
