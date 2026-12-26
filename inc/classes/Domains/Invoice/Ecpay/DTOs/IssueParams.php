@@ -2,17 +2,21 @@
 /**
  * 綠界發票開立參數 DTO（內層 Data）
  *
- * 依結帳時填寫的發票資訊（InvoiceParams）決定開立 B2C（個人/雲端/載具/捐贈）或 B2B（公司統編）。
+ * 依結帳時填寫的發票資訊（InvoiceParams）組出個人/雲端/載具/捐贈或公司（統編）發票。
+ * 全部走 B2C 開立 API：綠界文件說明買方是營業人時帶 CustomerIdentifier 即可，不需要另外串接 B2B API
+ * （B2B API 要未稅金額、自行計算稅額，且必須先建立每一個買方的交易對象）。
  *
- * 重要規則（查 ECPay-API-Skill guides/04, guides/05）：
+ * 重要規則：
  *   - B2C：Donation='1' 時 CarrierType 必須為空字串（互斥）；LoveCode 為愛心碼
  *   - B2C：CustomerPhone 或 CustomerEmail 至少填一個
  *   - B2C：SalesAmount 必須等於所有 Items[].ItemAmount 加總（四捨五入）
- *   - B2B：CustomerIdentifier（統編 8 碼）必填；無載具/捐贈；Items 用 ItemTax（稅額）非 ItemTaxType
+ *   - 公司：CustomerIdentifier（統編 8 碼）必填；Print='1'，因此名稱與地址不可空白；無載具/捐贈
+ *   - 金額一律為含稅，稅額由綠界依 TaxType 計算
  *   - 外層與 Data 層都要有 MerchantID
  *
  * @see .claude/skills/ECPay-API-Skill/guides/04-invoice-b2c.md
- * @see .claude/skills/ECPay-API-Skill/guides/05-invoice-b2b.md
+ * @see https://developers.ecpay.com.tw/7896.md B2C 開立發票
+ * @see https://developers.ecpay.com.tw/24230.md B2B 開立發票（注意事項：開立給營業人可直接串接 B2C）
  */
 
 declare(strict_types=1);
@@ -32,6 +36,9 @@ use J7\WpUtils\Classes\DTO;
 /** 綠界發票開立參數 DTO */
 final class IssueParams extends DTO {
 
+	/** @var string 公司發票必須列印，地址不可空白；訂單沒有地址（例如虛擬商品）時的後備值 */
+	private const EMPTY_ADDRESS = '未提供';
+
 	/** @var string 特店編號（Data 層也需填） */
 	public string $MerchantID = '';
 
@@ -44,7 +51,7 @@ final class IssueParams extends DTO {
 	/** @var string 客戶 Email（Phone/Email 擇一） */
 	public string $CustomerEmail = '';
 
-	/** @var string 統一編號（8 碼數字）；B2B 必填、B2C 選填 */
+	/** @var string 統一編號（8 碼數字）；公司發票必填 */
 	public string $CustomerIdentifier = '';
 
 	/** @var string 客戶名稱 */
@@ -80,6 +87,17 @@ final class IssueParams extends DTO {
 	/** @var string 發票類型 '07'=一般 '08'=特種 */
 	public string $InvType = '07';
 
+	// 以下欄位只有公司發票的特定課稅別才會設定；未設定時 to_array() 不會輸出
+
+	/** @var int 特種稅額類別，TaxType='3'（免稅）時為 8 */
+	public int $SpecialTaxType;
+
+	/** @var string 通關方式 '1'=非經海關出口 '2'=經海關出口，含零稅率商品時必填 */
+	public string $ClearanceMark;
+
+	/** @var string 零稅率原因 71~79，含零稅率商品時必填（或在綠界廠商後台設定） */
+	public string $ZeroTaxRateReason;
+
 	/** @var string[] 必填 */
 	protected array $require_properties = [
 		'MerchantID',
@@ -89,7 +107,7 @@ final class IssueParams extends DTO {
 	];
 
 	/**
-	 * 從訂單 + 設定建立 B2C / B2B 開立參數
+	 * 從訂單 + 設定建立開立參數
 	 *
 	 * @param \WC_Order $order       訂單
 	 * @param string    $merchant_id 特店編號
@@ -138,6 +156,15 @@ final class IssueParams extends DTO {
 			];
 		}
 
+		$invoice_args = self::resolve_invoice_args( $order );
+		// 公司發票的課稅別與明細另外處理，其他類型送出的資料維持不變
+		if (!empty( $invoice_args['CustomerIdentifier'] )) {
+			$company_args = self::resolve_company_args( $order, $items );
+			return new self(
+				\wp_parse_args( $company_args, \wp_parse_args( $invoice_args, self::get_base_args( $order, $merchant_id ) ) )
+			);
+		}
+
 		// 確保 SalesAmount 與 Items 加總一致（綠界要求加總相符），以訂單總額為準微調尾差
 		$order_total = (int) \round( (float) $order->get_total() );
 		if ($items && $order_total !== $sales_amount) {
@@ -150,21 +177,152 @@ final class IssueParams extends DTO {
 			$sales_amount                       = $order_total;
 		}
 
-		$base_args = [
+		$base_args = \wp_parse_args(
+			[
+				'SalesAmount' => $sales_amount,
+				'Items'       => $items,
+			],
+			self::get_base_args( $order, $merchant_id )
+		);
+
+		return new self( \wp_parse_args( $invoice_args, $base_args ) );
+	}
+
+	/**
+	 * 所有發票類型共用的買方與編號欄位
+	 *
+	 * @param \WC_Order $order       訂單
+	 * @param string    $merchant_id 特店編號
+	 *
+	 * @return array<string, mixed>
+	 */
+	private static function get_base_args( \WC_Order $order, string $merchant_id ): array {
+		return [
 			'MerchantID'    => $merchant_id,
 			'RelateNumber'  => self::build_relate_number( $order ),
 			'CustomerPhone' => $order->get_billing_phone(),
 			'CustomerEmail' => $order->get_billing_email(),
 			'CustomerName'  => \trim( $order->get_formatted_billing_full_name() ),
 			'CustomerAddr'  => OrderUtils::get_full_address( $order ),
-			'SalesAmount'   => $sales_amount,
-			'Items'         => $items,
 			'InvType'       => '07',
 		];
+	}
 
-		$invoice_args = self::resolve_invoice_args( $order );
+	/**
+	 * 公司發票的地址、課稅別、明細與總額
+	 *
+	 * 總額一定等於訂單總額，明細加總等於總額；稅額由綠界依課稅別計算。
+	 *
+	 * @param \WC_Order                        $order 訂單
+	 * @param array<int, array<string, mixed>> $items 依訂單項目組出的明細（尚未處理尾差）
+	 *
+	 * @return array<string, mixed>
+	 */
+	private static function resolve_company_args( \WC_Order $order, array $items ): array {
+		$items       = self::allocate_discount_by_tax_type( $order, $items );
+		$order_total = (int) \round( (float) $order->get_total() );
+		$diff        = $order_total - (int) \array_sum( \array_column( $items, 'ItemAmount' ) );
 
-		return new self( \wp_parse_args( $invoice_args, $base_args ) );
+		// 尾差（外加的營業稅、四捨五入）屬於應稅商品，優先併入最後一筆應稅明細
+		if ($items && $diff) {
+			$taxable_keys                  = \array_keys( \array_column( $items, 'ItemTaxType' ), ETaxType::TAXABLE->value, true );
+			$index                         = $taxable_keys ? \end( $taxable_keys ) : \count( $items ) - 1;
+			$items[ $index ]['ItemAmount'] = (int) $items[ $index ]['ItemAmount'] + $diff;
+		}
+
+		$amounts = [];
+		foreach ( $items as $index => $item ) {
+			// 綠界規定單價 × 數量 = 合計，除不盡時單價帶小數（最多 7 位）
+			$price                        = (int) $item['ItemAmount'] / \max( 1, (int) $item['ItemCount'] );
+			$items[ $index ]['ItemPrice'] = \is_int( $price ) ? $price : \round( $price, 7 );
+			$items[ $index ]['ItemSeq']   = $index + 1;
+
+			$type             = (string) $item['ItemTaxType'];
+			$amounts[ $type ] = ( $amounts[ $type ] ?? 0 ) + (int) $item['ItemAmount'];
+		}
+
+		$tax_types = \array_map( 'strval', \array_keys( \array_filter( $amounts ) ) );
+		$args      = [
+			'SalesAmount' => $order_total,
+			'Items'       => $items,
+			'TaxType'     => match (\count( $tax_types )) {
+				0       => ETaxType::TAXABLE->value,
+				1       => $tax_types[0],
+				default => ETaxType::MIXED->value,
+			},
+		];
+		if (ETaxType::EXEMPT->value === $args['TaxType']) {
+			$args['SpecialTaxType'] = 8;
+		}
+		if (!\trim( OrderUtils::get_full_address( $order ) )) {
+			$args['CustomerAddr'] = self::EMPTY_ADDRESS;
+		}
+
+		/**
+		 * 調整綠界公司發票的開立參數
+		 *
+		 * 含零稅率商品時綠界要求 ClearanceMark（通關方式）與 ZeroTaxRateReason（零稅率原因），
+		 * 屬於商家的申報內容，外掛不代為猜測，由此 filter 補上。
+		 *
+		 * @param array<string, mixed> $args  開立參數
+		 * @param \WC_Order            $order 訂單
+		 */
+		$filtered = \apply_filters( 'power_checkout_ecpay_company_invoice_params', $args, $order );
+
+		return \is_array( $filtered ) ? $filtered : $args;
+	}
+
+	/**
+	 * 訂單含免稅 / 零稅率商品時，把折價券依商品課稅別分攤
+	 *
+	 * 折價券本身沒有課稅別，直接當成應稅會讓全免稅訂單變成混合稅別，也會算錯混合稅別的稅額。
+	 *
+	 * @param \WC_Order                        $order 訂單
+	 * @param array<int, array<string, mixed>> $items 明細
+	 *
+	 * @return array<int, array<string, mixed>>
+	 */
+	private static function allocate_discount_by_tax_type( \WC_Order $order, array $items ): array {
+		$has_non_taxable = (bool) \array_filter(
+			$items,
+			static fn( array $item ): bool => (int) $item['ItemAmount'] > 0 && ETaxType::TAXABLE->value !== $item['ItemTaxType']
+		);
+		if (!$has_non_taxable) {
+			return $items;
+		}
+
+		$discounts = [];
+		foreach ( $order->get_items() as $item ) {
+			if (!$item instanceof \WC_Order_Item_Product) {
+				continue;
+			}
+			$type               = self::map_tax_type( $item )->value;
+			$discounts[ $type ] = ( $discounts[ $type ] ?? 0.0 ) + (float) $item->get_subtotal() - (float) $item->get_total();
+		}
+		if (!\array_filter( $discounts )) {
+			return $items;
+		}
+
+		$others = \array_values(
+			\array_filter( $items, static fn( array $item ): bool => !\str_starts_with( (string) $item['ItemName'], '折價券' ) || (int) $item['ItemAmount'] > 0 )
+		);
+		foreach ( $discounts as $type => $discount ) {
+			$amount = (int) \round( $discount ) * -1;
+			if (!$amount) {
+				continue;
+			}
+			$others[] = [
+				'ItemSeq'     => 0,
+				'ItemName'    => '折價券',
+				'ItemCount'   => 1,
+				'ItemWord'    => '件',
+				'ItemPrice'   => $amount,
+				'ItemTaxType' => (string) $type,
+				'ItemAmount'  => $amount,
+			];
+		}
+
+		return $others;
 	}
 
 	/**
@@ -192,7 +350,7 @@ final class IssueParams extends DTO {
 			];
 		}
 
-		// 公司（B2B）
+		// 公司
 		if (isset( $args->invoiceType ) && EInvoiceType::COMPANY === $args->invoiceType) {
 			return [
 				'CustomerIdentifier' => $args->companyId,

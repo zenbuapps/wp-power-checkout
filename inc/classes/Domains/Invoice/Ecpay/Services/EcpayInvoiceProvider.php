@@ -44,6 +44,7 @@ use J7\PowerCheckout\Domains\Invoice\Ecpay\DTOs\IssueResponse;
 use J7\PowerCheckout\Domains\Invoice\Ecpay\DTOs\QueryParams;
 use J7\PowerCheckout\Domains\Invoice\Ecpay\Http\EcpayInvoiceApiException;
 use J7\PowerCheckout\Domains\Invoice\Ecpay\Http\InvoiceApiClient;
+use J7\PowerCheckout\Domains\Invoice\Ecpay\Shared\Enums\ETaxType;
 use J7\PowerCheckout\Domains\Invoice\Shared\DTOs\InvoiceParams;
 use J7\PowerCheckout\Domains\Invoice\Shared\Enums\EInvoiceType;
 use J7\PowerCheckout\Domains\Invoice\Shared\Helpers\InvoiceParamsValidator;
@@ -63,6 +64,9 @@ final class EcpayInvoiceProvider extends BaseService implements IInvoiceService,
 	use \J7\WpUtils\Traits\SingletonTrait;
 
 	public const ID = 'ecpay';
+
+	/** @var string 公司發票由 B2C API 開立的標記（issued_data['api']），作廢與折讓要走同一組 API */
+	private const API_B2C = 'b2c';
 
 	/**
 	 * 記錄 log
@@ -126,11 +130,9 @@ final class EcpayInvoiceProvider extends BaseService implements IInvoiceService,
 
 		try {
 			$settings = EcpayInvoiceSettingsDTO::instance();
-			$is_b2b   = self::is_b2b( $order );
-
 			$params   = IssueParams::from_order( $order, $settings->merchant_id );
 			$client   = new InvoiceApiClient( $order );
-			$response = $client->issue( $params, $is_b2b );
+			$response = $client->issue( $params, false ); // 公司發票同樣走 B2C 開立 API，以 CustomerIdentifier 帶統編
 
 			if (!$response instanceof IssueResponse) {
 				// 開立失敗一律不寫入 issued_data；讀錯誤明細經 map_error 映射.
@@ -138,6 +140,10 @@ final class EcpayInvoiceProvider extends BaseService implements IInvoiceService,
 			}
 
 			$result = self::build_issued_data( $response );
+			if ('' !== $params->CustomerIdentifier) {
+				$result['api']      = self::API_B2C;
+				$result['tax_type'] = $params->TaxType;
+			}
 			$meta_keys->update_issued_data( $result );
 			$meta_keys->update_provider_id( self::ID );
 
@@ -170,7 +176,7 @@ final class EcpayInvoiceProvider extends BaseService implements IInvoiceService,
 
 		try {
 			$settings = EcpayInvoiceSettingsDTO::instance();
-			$is_b2b   = self::is_b2b( $order );
+			$is_b2b   = self::is_issued_by_b2b_api( $order );
 
 			$raw_issued_data = $meta_keys->get_issued_data();
 			/** @var array<string, mixed> $issued_data */
@@ -240,6 +246,13 @@ final class EcpayInvoiceProvider extends BaseService implements IInvoiceService,
 				);
 			}
 
+			// 混合稅別發票的折讓必須逐項指定課稅別，單憑折讓金額無法判斷，不送出錯誤的稅別
+			if (ETaxType::MIXED->value === (string) ( $issued_data['tax_type'] ?? '' )) {
+				$message = \__( '混合稅別發票無法自動開立折讓，請至綠界廠商後台依商品課稅別開立', 'power_checkout' );
+				self::logger( "開立折讓失敗 #{$order->get_id()}：{$message}", 'warning', [], 0, $order );
+				return NormalizedError::from( ErrorCode::VALIDATION, $message, [ 'provider' => self::ID ] );
+			}
+
 			// 金額驗證：> 0 且 ≤ 原發票總額（否則 VALIDATION）
 			$allowance_amount = (int) \round( $amount );
 			$order_total      = (int) \round( (float) $order->get_total() );
@@ -267,7 +280,7 @@ final class EcpayInvoiceProvider extends BaseService implements IInvoiceService,
 			}
 
 			$settings = EcpayInvoiceSettingsDTO::instance();
-			$is_b2b   = self::is_b2b( $order );
+			$is_b2b   = self::is_issued_by_b2b_api( $order );
 
 			$params = $is_b2b
 			? AllowanceParams::for_b2b( $settings->merchant_id, $issued_data, $allowance_amount )
@@ -323,7 +336,7 @@ final class EcpayInvoiceProvider extends BaseService implements IInvoiceService,
 
 		try {
 			$settings = EcpayInvoiceSettingsDTO::instance();
-			$is_b2b   = self::is_b2b( $order );
+			$is_b2b   = self::is_issued_by_b2b_api( $order );
 
 			$params   = AllowanceInvalidParams::from_allowance_data( $settings->merchant_id, $allowance_data, $is_b2b );
 			$client   = new InvoiceApiClient( $order );
@@ -429,13 +442,20 @@ final class EcpayInvoiceProvider extends BaseService implements IInvoiceService,
 	}
 
 	/**
-	 * 是否為 B2B 發票（結帳時選擇「公司」/有統編）
+	 * 已開立的發票是否由 B2B API 開立
+	 *
+	 * 公司發票現在都由 B2C API 開立（issued_data 帶 api 標記）；
+	 * 沒有標記的公司發票是舊版資料，作廢與折讓維持走 B2B API。
 	 *
 	 * @param \WC_Order $order 訂單
 	 *
 	 * @return bool
 	 */
-	private static function is_b2b( \WC_Order $order ): bool {
+	private static function is_issued_by_b2b_api( \WC_Order $order ): bool {
+		$issued_data = ( new MetaKeys( $order ) )->get_issued_data();
+		if (\is_array( $issued_data ) && self::API_B2C === ( $issued_data['api'] ?? '' )) {
+			return false;
+		}
 		$issue_params = ( new MetaKeys( $order ) )->get_issue_params();
 		if (!$issue_params) {
 			return false;

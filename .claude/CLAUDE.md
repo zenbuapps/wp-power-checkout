@@ -15,7 +15,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - **ECPay ECPG** (`ecpay_ecpg`) — Embedded payment (站內付 2.0); frontend JS SDK, AES-128-CBC, 3DS ThreeDURL; credit card only
 - **ECPay Logistics** (`ecpay_logistics`) — ECPay AllInOne Logistics v2; convenience store (FAMI/UNIMART/HILIFE) + home delivery (HOME, with temperature); B2C (2000132) + C2C (2000933) account types; COD (IsCollection) + online payment; two-phase store selection (TempTrade → CreateByTempTrade); AES-JSON callback
 - **Amego** — Taiwan e-invoice issuance/void
-- **ECPay Invoice** (`ecpay`) — Taiwan e-invoice B2C/B2B via ECPay; AES-128-CBC; parallel with Amego, switchable from admin
+- **ECPay Invoice** (`ecpay`) — Taiwan e-invoice via ECPay; AES-128-CBC; company (UBN) invoices use the **B2C** API with `CustomerIdentifier` (see ECPay Company Invoice); parallel with Amego, switchable from admin
 - **ezPay Invoice** (`ezpay`) — Taiwan e-invoice B2C/B2B via NewebPay ezPay; AES-256-CBC (PKCS#7 blocksize=32 + ZERO_PADDING + hex lowercase); CheckCode SHA256; issue/void/allowance (open+void)/query; parallel with Amego & ECPay Invoice, switchable from admin
 - **PAYUNi UPP** (`payuni_upp`) — Redirect-based payment (UNiPaypage V2.0); AES-256-GCM + `hex(base64(cipher):::base64(tag))` + SHA256 HashInfo; supports credit card (one-time/installment), ATM, CVS, icash Pay, LINE Pay, JKoPay, Apple Pay, Google Pay; NotifyURL + signed ReturnURL sync; per-attempt MerTradeNo (`PCU{order_id}_{ts}` + history); credit card API refund (uncaptured full refund → void auth)/capture/void_auth; query trade; sandbox end-to-end verified (card pay, ATM code, query 補單, capture, void-as-refund)
 - **PAYUNi Logistics** (`payuni_logistics`) — 7-ELEVEN B2C/C2C (ship_map store picker → `/api/logistics/trade` 1.3, print_label) + 黑貓宅配 HOME (`/api/home_delivery/trade` 1.2,託運單 `get_obt_number_pdf`, return `/api/home_delivery/refund`) + C2B 退貨便; same MerID/HashKey/HashIV as PAYUNi payment; status Notify `power-checkout/payuni/logistics/status-notify`; `unified_state` mapping; legacy-exempt from capability 501 check; sandbox verified (B2C/C2C/HOME create + query + HOME PDF)
@@ -847,6 +847,14 @@ Three layers, same rules (blank or wrong company UBN never reaches a provider; i
 - `cancel()` idempotency: `cancelled_data` counts only when there is no `issued_data` (issue → cancel → re-issue → cancel must really send the second void)
 
 ---
+
+## ECPay Company Invoice (ecpay)
+
+- Company invoices go through `/B2CInvoice/Issue` + `CustomerIdentifier`, **not** `/B2BInvoice/Issue`. ECPay docs (7809 / 24230) say so explicitly; the B2B API wants tax-excluded amounts + `TaxAmount` / `TotalAmount`, every buyer pre-registered (`6000015`), and returns no invoice date (needed to void). Sending the B2C payload to it always failed (`6000028` / `6000014`)
+- Amounts are tax-inclusive, `SalesAmount` = order total; ECPay computes the tax from `TaxType`. Company-only handling lives in `IssueParams::resolve_company_args()`; individual / carrier / donation payloads must stay byte-identical (`EcpayCompanyInvoiceTest`)
+- `TaxType` from item `_pc_tax_type`: all exempt → `3` + `SpecialTaxType` 8; all zero-rated → `2`; taxable + one other → `9` (merchant needs ECPay approval; three types in one invoice are rejected). Coupons are split per tax type; rounding / added tax goes to the last taxable item; `ItemPrice` keeps up to 7 decimals; empty address → 「未提供」(Print=1 requires one)
+- Zero-rated items need `ClearanceMark` (+ `ZeroTaxRateReason`): never guessed, supplied through filter `power_checkout_ecpay_company_invoice_params` `( array $args, \WC_Order $order )`; otherwise ECPay answers `5000007`
+- `pc_issued_data` of company invoices carries `api=b2c` + `tax_type`; void / allowance follow it. Company data without the mark (old versions) still uses the B2B endpoints. Mixed-tax (`9`) invoices cannot get an automatic allowance (`VALIDATION`)
 
 ## ezPay Invoice Flow (ezpay)
 
