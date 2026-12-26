@@ -201,6 +201,13 @@ final class PayuniMetaKeys {
 	public function update_payment_info( array $value ): void {
 		$this->_order->update_meta_data( self::PAYMENT_INFO_KEY, $value );
 		$this->_order->save_meta_data();
+
+		/**
+		 * 訂單的取號繳費資訊（ATM 帳號 / 超商代碼 / 條碼與期限）已寫入
+		 *
+		 * @param \WC_Order $order 訂單
+		 */
+		\do_action( 'power_checkout_payment_info_updated', $this->_order );
 	}
 
 	/** @return string 取得請退款 / 取消授權狀態（未設定回空字串） */

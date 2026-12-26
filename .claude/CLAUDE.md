@@ -508,6 +508,18 @@ Each step writes an order note with the sent amount; the query-result note is wr
 
 ---
 
+## Payment Reminder Email (issue #149)
+
+`Payment/Shared/Services/PaymentReminderJob` + `Payment/Shared/Emails/PaymentReminderEmail` (WC_Email id `pc_payment_reminder`, option `woocommerce_pc_payment_reminder_settings`, templates `inc/templates/emails/{,plain/}pc-payment-reminder.php`, theme-overridable).
+
+- Every `*MetaKeys::update_payment_info()` of `ecpay_aio` / `ecpay_ecpg` / `newebpay_mpg` / `payuni_upp` / `tcat_pay` fires `power_checkout_payment_info_updated( $order )` → one AS action per order (`pc_payment_reminder`, args `{order_id}`, group `power_checkout`) at deadline − 24h; taking a new number reschedules; < 24h left or unparsable deadline → none. A new gateway with a code + confirmed deadline format: add it to `PaymentInfoResolver::from_order()` and fire the action
+- Deadline = `PaymentInfoDTO::get_expire_timestamp()`: always Asia/Taipei (never the site timezone), date-only = 23:59:59, unknown format → `null` (never guess). **Not scheduled**: `paynow` (webhook meta format not documented) and SHOPLINE virtual account (`dueDate` format not documented)
+- `run()` re-reads the order: `needs_payment()`, current payment method still has a code, not expired, due (executed early → rescheduled); at most one mail per code — `_pc_payment_reminder_sent` is written **before** sending; disabled email → nothing sent, not marked
+- Default on/off: option `power_checkout_payment_reminder_default_enabled` resolved once on `init` p1 (must stay earlier than `TwoColumnLayoutService` p5, whose flag is one of the existing-site traces): existing site → `no`, new install → `yes`; missing → off. Admin-saved value always wins
+- Order link: member → My Account view-order; guest → order-received with key (WC empties the cart on order-received, so members are not sent there)
+
+---
+
 ## NewebPay MPG Payment Flow (newebpay_mpg)
 
 1. `before_process_payment()` marks `_pc_newebpay_redirect_pending` and returns the order-received URL (no API call)
@@ -515,7 +527,7 @@ Each step writes an order note with the sent amount; the query-result note is wr
 3. thank-you page (`woocommerce_thankyou_newebpay_mpg`): shows ATM account / CVS code / barcode + expiry from `_pc_newebpay_payment_info` (CustomerURL points to our ReturnURL, so NewebPay never shows the code to the customer); pending without a code → 「前往付款」 (order-pay)
 4. `TradeInfoCrypto::decrypt()` strips 1–32 PKCS#7 padding manually — NewebPay pads with a **32-byte** block (pad > 16 breaks OpenSSL's default unpad, issue #24)
 5. **Credit refund routing** (`Managers/RefundRouter` + `DTOs/MpgRefundState` + `Shared/Enums/MpgRefundMode`): NewebPay rejects a refund on an uncaptured trade with `TRA10039`「退款金額已超過請款金額」(prod order 4469). `process_refund` first queries QueryTradeInfo (per-request cache, shared with `process_gateway_refund`): `TradeStatus=1` + `CloseStatus=0` → Cancel (void auth, **full amount only**, partial → `VALIDATION`); `CloseStatus=1` → Close CloseType=1 `Cancel=1` (cancel capture) then Cancel; `CloseStatus=2/3` → Close CloseType=2 (partial OK, max `BackBalance` = remaining refundable); `TradeStatus=3/6`, other status, or `BackBalance=0` → `CONFLICT`, no API; query failure / missing `CloseStatus` → `UNKNOWN` = old direct refund. Each step writes an order note (query result note is written outside the DB transaction so it survives rollback); failure notes carry the sent `Amt`. Sandbox facts (2026-12-20): capture is simulated instantly (`CloseStatus` 0 → 3, so `CloseStatus=1` is mock-tested only), cancel-capture after that → `TRA10094`, void after capture → `TRA10048`, a 2nd partial refund the same day → `TRA10030`. UI: Vue `RefundDialog` and the WC native refund area (`js/src/external/RefundState`, loads on「退款」click) relabel the button「取消授權 / 取消請款並取消授權 / 退款」or disable it with the reason (`utils/refund-state.ts`, `pnpm test:js`). `ACTION_CAPTURE` / `ACTION_CANCEL_AUTH` order actions unchanged
-6. `StatusManager`: paid = `RespondCode=00` **or** (offline type + `PayTime`); code-issued = offline type + not paid → write payment info, keep pending; failure notices on paid / code-issued orders only add a note (never overwrite detail/info or revert status); paid writes the settled MerchantOrderNo back to `_pc_newebpay_order_no` (QueryTradeInfo); callback lookup matches current number **and** history
+6. `StatusManager`: paid = `RespondCode=00` **or** (offline type + `PayTime`); code-issued = offline type + not paid → write payment info, keep pending; a re-taken code (current MerchantOrderNo, different content) overwrites the info while resends / old numbers do not; failure notices on paid / code-issued orders only add a note (never overwrite detail/info or revert status); paid writes the settled MerchantOrderNo back to `_pc_newebpay_order_no` (QueryTradeInfo); callback lookup matches current number **and** history
 
 ## Refund Failure Handling (all gateways)
 
@@ -956,6 +968,7 @@ Existing TW display format (`DefaultSetting::modify_tw_address_formats`) stays a
 | `_pc_logistics_return_ref` | Reverse-logistics (return) ID (ECPay ReturnLogisticsID); written by `create_return`; also indexed by `get_order_by_ref` for reverse-logistics status callbacks |
 | `_pc_payuni_trade_no` | Current MerTradeNo (`PCU{order_id}_{ts}`; legacy `PCU{order_id}`); written when the UPP form is rendered, overwritten with the **paid** attempt on settle; query / refund / capture use it |
 | `_pc_payuni_trade_no_history` | Every MerTradeNo ever sent (multi-row meta); NotifyURL / ReturnURL lookup fallback so old attempts' ATM/CVS notices still settle |
+| `_pc_payment_reminder_sent` | Payment reminder email: md5 of gateway + code + deadline already reminded (at most one mail per code) |
 | `_pc_logistics_status_push_at` / `_pc_logistics_poll_started_at` / `_pc_logistics_poll_round` / `_pc_logistics_poll_failures` | `ShipmentStatusPoller`: push received (polling off for this order) / first schedule time / completed queries / consecutive failures |
 | `_pc_payuni_redirect_pending` | `yes` after `process_payment`; order-received auto-submits UPP once, then cleared |
 | `_pc_payuni_payment_detail` | PAYUNi payment result detail from NotifyURL decrypted inner payload (includes `TradeNo`, `PaymentType` — used for refund routing) |
@@ -1051,6 +1064,9 @@ Existing TW display format (`DefaultSetting::modify_tw_address_formats`) stays a
 | filter `power_checkout_payuni_subscription_related_subscriptions` | Subscriptions related to an order (tests / other subscription plugins) |
 | filter `wc_subscriptions_object_data` | Exclude PAYUNi per-attempt meta from WCS copying (payuni_subscription only) |
 | `pc_logistics_status_poll` (Action Scheduler action, group `power_checkout`) | `ShipmentStatusPoller::run( order_id, provider_id )` — logistics status polling fallback (no push URL configured); scheduled after create-shipment, back-off per provider settings, cancelled by a verified push |
+| action `power_checkout_payment_info_updated` | `( \WC_Order $order )` — ATM / CVS / barcode payment info written to the order; schedules the payment reminder |
+| `pc_payment_reminder` (Action Scheduler action, group `power_checkout`) | `PaymentReminderJob::run( order_id )` — reminder email 24h before the payment deadline |
+| `woocommerce_email_classes` | Register `PaymentReminderEmail` (`pc_payment_reminder`) |
 | `pc_tcat_pay_reconcile` (Action Scheduler action, group `power_checkout`) | `TcatPayReconcileJob::run( order_id )` — 黑貓PAY reconcile safety net for missed APNs; scheduled after append, re-scheduled per method back-off; never cancels |
 | filter `power_checkout_tcat_pay_reconcile_delay` | Reconcile delay seconds `( int $default, int $order_id, string $method, int $round )` (default credit 300→1800 back-off / CVS-ATM 14400); floor 60 |
 | filter `power_checkout_logistics_provider_ids` | Extend `LogisticsApiService::PROVIDER_IDS` (new providers / test doubles) |

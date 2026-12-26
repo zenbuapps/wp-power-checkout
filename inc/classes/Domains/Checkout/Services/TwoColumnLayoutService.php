@@ -119,7 +119,7 @@ final class TwoColumnLayoutService {
 	 *
 	 * @return bool
 	 */
-	private static function has_existing_provider_settings(): bool {
+	public static function has_existing_provider_settings(): bool {
 		foreach ( self::EXISTING_SITE_PROVIDER_IDS as $provider_id ) {
 			if ( false !== \get_option( ProviderUtils::get_option_name( $provider_id ), false ) ) {
 				return true;

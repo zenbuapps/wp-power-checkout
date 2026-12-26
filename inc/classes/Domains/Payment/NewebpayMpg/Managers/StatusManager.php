@@ -179,17 +179,21 @@ final class StatusManager {
 	 * @return void
 	 */
 	private function handle_offline_get_code( MpgMetaKeys $meta_keys, string $payment_type ): void {
-		// 冪等：已寫入取號資訊則不重複
-		if ( $meta_keys->get_payment_info() ) {
-			return;
-		}
-
 		// 萃取繳費資訊欄位（依付款方式不同）
 		$info_keys = [ 'PaymentType', 'BankCode', 'CodeNo', 'Barcode_1', 'Barcode_2', 'Barcode_3', 'ExpireDate', 'ExpireTime', 'StoreType', 'StoreCode' ];
 		$info      = [];
 		foreach ( $info_keys as $key ) {
 			if ( isset( $this->result[ $key ] ) && '' !== $this->result[ $key ] ) {
 				$info[ $key ] = $this->result[ $key ];
+			}
+		}
+
+		// 已有取號資訊時，只有「目前編號」帶來不同內容（顧客重新取號）才更新；重送與舊編號的通知不覆寫
+		$existing = $meta_keys->get_payment_info();
+		if ( $existing ) {
+			$order_no = (string) ( $this->result['MerchantOrderNo'] ?? '' );
+			if ( '' === $order_no || $order_no !== $meta_keys->get_order_no() || $info === $existing ) {
+				return;
 			}
 		}
 
