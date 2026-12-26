@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { Tickets } from '@element-plus/icons-vue'
 import { useMutation } from '@tanstack/vue-query'
+import { ElMessageBox } from 'element-plus'
 import { computed, ref } from 'vue'
 
 import apiClient from '@/api'
@@ -80,8 +81,33 @@ const { mutate: cancelInvoice, isPending: isCanceling } = useMutation({
 	},
 })
 
-const handleCancel = () => {
+// #141：作廢不可逆，先確認才送出
+// - 開立的服務商已停用時後端拿不到號碼（空字串），改用「這張發票」
+// - autofocus 關閉：避免連按 Enter 直接作廢
+// - 點遮罩不關閉：否則連點「作廢發票」時，第二下會把剛開的確認框關掉
+const handleCancel = async () => {
 	const orderId = appData?.order?.id
+	const target = appData?.invoice_number
+		? `發票 ${appData.invoice_number} `
+		: '這張發票'
+	try {
+		await ElMessageBox.confirm(
+			`確定要作廢${target}嗎？作廢後無法復原。`,
+			'作廢發票',
+			{
+				type: 'warning',
+				confirmButtonText: '作廢發票',
+				confirmButtonType: 'danger',
+				cancelButtonText: '取消',
+				autofocus: false,
+				closeOnClickModal: false,
+				modalClass: 'pc-invoice-cancel-confirm',
+			}
+		)
+	} catch {
+		// 取消、X、Esc：不送出
+		return
+	}
 	cancelInvoice(orderId)
 }
 </script>
@@ -242,5 +268,12 @@ const handleCancel = () => {
 	display: flex;
 	flex-wrap: wrap;
 	gap: 0 12px;
+}
+</style>
+
+<style>
+/* #141：ElMessageBox 不能指定 z-index（inline 約 2000），要蓋過 WP 後台固定頁首（99999）；與上方對話框同層 */
+.pc-invoice-cancel-confirm {
+	z-index: 999999 !important;
 }
 </style>
