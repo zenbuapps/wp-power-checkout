@@ -24,7 +24,9 @@ declare module '@wordpress/plugins' {
 
 declare module '@wordpress/element' {
 	export function createElement(...args: unknown[]): unknown
-	export function useState<S>(initial: S): [S, (value: S) => void]
+	export function useState<S>(
+		initial: S,
+	): [S, (value: S | ((prev: S) => S)) => void]
 	export function useEffect(
 		effect: () => void | (() => void),
 		deps?: unknown[],

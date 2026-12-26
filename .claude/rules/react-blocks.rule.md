@@ -93,6 +93,10 @@ The `BlocksIntegration` class (extends WC `AbstractPaymentMethodType`) handles:
 - `get_payment_method_data()` returns: name, title, description, supports, order_button_text, icons
 - Registered via `woocommerce_blocks_payment_method_type_registration` action
 
+## Invoice Form Block (`pc_invoice.tsx`)
+
+What is on screen at「下單」is what the order gets; there is no「套用」button. Every change goes to `wc/store/checkout` `setExtensionData('pc_invoice', …)` (WC < 9.9: `__internalSetExtensionData`), errors to `wc/store/validation` (blocks the order; the wrong field carries `has-error` so WC scrolls to it). Restore after reload = `sessionStorage` `pc_invoice_draft`, removed once the order completes. Do **not** call `extensionCartUpdate` while the customer edits: each response makes WC re-send the address 1.5s later and a click on「下單」in that window is lost.
+
 ## Build Config
 
 - Vite config: `vite.config.block.ts`

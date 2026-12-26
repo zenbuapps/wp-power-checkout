@@ -11,7 +11,9 @@
  *      cart.extensions['pc_invoice']，前端 useSelect(wc/store/cart) 讀得到已填值（刷新 / 持久）。
  *   3. register_update_callback（namespace pc_invoice）：前端 extensionCartUpdate 送入發票欄位，
  *      後端 InvoiceParamsValidator sanitize + validate 後暫存於 WC session。
- *   4. 下單寫 meta：woocommerce_store_api_checkout_order_processed 把 session 發票參數搬進
+ *   4. 下單：下單請求帶 extensions['pc_invoice']（顧客畫面上的內容），handle_checkout_request 驗證後
+ *      取代 session 暫存；格式錯誤回 400，不成立訂單。沒帶時（瀏覽器仍是舊版 JS）沿用 session 暫存。
+ *   5. 下單寫 meta：woocommerce_store_api_checkout_order_processed 把 session 發票參數搬進
  *      order meta（與 classic 同一個 `_pc_issue_invoice_params` key），並清除 session 暫存。
  *
  * ⚠️ classic 結帳的下單寫 meta 由 CheckoutFields::save_checkout_field_to_order
@@ -27,6 +29,7 @@ declare(strict_types=1);
 
 namespace J7\PowerCheckout\Domains\Invoice\Shared\Services;
 
+use Automattic\WooCommerce\StoreApi\Exceptions\RouteException;
 use J7\PowerCheckout\Domains\Invoice\ProviderRegister;
 use J7\PowerCheckout\Domains\Invoice\Shared\Helpers\CartInvoiceSession;
 use J7\PowerCheckout\Domains\Invoice\Shared\Helpers\InvoiceParamsValidator;
@@ -64,7 +67,10 @@ final class BlocksInvoiceIntegration {
 			self::register_store_api();
 		}
 
-		// 4. block 下單：把 session 暫存發票參數搬進 order meta
+		// 4. block 下單：以下單請求帶的發票內容為準，格式錯誤擋下
+		\add_action( 'woocommerce_store_api_checkout_update_order_from_request', [ __CLASS__, 'handle_checkout_request' ], 10, 2 );
+
+		// 5. block 下單：把 session 暫存發票參數搬進 order meta
 		\add_action( 'woocommerce_store_api_checkout_order_processed', [ __CLASS__, 'save_block_checkout_meta' ], 10, 1 );
 	}
 
@@ -167,6 +173,17 @@ final class BlocksInvoiceIntegration {
 			);
 		}
 
+		// 下單請求的 extensions['pc_invoice']（選填）
+		if (\function_exists( 'woocommerce_store_api_register_endpoint_data' )) {
+			\woocommerce_store_api_register_endpoint_data(
+				[
+					'endpoint'        => 'checkout',
+					'namespace'       => self::NAMESPACE,
+					'schema_callback' => [ __CLASS__, 'checkout_extension_schema' ],
+				]
+			);
+		}
+
 		// update callback：前端 extensionCartUpdate 送入發票欄位 → sanitize + validate → 暫存 session
 		if (\function_exists( 'woocommerce_store_api_register_update_callback' )) {
 			\woocommerce_store_api_register_update_callback(
@@ -222,6 +239,79 @@ final class BlocksInvoiceIntegration {
 				'readonly'    => true,
 			],
 		];
+	}
+
+	/**
+	 * 下單請求 extensions schema（全部選填）
+	 *
+	 * 請求沒帶某個欄位時 WooCommerce 會自動補 null，所以型別必須允許 null
+	 *
+	 * @return array<string, mixed>
+	 */
+	public static function checkout_extension_schema(): array {
+		$schema = [];
+		foreach ( [ 'provider', 'invoiceType', 'individual', 'carrier', 'moica', 'companyName', 'companyId', 'donateCode', 'clear' ] as $key ) {
+			$schema[ $key ] = [
+				'description' => $key,
+				'type'        => [ 'string', 'null' ],
+				'context'     => [],
+				'optional'    => true,
+			];
+		}
+		return $schema;
+	}
+
+	/**
+	 * 於 block 下單：以下單請求帶的發票內容（顧客畫面上的內容）取代 session 暫存
+	 *
+	 * @param mixed $order   已依請求更新的訂單
+	 * @param mixed $request Store API 請求
+	 * @return void
+	 * @throws RouteException 發票內容格式錯誤（400，不成立訂單）
+	 */
+	public static function handle_checkout_request( mixed $order, mixed $request = null ): void {
+		try {
+			// PUT 只是更新草稿（備註、付款方式），不是下單
+			if (!$order instanceof \WC_Order || !$request instanceof \WP_REST_Request || 'POST' !== $request->get_method()) {
+				return;
+			}
+			$extensions = $request->get_param( 'extensions' );
+			$data       = \is_array( $extensions ) ? ( $extensions[ self::NAMESPACE ] ?? null ) : null;
+			// WooCommerce 會替沒帶的欄位補 null；全部都是 null = 請求沒帶發票內容
+			$data = \is_array( $data ) ? \array_filter( $data, 'is_string' ) : [];
+			if (!$data) {
+				return;
+			}
+
+			// 沒有勾選開立：清掉暫存，也清掉同一張訂單前一次下單（付款失敗）留下的內容
+			if (!empty( $data['clear'] )) {
+				CartInvoiceSession::clear();
+				$order->delete_meta_data( MetaKeys::get_issue_params_key() );
+				return;
+			}
+
+			/** @var array<string, mixed> $data */
+			$params = InvoiceParamsValidator::validate( $data );
+			if (!CartInvoiceSession::store( $params )) {
+				( new MetaKeys( $order ) )->update_issue_params( $params );
+			}
+		} catch ( \InvalidArgumentException $e ) {
+			throw new RouteException(
+				'power_checkout_invalid_invoice',
+				\sprintf(
+					/* translators: %s: 錯誤原因 */
+					\esc_html__( '發票資訊：%s，請修改後再送出。', 'power_checkout' ),
+					\esc_html( $e->getMessage() )
+				),
+				400
+			);
+		} catch ( \Throwable $e ) {
+			Plugin::logger(
+				'電子發票 block 下單讀取發票內容失敗',
+				'error',
+				[ 'error' => $e->getMessage() ]
+			);
+		}
 	}
 
 	/**
