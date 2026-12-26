@@ -6,7 +6,11 @@ namespace J7\PowerCheckout\Domains\Settings\Services;
 
 use J7\PowerCheckout\Domains\Checkout\DTOs\CheckoutEnhancementSettingsDTO;
 use J7\PowerCheckout\Domains\Invoice\ProviderRegister;
+use J7\PowerCheckout\Domains\Logistics\Payuni\Http\PayuniLogisticsCallback;
+use J7\PowerCheckout\Domains\Logistics\Payuni\Services\PayuniLogisticsProvider;
 use J7\PowerCheckout\Domains\Logistics\ProviderRegister as LogisticsProviderRegister;
+use J7\PowerCheckout\Domains\Logistics\SfExpress\Http\SfTrackPushCallback;
+use J7\PowerCheckout\Domains\Logistics\SfExpress\Services\SfExpressProvider;
 use J7\PowerCheckout\Domains\Logistics\Shared\Services\LogisticsApiService;
 use J7\PowerCheckout\Domains\Receipt\ProviderRegister as ReceiptProviderRegister;
 use J7\PowerCheckout\Domains\Payment\Shared\Interfaces\IPaymentProvider;
@@ -160,7 +164,7 @@ final class SettingApiService extends ApiBase {
 				[
 					'code'    => 'success',
 					'message' => "取得 {$provider_id} 設定成功（provider 未啟用，回傳已儲存設定）",
-					'data'    => $stored_settings,
+					'data'    => self::with_notify_url( $provider_id, $stored_settings ),
 				],
 				200
 			);
@@ -179,6 +183,26 @@ final class SettingApiService extends ApiBase {
 			],
 			200
 		);
+	}
+
+	/**
+	 * 停用中的供應商補上「要貼到物流後台的通知網址」（issue #138）
+	 *
+	 * 網址只跟站台網址有關，商家啟用前就要拿得到。只補這個唯讀欄位、不合併其他預設值，
+	 * 也不寫回 wp_options；已自訂的網址優先。
+	 *
+	 * @param string               $provider_id     provider id
+	 * @param array<string, mixed> $stored_settings 已儲存的設定
+	 * @return array<string, mixed>
+	 */
+	private static function with_notify_url( string $provider_id, array $stored_settings ): array {
+		if ( SfExpressProvider::ID === $provider_id ) {
+			$stored_settings['track_push_url'] = SfTrackPushCallback::url();
+		}
+		if ( PayuniLogisticsProvider::ID === $provider_id && empty( $stored_settings['notify_url'] ) ) {
+			$stored_settings['notify_url'] = PayuniLogisticsCallback::get_status_notify_url();
+		}
+		return $stored_settings;
 	}
 
 	/**

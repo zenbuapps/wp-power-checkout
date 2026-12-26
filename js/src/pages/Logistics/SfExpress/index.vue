@@ -14,6 +14,7 @@ import { merge, pick } from 'lodash-es'
 import { computed, reactive, ref, toRaw, watch } from 'vue'
 
 import apiClient from '@/api'
+import CopyableUrl from '@/components/CopyableUrl.vue'
 import HelpNote from '@/components/HelpNote.vue'
 import TrimmedInput from '@/components/TrimmedInput.vue'
 import {
@@ -334,7 +335,9 @@ const rules = reactive<FormRules<TFormData>>({
 			</p>
 		</HelpNote>
 		<el-form-item label="推送接收網址">
-			<el-input :model-value="trackPushUrl" readonly />
+			<CopyableUrl :url="trackPushUrl" label="推送接收網址">
+				申請聯調時把上方網址交給順豐，順豐才能把貨態傳回本站。
+			</CopyableUrl>
 		</el-form-item>
 		<el-form-item prop="push_sign_key" label="推送簽章金鑰">
 			<TrimmedInput
