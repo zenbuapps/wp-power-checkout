@@ -166,9 +166,10 @@ final class EzpayInvoiceProvider extends BaseService implements IInvoiceService,
 		$order = ( $order_or_id instanceof \WC_Order ) ? $order_or_id : OrderUtils::get_order( $order_or_id );
 
 		// region 冪等：已作廢過直接回傳.
+		// 作廢後又重新開立時（有 issued_data）不算已作廢，必須真的送出作廢，否則會誤報成功.
 		$meta_keys      = new MetaKeys( $order );
 		$cancelled_data = $meta_keys->get_cancelled_data();
-		if ( $cancelled_data ) {
+		if ( $cancelled_data && ! $meta_keys->get_issued_data() ) {
 			return $cancelled_data;
 		}
 		// endregion 冪等.
