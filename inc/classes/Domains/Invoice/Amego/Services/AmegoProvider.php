@@ -40,7 +40,9 @@ use J7\PowerCheckout\Domains\Invoice\Amego\Http\AmegoApiException;
 use J7\PowerCheckout\Domains\Invoice\Amego\Http\ApiClient;
 use J7\PowerCheckout\Domains\Invoice\Amego\Shared\Helpers\Requester;
 use J7\PowerCheckout\Domains\Invoice\Shared\DTOs\InvoiceParams as CheckoutInvoiceParams;
+use J7\PowerCheckout\Domains\Invoice\Shared\DTOs\InvoiceTaxBreakdown;
 use J7\PowerCheckout\Domains\Invoice\Shared\Helpers\InvoiceParamsValidator;
+use J7\PowerCheckout\Domains\Invoice\Shared\Helpers\InvoiceTaxGuard;
 use J7\PowerCheckout\Domains\Invoice\Shared\Helpers\MetaKeys;
 use J7\PowerCheckout\Domains\Invoice\Shared\Interfaces\IInvoiceService;
 use J7\PowerCheckout\Domains\Invoice\Shared\Interfaces\ISupportsAllowance;
@@ -106,7 +108,8 @@ final class AmegoProvider extends BaseService implements IInvoiceService, ISuppo
 		// endregion 冪等.
 
 		// region 統一驗證層：issue 第一步，失敗即回 VALIDATION，不打第三方 API.
-		$dispatch_error = InvoiceParamsValidator::validate_for_dispatch( self::build_dispatch_params( $order ) );
+		$dispatch_error = InvoiceParamsValidator::validate_for_dispatch( self::build_dispatch_params( $order ) )
+		?? InvoiceTaxGuard::check_issue( $order, self::ID );
 		if ( $dispatch_error instanceof \WP_Error ) {
 			self::logger(
 				"開立發票前置驗證失敗 #{$order->get_id()}：{$dispatch_error->get_error_message()}",
@@ -130,6 +133,13 @@ final class AmegoProvider extends BaseService implements IInvoiceService, ISuppo
 
 			// client 已寫入 issued_data + provider_id meta；回傳 DTO 陣列供呼叫端使用.
 			$result_array = $result->to_array();
+
+			// 依課稅別拆分開立時記下課稅別，折讓要用同一個課稅別.
+			$breakdown = InvoiceTaxBreakdown::for_item_tax_setting( $order );
+			if ( $breakdown ) {
+				$result_array['tax_type'] = (string) $breakdown->get_tax_type()->value;
+				$meta_keys->update_issued_data( $result_array );
+			}
 
 			self::logger(
 				"✅ Amego 開立發票成功 #{$order->get_id()}",
@@ -222,6 +232,13 @@ final class AmegoProvider extends BaseService implements IInvoiceService, ISuppo
 					\__( '尚未開立發票，無法開立折讓', 'power_checkout' ),
 					[ 'provider' => self::ID ]
 				);
+			}
+
+			// 混合稅別發票無法只憑折讓金額開立，不送出錯誤的稅別
+			$tax_error = InvoiceTaxGuard::check_allowance( $issued_data, self::ID );
+			if ( $tax_error ) {
+				self::logger( "開立折讓失敗 #{$order->get_id()}：{$tax_error->get_error_message()}", 'warning', [], 0, $order );
+				return $tax_error;
 			}
 
 			// 金額驗證：> 0 且 ≤ 原發票總額（否則 VALIDATION）.

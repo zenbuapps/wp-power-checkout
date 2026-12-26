@@ -18,6 +18,7 @@ use J7\PowerCheckout\Domains\Invoice\Shared\Services\InvoiceApiService;
 use J7\PowerCheckout\Domains\Invoice\Shared\Services\InvoiceFailureDefaults;
 use J7\PowerCheckout\Domains\Invoice\Shared\Services\InvoiceIssueFailureService;
 use J7\PowerCheckout\Domains\Invoice\Shared\Services\InvoiceOrderList;
+use J7\PowerCheckout\Domains\Invoice\Shared\Services\ItemTaxTypeService;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment;
 use J7\PowerCheckout\Domains\Settings\Services\SettingTabService;
 use J7\PowerCheckout\Plugin;
@@ -54,6 +55,9 @@ final class ProviderRegister {
 
 		// 判定新安裝／既有網站（失敗通知信、訂單列表欄位的預設值），不論是否啟用發票都要在更新後第一時間判定
 		InvoiceFailureDefaults::register_hooks();
+
+		// 商品的發票課稅別（設定「商品課稅別」開啟才作用，每個 callback 執行時判斷）
+		ItemTaxTypeService::register_hooks();
 
 		$any_enabled = false;
 		foreach ( self::$invoice_providers as $id => $class_name ) {

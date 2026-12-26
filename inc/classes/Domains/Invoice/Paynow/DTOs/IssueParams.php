@@ -26,6 +26,8 @@ use J7\PowerCheckout\Domains\Invoice\Paynow\Shared\Enums\ECarrierType;
 use J7\PowerCheckout\Domains\Invoice\Paynow\Shared\Enums\ETaxType;
 use J7\PowerCheckout\Domains\Invoice\Paynow\Shared\Enums\EZeroTaxReason;
 use J7\PowerCheckout\Domains\Invoice\Shared\DTOs\InvoiceParams;
+use J7\PowerCheckout\Domains\Invoice\Shared\DTOs\InvoiceTaxBreakdown;
+use J7\PowerCheckout\Domains\Invoice\Shared\DTOs\InvoiceTaxSettingsDTO;
 use J7\PowerCheckout\Domains\Invoice\Shared\Enums\EIndividual;
 use J7\PowerCheckout\Domains\Invoice\Shared\Enums\EInvoiceType;
 use J7\PowerCheckout\Domains\Invoice\Shared\Helpers\MetaKeys;
@@ -115,10 +117,17 @@ final class IssueParams {
 		? $total_amount - (int) \round( $total_amount / self::TAX_RATE )
 		: 0;
 
-		$items = self::build_items( $order, $total_amount, $is_b2b ? $tax_amount : 0 );
-
-		// 課稅別 / 零稅率原因：以結帳填寫的原始發票資訊覆蓋（讓 create() 的零稅率驗證得以生效）.
-		$tax_fields = self::resolve_tax_fields( $order );
+		$breakdown = InvoiceTaxBreakdown::for_item_tax_setting( $order );
+		if ( $breakdown ) {
+			// 設定「商品課稅別」開啟且含免稅／零稅率商品：依課稅別組金額與明細.
+			$tax_amount = $is_b2b ? $breakdown->get_tax_amount() : 0;
+			$items      = self::build_items_by_tax_type( $breakdown, $tax_amount );
+			$tax_fields = self::resolve_breakdown_tax_fields( $order, $breakdown );
+		} else {
+			$items = self::build_items( $order, $total_amount, $is_b2b ? $tax_amount : 0 );
+			// 課稅別 / 零稅率原因：以結帳填寫的原始發票資訊覆蓋（讓 create() 的零稅率驗證得以生效）.
+			$tax_fields = self::resolve_tax_fields( $order );
+		}
 
 		$base = [
 			'order_no'             => self::build_merchant_order_no( $order ),
@@ -135,6 +144,56 @@ final class IssueParams {
 		];
 
 		return self::create( \array_merge( $base, $invoice_fields, $tax_fields ) );
+	}
+
+	/**
+	 * 依課稅別組出明細；整張發票的稅額寫在金額最大的應稅明細
+	 *
+	 * @param InvoiceTaxBreakdown $breakdown  依課稅別拆分的明細.
+	 * @param int                 $tax_amount 整張發票稅額（B2C=0）.
+	 *
+	 * @return array<int, array<string, mixed>>
+	 */
+	private static function build_items_by_tax_type( InvoiceTaxBreakdown $breakdown, int $tax_amount ): array {
+		$items     = [];
+		$tax_index = null;
+		foreach ( $breakdown->get_integer_lines() as $index => $line ) {
+			$tax_type = ETaxType::from_code( $line['tax_type'] );
+			if ( ETaxType::SaleTax === $tax_type && ( null === $tax_index || $line['amount'] > $items[ $tax_index ]['amount'] ) ) {
+				$tax_index = $index;
+			}
+			$items[ $index ] = [
+				'quantity'    => $line['quantity'],
+				'unit_price'  => $line['price'],
+				'amount'      => $line['amount'],
+				'tax_type'    => $tax_type->value,
+				'tax_amount'  => 0,
+				'description' => $line['name'],
+			];
+		}
+		if ( null !== $tax_index ) {
+			$items[ $tax_index ]['tax_amount'] = $tax_amount;
+		}
+		return $items;
+	}
+
+	/**
+	 * 整張發票的課稅別；含零稅率時帶通關方式與零稅率原因
+	 *
+	 * @param \WC_Order           $order     訂單.
+	 * @param InvoiceTaxBreakdown $breakdown 依課稅別拆分的明細.
+	 *
+	 * @return array<string, mixed>
+	 * @throws \InvalidArgumentException 零稅率原因沒有填或不合法（正常流程由 InvoiceTaxGuard 先擋下）.
+	 */
+	private static function resolve_breakdown_tax_fields( \WC_Order $order, InvoiceTaxBreakdown $breakdown ): array {
+		$fields = [ 'tax_type' => ETaxType::from_code( $breakdown->get_tax_type()->value )->value ];
+		if ( $breakdown->has_zero_rated() ) {
+			$zero_tax                       = InvoiceTaxSettingsDTO::get_zero_tax_params( $order );
+			$fields['is_pass_customs']      = '2' === $zero_tax['clearance_mark'];
+			$fields['zero_tax_rate_reason'] = EZeroTaxReason::from_code( $zero_tax['zero_tax_rate_reason'] )->value;
+		}
+		return $fields;
 	}
 
 	/**

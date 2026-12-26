@@ -149,6 +149,11 @@ const routes = [
 		component: () => import('@/pages/Invoices/Paynow/index.vue'),
 		meta: { title: 'PayNow 立吉富電子發票' },
 	},
+	{
+		path: '/invoices/tax',
+		component: () => import('@/pages/Invoices/Tax/index.vue'),
+		meta: { title: '商品課稅別' },
+	},
 	{ path: '/receipts', component: () => import('@/pages/Receipts/index.vue') },
 	{
 		path: '/receipts/ecpay_receipt',

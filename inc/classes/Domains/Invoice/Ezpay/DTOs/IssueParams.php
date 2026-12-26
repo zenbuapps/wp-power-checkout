@@ -26,9 +26,12 @@ declare(strict_types=1);
 
 namespace J7\PowerCheckout\Domains\Invoice\Ezpay\DTOs;
 
+use J7\PowerCheckout\Domains\Invoice\Amego\Shared\Enums\ETaxType;
 use J7\PowerCheckout\Domains\Invoice\Ezpay\Shared\Enums\ECarrierType;
 use J7\PowerCheckout\Domains\Invoice\Ezpay\Shared\Enums\ECategory;
 use J7\PowerCheckout\Domains\Invoice\Shared\DTOs\InvoiceParams;
+use J7\PowerCheckout\Domains\Invoice\Shared\DTOs\InvoiceTaxBreakdown;
+use J7\PowerCheckout\Domains\Invoice\Shared\DTOs\InvoiceTaxSettingsDTO;
 use J7\PowerCheckout\Domains\Invoice\Shared\Enums\EIndividual;
 use J7\PowerCheckout\Domains\Invoice\Shared\Enums\EInvoiceType;
 use J7\PowerCheckout\Domains\Invoice\Shared\Helpers\MetaKeys;
@@ -125,6 +128,13 @@ final class IssueParams {
 		$invoice_args = self::resolve_invoice_args( $order );
 		$is_b2b       = ECategory::B2B->value === ( $invoice_args['Category'] ?? ECategory::B2C->value );
 
+		$breakdown = InvoiceTaxBreakdown::for_item_tax_setting( $order );
+		if ( $breakdown ) {
+			return self::create(
+				\array_merge( self::get_base_args( $order, $invoice_args ), self::resolve_tax_args( $order, $breakdown, $is_b2b ), $invoice_args )
+			);
+		}
+
 		// 唯一錨點：訂單含稅實付總額.
 		$grand = (int) \round( (float) $order->get_total() );
 
@@ -144,26 +154,94 @@ final class IssueParams {
 		// 取原始未稅項後，校正末項使 Σ ItemAmt === $target（鏡像 Ecpay 尾差校正）.
 		$items = self::adjust_items_to_target( self::build_items( $order ), $target );
 
-		$base = [
+		$tax_args = [
+			'TaxType'   => '1',
+			'TaxRate'   => '5',
+			'Amt'       => $amt,
+			'TaxAmt'    => $tax_amt,
+			'TotalAmt'  => $total_amt,
+			'ItemName'  => self::join_items( $items, 'name' ),
+			'ItemCount' => self::join_items( $items, 'count' ),
+			'ItemUnit'  => self::join_items( $items, 'unit' ),
+			'ItemPrice' => self::join_items( $items, 'price' ),
+			'ItemAmt'   => self::join_items( $items, 'amount' ),
+			'Status'    => '1', // 即時開立.
+		];
+
+		return self::create( \array_merge( self::get_base_args( $order, $invoice_args ), $tax_args, $invoice_args ) );
+	}
+
+	/**
+	 * 所有發票類型共用的編號與買受人欄位
+	 *
+	 * @param \WC_Order            $order        訂單.
+	 * @param array<string, mixed> $invoice_args 已解析的發票欄位片段.
+	 *
+	 * @return array<string, mixed>
+	 */
+	private static function get_base_args( \WC_Order $order, array $invoice_args ): array {
+		return [
 			'MerchantOrderNo' => self::build_merchant_order_no( $order ),
 			'BuyerName'       => self::resolve_buyer_name( $order, $invoice_args ),
 			'BuyerEmail'      => $order->get_billing_email(),
 			'BuyerAddress'    => '',
 			'PrintFlag'       => 'N',
-			'TaxType'         => '1',
-			'TaxRate'         => '5',
-			'Amt'             => $amt,
-			'TaxAmt'          => $tax_amt,
-			'TotalAmt'        => $total_amt,
-			'ItemName'        => self::join_items( $items, 'name' ),
-			'ItemCount'       => self::join_items( $items, 'count' ),
-			'ItemUnit'        => self::join_items( $items, 'unit' ),
-			'ItemPrice'       => self::join_items( $items, 'price' ),
-			'ItemAmt'         => self::join_items( $items, 'amount' ),
-			'Status'          => '1', // 即時開立.
 		];
+	}
 
-		return self::create( \array_merge( $base, $invoice_args ) );
+	/**
+	 * 設定「商品課稅別」開啟且含免稅／零稅率商品：依課稅別組金額與明細
+	 *
+	 * 混合稅別（TaxType=9）：Amt = AmtSales（應稅，未稅）+ AmtZero + AmtFree，稅額只有應稅的部分。
+	 * 混合稅別限 B2C，公司發票在送出前已由 InvoiceTaxGuard 擋下。
+	 *
+	 * @param \WC_Order           $order     訂單.
+	 * @param InvoiceTaxBreakdown $breakdown 依課稅別拆分的明細.
+	 * @param bool                $is_b2b    是否為公司發票（明細為未稅）.
+	 *
+	 * @return array<string, mixed>
+	 */
+	private static function resolve_tax_args( \WC_Order $order, InvoiceTaxBreakdown $breakdown, bool $is_b2b ): array {
+		$tax_type = $breakdown->get_tax_type();
+		$tax_amt  = $breakdown->get_tax_amount();
+		$amt      = $breakdown->total - $tax_amt;
+		$lines    = $breakdown->get_integer_lines();
+		$items    = \array_map(
+			static fn( array $line ): array => [
+				'name'   => $line['name'],
+				'count'  => $line['quantity'],
+				'unit'   => '件',
+				'price'  => $line['price'],
+				'amount' => $line['amount'],
+			],
+			$lines
+		);
+		// B2B 明細為未稅；免稅與零稅率沒有稅額，不會有差額
+		$items = self::adjust_items_to_target( $items, $is_b2b ? $amt : $breakdown->total );
+
+		$args = [
+			'TaxType'   => (string) $tax_type->value,
+			'TaxRate'   => \in_array( $tax_type, [ ETaxType::EXEMPT, ETaxType::ZERO_RATED ], true ) ? '0' : '5',
+			'Amt'       => $amt,
+			'TaxAmt'    => $tax_amt,
+			'TotalAmt'  => $breakdown->total,
+			'ItemName'  => self::join_items( $items, 'name' ),
+			'ItemCount' => self::join_items( $items, 'count' ),
+			'ItemUnit'  => self::join_items( $items, 'unit' ),
+			'ItemPrice' => self::join_items( $items, 'price' ),
+			'ItemAmt'   => self::join_items( $items, 'amount' ),
+			'Status'    => '1', // 即時開立.
+		];
+		if ( ETaxType::MIXED === $tax_type ) {
+			$args['AmtSales']    = $breakdown->get_amount( ETaxType::TAXABLE ) - $tax_amt;
+			$args['AmtZero']     = $breakdown->get_amount( ETaxType::ZERO_RATED );
+			$args['AmtFree']     = $breakdown->get_amount( ETaxType::EXEMPT );
+			$args['ItemTaxType'] = self::join_items( $lines, 'tax_type' );
+		}
+		if ( $breakdown->has_zero_rated() ) {
+			$args['CustomsClearance'] = InvoiceTaxSettingsDTO::get_zero_tax_params( $order )['clearance_mark'];
+		}
+		return $args;
 	}
 
 	/**

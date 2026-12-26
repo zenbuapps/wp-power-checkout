@@ -56,6 +56,28 @@ enum EZeroTaxReason: string {
 	case Nine = 'Nine';
 
 	/**
+	 * 由財政部零稅率原因代碼（71～79）轉換；其他值為 None
+	 *
+	 * @param string $code 零稅率原因代碼.
+	 *
+	 * @return self
+	 */
+	public static function from_code( string $code ): self {
+		return match ( $code ) {
+			'71'    => self::ExportGoods,
+			'72'    => self::ExportLabor,
+			'73'    => self::FreeTaxGoods,
+			'74'    => self::OperatingGoodsOrLabor,
+			'75'    => self::InterNationsTransPort,
+			'76'    => self::InterNationsShip,
+			'77'    => self::SalesInterNationsShip,
+			'78'    => self::Eight,
+			'79'    => self::Nine,
+			default => self::None,
+		};
+	}
+
+	/**
 	 * 取得零稅率原因中文標籤
 	 *
 	 * @return string 標籤.

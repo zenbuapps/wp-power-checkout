@@ -6,6 +6,7 @@ namespace J7\PowerCheckout\Domains\Settings\Services;
 
 use J7\PowerCheckout\Domains\Checkout\DTOs\CheckoutEnhancementSettingsDTO;
 use J7\PowerCheckout\Domains\Invoice\ProviderRegister;
+use J7\PowerCheckout\Domains\Invoice\Shared\DTOs\InvoiceTaxSettingsDTO;
 use J7\PowerCheckout\Domains\Logistics\Payuni\Http\PayuniLogisticsCallback;
 use J7\PowerCheckout\Domains\Logistics\Payuni\Services\PayuniLogisticsProvider;
 use J7\PowerCheckout\Domains\Logistics\ProviderRegister as LogisticsProviderRegister;
@@ -149,6 +150,9 @@ final class SettingApiService extends ApiBase {
 		if (self::is_checkout_enhancement_route( $request )) {
 			return self::get_checkout_enhancement_settings();
 		}
+		if (InvoiceTaxSettingsDTO::PROVIDER_ID === self::route_provider_id( $request )) {
+			return self::invoice_tax_response( '取得商品課稅別設定成功' );
+		}
 
 		$provider_id = self::route_provider_id( $request );
 		$provider    = ProviderUtils::get_provider( $provider_id);
@@ -216,6 +220,14 @@ final class SettingApiService extends ApiBase {
 		if (self::is_checkout_enhancement_route( $request )) {
 			return self::post_checkout_enhancement_settings( $request );
 		}
+		if (InvoiceTaxSettingsDTO::PROVIDER_ID === self::route_provider_id( $request )) {
+			// 逐鍵驗證：不合法的值保留原設定，未知鍵不寫入
+			\update_option(
+				InvoiceTaxSettingsDTO::get_option_name(),
+				InvoiceTaxSettingsDTO::merge_valid( $request->get_params(), InvoiceTaxSettingsDTO::get_all() )
+			);
+			return self::invoice_tax_response( '儲存成功' );
+		}
 
 		$provider_id = self::route_provider_id( $request );
 
@@ -236,6 +248,23 @@ final class SettingApiService extends ApiBase {
 	}
 
 	// endregion settings 相關
+
+	/**
+	 * 商品課稅別設定（虛擬 provider invoice_tax）的回應
+	 *
+	 * @param string $message 訊息
+	 * @return \WP_REST_Response
+	 */
+	private static function invoice_tax_response( string $message ): \WP_REST_Response {
+		return new \WP_REST_Response(
+			[
+				'code'    => 'success',
+				'message' => $message,
+				'data'    => InvoiceTaxSettingsDTO::get_all(),
+			],
+			200
+		);
+	}
 
 	// region 結帳體驗強化（虛擬 provider checkout_enhancement）
 

@@ -31,6 +31,22 @@ enum ETaxType: string {
 	case MixTax = 'MixTax';
 
 	/**
+	 * 由共用課稅別代碼轉換
+	 *
+	 * @param int $code 1 應稅 / 2 零稅率 / 3 免稅 / 9 混合.
+	 *
+	 * @return self
+	 */
+	public static function from_code( int $code ): self {
+		return match ( $code ) {
+			2       => self::ZeroTax,
+			3       => self::FreeTax,
+			9       => self::MixTax,
+			default => self::SaleTax,
+		};
+	}
+
+	/**
 	 * 取得課稅別中文標籤
 	 *
 	 * @return string 標籤.

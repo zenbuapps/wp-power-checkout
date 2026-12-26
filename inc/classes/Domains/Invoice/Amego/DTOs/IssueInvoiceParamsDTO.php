@@ -14,6 +14,8 @@ use J7\PowerCheckout\Domains\Invoice\Amego\Shared\Enums\EPrinterType;
 use J7\PowerCheckout\Domains\Invoice\Amego\Shared\Enums\ETaxType;
 use J7\PowerCheckout\Domains\Invoice\Amego\Shared\Enums\EZeroTaxRateReason;
 use J7\PowerCheckout\Domains\Invoice\Shared\DTOs\InvoiceParams;
+use J7\PowerCheckout\Domains\Invoice\Shared\DTOs\InvoiceTaxBreakdown;
+use J7\PowerCheckout\Domains\Invoice\Shared\DTOs\InvoiceTaxSettingsDTO;
 use J7\PowerCheckout\Domains\Invoice\Shared\Enums\EIndividual;
 use J7\PowerCheckout\Domains\Invoice\Shared\Enums\EInvoiceType;
 use J7\PowerCheckout\Domains\Invoice\Shared\Helpers\MetaKeys;
@@ -114,6 +116,9 @@ final class IssueInvoiceParamsDTO extends DTO {
 	/** @var EPrintDetail 熱感應機是否列印明細 1:列印(預設) 0:不列印 */
 	public EPrintDetail $PrintDetail;
 
+	/** @var float|null 應稅商品的含稅合計，只有依課稅別拆分時才會設定（不會送出） */
+	protected ?float $taxable_amount = null;
+
 	/** @var string[] 必填 */
 	protected array $required_properties = [
 		'OrderId',
@@ -193,7 +198,13 @@ final class IssueInvoiceParamsDTO extends DTO {
 	protected function after_init(): void {
 		// 有打統編才需計算5%稅額，沒打統編發票一律帶0。
 		$has_company_id = $this->BuyerIdentifier !== '0000000000';
-		if ( $has_company_id ) {
+		if ( null !== $this->taxable_amount ) {
+			// 依課稅別拆分：只有應稅的部分計稅，免稅與零稅率金額放在各自的欄位
+			$this->TaxAmount   = $has_company_id
+			? $this->taxable_amount - \round( $this->taxable_amount / ( 1 + (float) $this->TaxRate ) )
+			: 0.0;
+			$this->SalesAmount = $this->taxable_amount - $this->TaxAmount;
+		} elseif ( $has_company_id ) {
 			$this->SalesAmount = \round($this->TotalAmount / ( 1 + (float) $this->TaxRate ));
 			$this->TaxAmount   = \round($this->TotalAmount - $this->SalesAmount);
 		} else {
@@ -239,6 +250,11 @@ final class IssueInvoiceParamsDTO extends DTO {
 
 	/** 從訂單創建實例 */
 	public static function create( \WC_Order $order ): self {
+		$breakdown = InvoiceTaxBreakdown::for_item_tax_setting( $order );
+		if ( $breakdown ) {
+			return self::create_by_tax_type( $order, $breakdown );
+		}
+
 		$SalesAmount        = 0.0;
 		$FreeTaxSalesAmount = 0.0;
 		$ZeroTaxSalesAmount = 0.0;
@@ -291,23 +307,84 @@ final class IssueInvoiceParamsDTO extends DTO {
 			$product_items[] = $product_item_dto;
 		}
 
-		$settings        = AmegoSettingsDTO::instance();
-		$order_args      = [
-			'OrderId'                           => $order->get_id() . StrHelper::get_unique_string(),
-			'ProductItem'                       => $product_items,
-			'FreeTaxSalesAmount'                => $FreeTaxSalesAmount,
-			'ZeroTaxSalesAmount'                => $ZeroTaxSalesAmount,
-			'TaxType'                           => self::get_order_tax_type( $SalesAmount, $FreeTaxSalesAmount, $ZeroTaxSalesAmount ),
-			'TaxRate'                           => (string) $settings->tax_rate,
-			'TotalAmount'                       => $order->get_total(),
-			// 'DetailVat'            => EDetailVat::INCLUDING_TAX, // 含稅
-							'DetailAmountRound' => EDetailAmountRound::ROUND_TO_INT, // 四捨五入
-		];
-		$order_args      = \array_merge( $order_args, self::get_buyer_contact_args( $order, $settings->is_minimal_buyer_data() ) );
-		$additional_args = self::get_additional_args($order);
-		$args            = \wp_parse_args( $additional_args, $order_args );
+		return self::create_with_order_args(
+			$order,
+			[
+				'ProductItem'        => $product_items,
+				'FreeTaxSalesAmount' => $FreeTaxSalesAmount,
+				'ZeroTaxSalesAmount' => $ZeroTaxSalesAmount,
+				'TaxType'            => self::get_order_tax_type( $SalesAmount, $FreeTaxSalesAmount, $ZeroTaxSalesAmount ),
+				'TotalAmount'        => $order->get_total(),
+			]
+		);
+	}
 
-		return new self( $args );
+	/**
+	 * 設定「商品課稅別」開啟且含免稅／零稅率商品：依課稅別拆分金額
+	 *
+	 * 明細一律含稅（DetailVat 預設值）。打統編時：
+	 * 營業稅額 = 應稅含稅合計 − round( 應稅含稅合計 ÷ 1.05 )、應稅銷售額 = 應稅含稅合計 − 營業稅額。
+	 *
+	 * @param \WC_Order           $order     訂單
+	 * @param InvoiceTaxBreakdown $breakdown 依課稅別拆分的明細
+	 *
+	 * @see https://invoice.amego.tw/api_doc/ 含稅商品金額計算邏輯
+	 */
+	private static function create_by_tax_type( \WC_Order $order, InvoiceTaxBreakdown $breakdown ): self {
+		$tax_type = $breakdown->get_tax_type();
+		$args     = [
+			'ProductItem'        => \array_map(
+				static fn( array $line ): ProductItemDTO => new ProductItemDTO(
+					[
+						'Description' => $line['name'],
+						'Quantity'    => $line['quantity'],
+						'UnitPrice'   => \round( $line['amount'] / $line['quantity'], 7 ),
+						'Amount'      => $line['amount'],
+						'Remark'      => '',
+						'TaxType'     => ETaxType::from( $line['tax_type'] ),
+					]
+				),
+				$breakdown->lines
+			),
+			'taxable_amount'     => (float) $breakdown->get_amount( ETaxType::TAXABLE ),
+			'FreeTaxSalesAmount' => (float) $breakdown->get_amount( ETaxType::EXEMPT ),
+			'ZeroTaxSalesAmount' => (float) $breakdown->get_amount( ETaxType::ZERO_RATED ),
+			'TaxType'            => $tax_type,
+			'TotalAmount'        => (float) $breakdown->total,
+		];
+		// 沒有應稅項目時稅率為 0
+		if ( \in_array( $tax_type, [ ETaxType::EXEMPT, ETaxType::ZERO_RATED ], true ) ) {
+			$args['TaxRate'] = '0';
+		}
+		if ( $breakdown->has_zero_rated() ) {
+			$zero_tax                     = InvoiceTaxSettingsDTO::get_zero_tax_params( $order );
+			$args['CustomsClearanceMark'] = (int) $zero_tax['clearance_mark'];
+			$args['ZeroTaxRateReason']    = EZeroTaxRateReason::from( (int) $zero_tax['zero_tax_rate_reason'] );
+		}
+		return self::create_with_order_args( $order, $args );
+	}
+
+	/**
+	 * 補上訂單編號、買方與載具資料後建立實例
+	 *
+	 * @param \WC_Order            $order 訂單
+	 * @param array<string, mixed> $args  明細、金額與課稅別
+	 */
+	private static function create_with_order_args( \WC_Order $order, array $args ): self {
+		$settings        = AmegoSettingsDTO::instance();
+		$order_args      = \array_merge(
+			[
+				'OrderId'           => $order->get_id() . StrHelper::get_unique_string(),
+				'TaxRate'           => (string) $settings->tax_rate,
+				// DetailVat 不帶，預設為含稅價
+				'DetailAmountRound' => EDetailAmountRound::ROUND_TO_INT, // 四捨五入
+			],
+			$args,
+			self::get_buyer_contact_args( $order, $settings->is_minimal_buyer_data() )
+		);
+		$additional_args = self::get_additional_args( $order );
+
+		return new self( \wp_parse_args( $additional_args, $order_args ) );
 	}
 
 	/**
@@ -330,8 +407,8 @@ final class IssueInvoiceParamsDTO extends DTO {
 	}
 
 	/**
-	 * 課稅別
-	 * 目前沒有考慮 4：應稅(特種稅率)　9：混合應稅與免稅或零稅率(限訊息C0401使用)
+	 * 課稅別（只看工程師寫入的 _pc_tax_type；設定「商品課稅別」開啟時改用 create_by_tax_type()）
+	 * 沒有考慮 4：應稅(特種稅率)　9：混合應稅與免稅或零稅率，維持原行為
 	 *
 	 * @param float $SalesAmount 應稅銷售額合計
 	 * @param float $FreeTaxSalesAmount 免稅銷售額合計

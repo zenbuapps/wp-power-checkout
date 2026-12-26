@@ -143,6 +143,7 @@ Memory mode router (`createMemoryHistory`):
 /invoices/ecpay                         → ECPay Invoice settings
 /invoices/ezpay                         → ezPay Invoice settings (js/src/pages/Invoices/Ezpay/index.vue)
 /invoices/paynow_invoice                → PayNow Invoice settings (js/src/pages/Invoices/Paynow/index.vue)
+/invoices/tax                           → 商品課稅別 (js/src/pages/Invoices/Tax/index.vue; not in ROUTER_MAPPER, entry button on /invoices)
 /checkout                               → 結帳強化設定 (js/src/pages/Checkout/index.vue)
 ```
 

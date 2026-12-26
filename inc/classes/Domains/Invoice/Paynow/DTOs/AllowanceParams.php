@@ -17,6 +17,7 @@ declare(strict_types=1);
 namespace J7\PowerCheckout\Domains\Invoice\Paynow\DTOs;
 
 use J7\PowerCheckout\Domains\Invoice\Paynow\Shared\Enums\ETaxType;
+use J7\PowerCheckout\Domains\Invoice\Shared\Helpers\InvoiceTaxGuard;
 
 /** PayNow 電子發票折讓開立參數 DTO */
 final class AllowanceParams {
@@ -24,12 +25,14 @@ final class AllowanceParams {
 	/**
 	 * Constructor（private，經 from_issued_data() 建立）
 	 *
-	 * @param string $invoice_number   原發票號碼.
-	 * @param int    $allowance_amount 折讓含稅金額（> 0）.
+	 * @param string   $invoice_number   原發票號碼.
+	 * @param int      $allowance_amount 折讓含稅金額（> 0）.
+	 * @param ETaxType $tax_type         原發票的課稅別.
 	 */
 	private function __construct(
 		private readonly string $invoice_number,
 		private readonly int $allowance_amount,
+		private readonly ETaxType $tax_type,
 	) {}
 
 	/**
@@ -50,7 +53,7 @@ final class AllowanceParams {
 			throw new \InvalidArgumentException( '折讓金額必須大於 0' );
 		}
 
-		return new self( $invoice_number, $allowance_amount );
+		return new self( $invoice_number, $allowance_amount, ETaxType::from_code( InvoiceTaxGuard::get_issued_tax_type( $issued_data )->value ) );
 	}
 
 	/**
@@ -70,7 +73,7 @@ final class AllowanceParams {
 					'unit_price'                   => $this->allowance_amount,
 					'amount'                       => $this->allowance_amount,
 					'tax'                          => 0,
-					'tax_type'                     => ETaxType::SaleTax->value,
+					'tax_type'                     => $this->tax_type->value,
 					'invoice_body_sequence_number' => 1,
 				],
 			],

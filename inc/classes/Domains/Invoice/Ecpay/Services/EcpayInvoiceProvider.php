@@ -47,7 +47,9 @@ use J7\PowerCheckout\Domains\Invoice\Ecpay\Http\InvoiceApiClient;
 use J7\PowerCheckout\Domains\Invoice\Ecpay\Shared\Enums\ETaxType;
 use J7\PowerCheckout\Domains\Invoice\Shared\DTOs\InvoiceParams;
 use J7\PowerCheckout\Domains\Invoice\Shared\Enums\EInvoiceType;
+use J7\PowerCheckout\Domains\Invoice\Shared\DTOs\InvoiceTaxBreakdown;
 use J7\PowerCheckout\Domains\Invoice\Shared\Helpers\InvoiceParamsValidator;
+use J7\PowerCheckout\Domains\Invoice\Shared\Helpers\InvoiceTaxGuard;
 use J7\PowerCheckout\Domains\Invoice\Shared\Helpers\MetaKeys;
 use J7\PowerCheckout\Domains\Invoice\Shared\Interfaces\IInvoiceService;
 use J7\PowerCheckout\Domains\Invoice\Shared\Interfaces\ISupportsAllowance;
@@ -115,7 +117,8 @@ final class EcpayInvoiceProvider extends BaseService implements IInvoiceService,
 		// endregion 冪等
 
 		// region 統一驗證層：issue 第一步，失敗即回 VALIDATION，不打第三方 API
-		$dispatch_error = InvoiceParamsValidator::validate_for_dispatch( self::build_dispatch_params( $order ) );
+		$dispatch_error = InvoiceParamsValidator::validate_for_dispatch( self::build_dispatch_params( $order ) )
+		?? InvoiceTaxGuard::check_issue( $order, self::ID );
 		if ($dispatch_error instanceof \WP_Error) {
 			self::logger(
 				"開立發票前置驗證失敗 #{$order->get_id()}：{$dispatch_error->get_error_message()}",
@@ -136,12 +139,17 @@ final class EcpayInvoiceProvider extends BaseService implements IInvoiceService,
 
 			if (!$response instanceof IssueResponse) {
 				// 開立失敗一律不寫入 issued_data；讀錯誤明細經 map_error 映射.
-				return self::error_from_client( $client, '開立發票失敗', $order );
+				// 混合稅別要先向綠界申請才能開立，未申請時綠界只回代碼，這裡直接告訴店家
+				$is_mixed = ETaxType::MIXED->value === $params->TaxType && InvoiceTaxBreakdown::for_item_tax_setting( $order );
+				return self::error_from_client( $client, $is_mixed ? '開立混合稅別發票失敗（須先向綠界申請混合稅別）' : '開立發票失敗', $order );
 			}
 
 			$result = self::build_issued_data( $response );
 			if ('' !== $params->CustomerIdentifier) {
-				$result['api']      = self::API_B2C;
+				$result['api'] = self::API_B2C;
+			}
+			// 公司發票、或依商品課稅別拆分開立的發票，記下課稅別供折讓判斷
+			if ('' !== $params->CustomerIdentifier || InvoiceTaxBreakdown::for_item_tax_setting( $order )) {
 				$result['tax_type'] = $params->TaxType;
 			}
 			$meta_keys->update_issued_data( $result );
@@ -246,11 +254,11 @@ final class EcpayInvoiceProvider extends BaseService implements IInvoiceService,
 				);
 			}
 
-			// 混合稅別發票的折讓必須逐項指定課稅別，單憑折讓金額無法判斷，不送出錯誤的稅別
-			if (ETaxType::MIXED->value === (string) ( $issued_data['tax_type'] ?? '' )) {
-				$message = \__( '混合稅別發票無法自動開立折讓，請至綠界廠商後台依商品課稅別開立', 'power_checkout' );
-				self::logger( "開立折讓失敗 #{$order->get_id()}：{$message}", 'warning', [], 0, $order );
-				return NormalizedError::from( ErrorCode::VALIDATION, $message, [ 'provider' => self::ID ] );
+			// 混合稅別發票無法只憑折讓金額開立，不送出錯誤的稅別
+			$tax_error = InvoiceTaxGuard::check_allowance( $issued_data, self::ID );
+			if ( $tax_error ) {
+				self::logger( "開立折讓失敗 #{$order->get_id()}：{$tax_error->get_error_message()}", 'warning', [], 0, $order );
+				return $tax_error;
 			}
 
 			// 金額驗證：> 0 且 ≤ 原發票總額（否則 VALIDATION）

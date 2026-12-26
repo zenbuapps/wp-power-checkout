@@ -20,6 +20,7 @@ declare( strict_types = 1 );
 namespace J7\PowerCheckout\Domains\Invoice\Amego\DTOs;
 
 use J7\PowerCheckout\Domains\Invoice\Amego\Shared\Enums\ETaxType;
+use J7\PowerCheckout\Domains\Invoice\Shared\Helpers\InvoiceTaxGuard;
 use J7\WpUtils\Classes\DTO;
 
 /** 光貿開立折讓請求參數 DTO（g0401） */
@@ -79,8 +80,9 @@ final class AllowanceParamsDTO extends DTO {
 
 		$original_invoice_date = self::to_ymd( $issued_data['invoice_time'] ?? null );
 
-		// 含稅折讓金額 → 未稅 / 稅額（5% 營業稅；B2C 不打統編稅額仍需於折讓明細帶 Tax）
-		$total_amount = (int) \round( $allowance_amount / 1.05 );
+		// 含稅折讓金額 → 未稅 / 稅額（5% 營業稅；B2C 不打統編稅額仍需於折讓明細帶 Tax）；免稅、零稅率發票沒有稅額
+		$tax_type     = InvoiceTaxGuard::get_issued_tax_type( $issued_data );
+		$total_amount = ETaxType::TAXABLE === $tax_type ? (int) \round( $allowance_amount / 1.05 ) : $allowance_amount;
 		$tax_amount   = $allowance_amount - $total_amount;
 
 		// 以單一彙總品項表示折讓（單價 / 小計為未稅）
@@ -93,7 +95,7 @@ final class AllowanceParamsDTO extends DTO {
 				'UnitPrice'             => $total_amount,
 				'Amount'                => $total_amount,
 				'Tax'                   => $tax_amount,
-				'TaxType'               => ETaxType::TAXABLE->value,
+				'TaxType'               => $tax_type->value,
 			],
 		];
 
