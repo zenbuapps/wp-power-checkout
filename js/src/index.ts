@@ -45,9 +45,11 @@ if (form && isPowerCheckoutSettingsPage(window.location.search)) {
 				gcTime: 15 * 60 * 1000, // 快取保留 15 分鐘
 				retry: 0, // 最多重試 0 次
 				refetchOnWindowFocus: false, // 禁用視窗聚焦時重新請求
+				refetchOnReconnect: false, // 網路重連不重抓，避免蓋掉表單還沒儲存的輸入
 			},
 			mutations: {
 				retry: 0, // mutation 失敗不重試次
+				scope: { id: 'settings' }, // 儲存與啟用切換依序送出：後端是整包讀出再寫回，同時送會互相蓋掉
 			},
 		},
 	})

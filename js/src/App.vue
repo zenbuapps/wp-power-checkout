@@ -1,12 +1,53 @@
 <script lang="ts" setup>
-import { computed } from 'vue'
+import { useQuery, useQueryClient } from '@tanstack/vue-query'
+import { computed, watch } from 'vue'
 import { useRoute } from 'vue-router'
+
+import apiClient from '@/api'
+import BreakableTitle from '@/components/BreakableTitle.vue'
+import ProviderStatusSwitch from '@/components/ProviderStatusSwitch.vue'
+import { ROUTER_MAPPER } from '@/router'
+import {
+	findProvider,
+	isProviderDetailKey,
+	type TSettingsListResponse,
+} from '@/utils/provider-status'
+import { resolveStatusProviderId } from '@/utils/settings-route'
 
 const route = useRoute()
 
 // 供應商設定頁（路由有 meta.title）統一在頂部顯示標題、儲存列黏在底部（issue #83）；列表頁沒有 meta.title，不受影響
 const pageTitle = computed(() =>
 	typeof route.meta?.title === 'string' ? route.meta.title : ''
+)
+
+// 標題列的啟用開關（issue #136）：與列表卡片共用 GET /settings 快取；「結帳」頁沒有整體啟用狀態，不顯示
+const statusProviderId = computed(() =>
+	resolveStatusProviderId(route.path, ROUTER_MAPPER)
+)
+
+const { data: settingsList } = useQuery<TSettingsListResponse>({
+	queryKey: ['settings'],
+	queryFn: async () => await apiClient.get('settings'),
+	enabled: computed(() => !!statusProviderId.value),
+})
+
+const statusProvider = computed(() =>
+	findProvider(settingsList.value, statusProviderId.value)
+)
+
+// 離開設定頁後清掉「切換啟用時標成過期」的設定快取：否則下次進頁會先顯示舊值、
+// 背景重抓完再覆蓋表單，剛輸入的內容會不見；清掉後會走載入遮罩，載完才能編輯
+const queryClient = useQueryClient()
+watch(
+	() => route.path,
+	() =>
+		queryClient.removeQueries({
+			type: 'inactive',
+			predicate: ({ queryKey, state }) =>
+				isProviderDetailKey(queryKey) && state.isInvalidated,
+		}),
+	{ flush: 'post' }
 )
 </script>
 
@@ -24,7 +65,19 @@ const pageTitle = computed(() =>
 		<div
 			:class="['flex-1 min-w-0 md:px-6', { 'pc-settings-page': !!pageTitle }]"
 		>
-			<h2 v-if="pageTitle" class="pc-settings-page__title">{{ pageTitle }}</h2>
+			<div v-if="pageTitle" class="pc-settings-page__header">
+				<h2 class="pc-settings-page__title">
+					<BreakableTitle :title="pageTitle" />
+				</h2>
+				<ProviderStatusSwitch
+					v-if="statusProvider"
+					:id="statusProviderId"
+					:key="statusProviderId"
+					class="pc-settings-page__status"
+					:title="pageTitle"
+					:enabled="statusProvider.enabled === 'yes' ? 'yes' : 'no'"
+				/>
+			</div>
 			<router-view />
 		</div>
 	</div>
@@ -128,9 +181,25 @@ const pageTitle = computed(() =>
 	margin-bottom: 0.5rem;
 }
 
-.pc-settings-page > .pc-settings-page__title {
+/* 標題 + 啟用開關（issue #136）：寬度與表單（40rem）一致；標題吃剩餘寬度，切換時不位移 */
+.pc-settings-page > .pc-settings-page__header {
 	order: 1;
+	display: flex;
+	align-items: flex-start;
+	gap: 1rem;
+	width: 100%;
+	max-width: 40rem;
 	margin: 0 0 1rem;
+}
+
+.pc-settings-page__status {
+	min-height: 1.75rem; /* 與標題第一行同高，垂直置中對齊 */
+}
+
+.pc-settings-page__title {
+	flex: 1;
+	min-width: 0;
+	margin: 0;
 	padding: 0;
 	font-size: 1.25rem;
 	font-weight: 600;

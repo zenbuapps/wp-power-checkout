@@ -31,3 +31,22 @@ export function resolveSettingsRoute(
 	}
 	return { ok: true, path }
 }
+
+/** 沒有「整體啟用狀態」的頁面（結帳強化是各功能獨立開關） */
+const PROVIDERS_WITHOUT_STATUS = ['checkout_enhancement']
+
+/**
+ * 由目前路由 path 反查供應商 id，決定標題列要不要顯示啟用開關（issue #136）
+ *
+ * @param path   目前路由 path
+ * @param mapper ROUTER_MAPPER（provider id → 路由 path）
+ * @returns 供應商 id；列表頁或沒有整體啟用狀態的頁面回傳空字串
+ */
+export function resolveStatusProviderId(
+	path: string,
+	mapper: Readonly<Record<string, string>>
+): string {
+	const id =
+		Object.keys(mapper).find((providerId) => mapper[providerId] === path) ?? ''
+	return PROVIDERS_WITHOUT_STATUS.includes(id) ? '' : id
+}
