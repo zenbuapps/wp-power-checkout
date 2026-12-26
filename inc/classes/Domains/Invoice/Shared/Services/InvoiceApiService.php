@@ -73,7 +73,7 @@ final class InvoiceApiService extends ApiBase {
 
 		[$service, $order] = self::get_service( $order_id, $args );
 		( new MetaKeys($order) )->update_issue_params( $args );
-		$result = $service->issue( $order  );
+		$result = InvoiceIssueFailureService::issue( $service, $order, InvoiceParams::create( $args )->provider );
 		return self::respond( $result );
 	}
 

@@ -15,6 +15,9 @@ use J7\PowerCheckout\Domains\Invoice\Shared\Interfaces\ISupportsAllowance;
 use J7\PowerCheckout\Domains\Invoice\Shared\Services\BlocksInvoiceIntegration;
 use J7\PowerCheckout\Domains\Invoice\Shared\Services\ClassicCheckoutInvoiceValidation;
 use J7\PowerCheckout\Domains\Invoice\Shared\Services\InvoiceApiService;
+use J7\PowerCheckout\Domains\Invoice\Shared\Services\InvoiceFailureDefaults;
+use J7\PowerCheckout\Domains\Invoice\Shared\Services\InvoiceIssueFailureService;
+use J7\PowerCheckout\Domains\Invoice\Shared\Services\InvoiceOrderList;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment;
 use J7\PowerCheckout\Domains\Settings\Services\SettingTabService;
 use J7\PowerCheckout\Plugin;
@@ -49,6 +52,9 @@ final class ProviderRegister {
 		\add_action( 'wp_enqueue_scripts', [ __CLASS__, 'issue_invoice_script' ], 20 );
 		\add_action( 'plugins_loaded', [ CheckoutFields::class, 'register_hooks' ], 1000);
 
+		// 判定新安裝／既有網站（失敗通知信、訂單列表欄位的預設值），不論是否啟用發票都要在更新後第一時間判定
+		InvoiceFailureDefaults::register_hooks();
+
 		$any_enabled = false;
 		foreach ( self::$invoice_providers as $id => $class_name ) {
 			// 如果電子發票啟用，才實例化放入容器
@@ -68,6 +74,10 @@ final class ProviderRegister {
 
 			// 傳統結帳送出時檢查發票資料（規則同區塊結帳；完全沒設定發票則不檢查）
 			ClassicCheckoutInvoiceValidation::register_hooks();
+
+			// 開立失敗：通知信、訂單列表的發票狀態欄與篩選
+			InvoiceIssueFailureService::register_hooks();
+			InvoiceOrderList::register_hooks();
 
 			// 退款自動開折讓 hook（部分退款 + 已開發票 + provider 支援折讓 + 設定開關開 → 自動開折讓）
 			\add_action( 'woocommerce_order_refunded', [ __CLASS__, 'maybe_issue_allowance_on_refund' ], 10, 2 );
@@ -252,6 +262,7 @@ final class ProviderRegister {
 	 * （auto_issue_order_statuses / auto_cancel_order_statuses）的 Invoice provider，
 	 * 逐一呼叫其 issue()/cancel()；回 \WP_Error 時記 order note。
 	 * 任何 \Throwable 一律攔截不外拋（never-throw 鐵律）。
+	 * 開立時所有服務商都沒成功，才把訂單標為「發票開立失敗」並通知店家。
 	 *
 	 * @param 'issue'|'cancel' $action       provider 方法名
 	 * @param string           $settings_key 對應的設定鍵
@@ -261,6 +272,10 @@ final class ProviderRegister {
 	 * @return void
 	 */
 	private static function run_auto_action( string $action, string $settings_key, int $order_id, string $action_label ): void {
+		$order       = null;
+		$issue_error = null;
+		$issue_by    = '';
+		$is_issued   = false;
 		try {
 			$order = \wc_get_order( $order_id );
 			if (!$order instanceof \WC_Order) {
@@ -286,13 +301,24 @@ final class ProviderRegister {
 				}
 
 				/** @var array<string, mixed>|\WP_Error $result */
-				$result = 'cancel' === $action ? $provider->cancel( $order ) : $provider->issue( $order );
+				$result = 'cancel' === $action ? $provider->cancel( $order ) : InvoiceIssueFailureService::try_issue( $provider, $order, $id );
 
 				if (\is_wp_error( $result )) {
 					self::note_provider_error( $order, $result, $action_label, $id );
+					$issue_error = $result;
+					$issue_by    = $id;
+				} else {
+					$is_issued = true;
 				}
 			}
+
+			if ('issue' === $action && !$is_issued && $issue_error) {
+				InvoiceIssueFailureService::record( $order, $issue_error, $issue_by );
+			}
 		} catch (\Throwable $e) {
+			if ('issue' === $action && $order instanceof \WC_Order && !$is_issued) {
+				InvoiceIssueFailureService::record( $order, InvoiceIssueFailureService::to_error( $e, $issue_by ), $issue_by );
+			}
 			Plugin::logger(
 				"{$action_label}失敗 #{$order_id}： {$e->getMessage()}",
 				'error',
@@ -379,6 +405,10 @@ final class ProviderRegister {
 		if ( !$order ) {
 			echo '無法取得訂單資訊';
 			return;
+		}
+
+		if ( $order instanceof \WC_Order ) {
+			InvoiceIssueFailureService::render_notice( $order );
 		}
 
 		\printf(
