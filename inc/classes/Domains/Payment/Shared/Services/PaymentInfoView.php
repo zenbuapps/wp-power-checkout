@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace J7\PowerCheckout\Domains\Payment\Shared\Services;
 
+use J7\PowerCheckout\Domains\Payment\EcpayAIO\Services\AioRedirectGateway;
+use J7\PowerCheckout\Domains\Payment\NewebpayMpg\Services\MpgRedirectGateway;
+use J7\PowerCheckout\Domains\Payment\Payuni\Services\PayuniUppGateway;
 use J7\PowerCheckout\Domains\Payment\Shared\DTOs\PaymentInfoDTO;
 use J7\PowerCheckout\Domains\Payment\Shared\Helpers\PaymentInfoResolver;
 use J7\PowerCheckout\Plugin;
@@ -17,6 +20,9 @@ final class PaymentInfoView {
 
 	/** @var string script / style handle */
 	private const HANDLE = 'pc-payment-info';
+
+	/** @var array<int, string> 完成頁使用本區塊的付款方式 */
+	private const GATEWAY_IDS = [ AioRedirectGateway::ID, MpgRedirectGateway::ID, PayuniUppGateway::ID ];
 
 	/** Register hooks */
 	public static function register_hooks(): void {
@@ -36,7 +42,10 @@ final class PaymentInfoView {
 
 			$order_id = \get_query_var( 'order-received' );
 			$order    = \is_numeric( $order_id ) ? \wc_get_order( (int) $order_id ) : null;
-			if ( ! $order instanceof \WC_Order || ! $order->needs_payment() || null === PaymentInfoResolver::from_order( $order ) ) {
+			if ( ! $order instanceof \WC_Order || ! \in_array( $order->get_payment_method(), self::GATEWAY_IDS, true ) ) {
+				return;
+			}
+			if ( ! $order->needs_payment() || null === PaymentInfoResolver::from_order( $order ) ) {
 				return;
 			}
 

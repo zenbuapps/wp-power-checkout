@@ -137,6 +137,13 @@ final class TcatPayMetaKeys {
 	public function update_payment_info( array $info ): void {
 		$this->order->update_meta_data( self::PAYMENT_INFO_KEY, $info );
 		$this->order->save();
+
+		/**
+		 * 訂單的取號繳費資訊（ATM 帳號 / 超商代碼 / 條碼與期限）已寫入
+		 *
+		 * @param \WC_Order $order 訂單
+		 */
+		\do_action( 'power_checkout_payment_info_updated', $this->order );
 	}
 
 	/** @return array<string, mixed> 付款明細 */
