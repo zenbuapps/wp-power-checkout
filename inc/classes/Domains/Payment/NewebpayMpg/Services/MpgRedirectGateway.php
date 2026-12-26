@@ -14,7 +14,6 @@ use J7\PowerCheckout\Domains\Payment\NewebpayMpg\Http\MpgCallback;
 use J7\PowerCheckout\Domains\Payment\NewebpayMpg\Http\QueryTradeClient;
 use J7\PowerCheckout\Domains\Payment\NewebpayMpg\Managers\RefundRouter;
 use J7\PowerCheckout\Domains\Payment\NewebpayMpg\Managers\StatusManager;
-use J7\PowerCheckout\Domains\Payment\NewebpayMpg\Shared\Enums\MpgPaymentMethod;
 use J7\PowerCheckout\Domains\Payment\NewebpayMpg\Shared\Enums\MpgRefundMode;
 use J7\PowerCheckout\Domains\Payment\NewebpayMpg\Shared\Enums\MpgStatus;
 use J7\PowerCheckout\Domains\Payment\NewebpayMpg\Shared\Helpers\MpgMetaKeys;
@@ -22,7 +21,9 @@ use J7\PowerCheckout\Domains\Payment\NewebpayMpg\Shared\Helpers\MpgOrderNo;
 use J7\PowerCheckout\Domains\Payment\NewebpayMpg\Shared\Helpers\MpgPaymentType;
 use J7\PowerCheckout\Domains\Payment\Shared\Abstracts\AbstractPaymentGateway;
 use J7\PowerCheckout\Domains\Payment\Shared\Helpers\BlocksIntegration;
+use J7\PowerCheckout\Domains\Payment\Shared\Helpers\PaymentInfoResolver;
 use J7\PowerCheckout\Domains\Payment\Shared\Interfaces\IGateway;
+use J7\PowerCheckout\Domains\Payment\Shared\Services\PaymentInfoView;
 use J7\PowerCheckout\Domains\Payment\Shared\Utils\GatewayUtils;
 use J7\PowerCheckout\Plugin;
 use J7\PowerCheckout\Domains\Payment\Shared\DTOs\PaymentCapabilitiesDTO;
@@ -160,9 +161,13 @@ final class MpgRedirectGateway extends AbstractPaymentGateway implements IGatewa
 			return;
 		}
 
-		$payment_info = ( new MpgMetaKeys( $order ) )->get_payment_info();
+		$payment_info = PaymentInfoResolver::from_order( $order );
 		if ( $payment_info ) {
-			echo self::get_payment_info_html( $payment_info ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- 內容已逐欄 escape
+			echo PaymentInfoView::get_html( // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- 內容已逐欄 escape
+				$payment_info,
+				'pc-newebpay-mpg-payment-info',
+				\__( '請於繳費期限內完成付款，付款完成後訂單會自動更新。', 'power_checkout' )
+			);
 			return;
 		}
 
@@ -176,44 +181,6 @@ final class MpgRedirectGateway extends AbstractPaymentGateway implements IGatewa
 			\esc_html__( '此訂單尚未完成付款。如需重新付款或改用其他付款方式，請點選「前往付款」。', 'power_checkout' ),
 			\esc_url( $order->get_checkout_payment_url() ),
 			\esc_html__( '前往付款', 'power_checkout' )
-		);
-	}
-
-	/**
-	 * 組前台取號繳費資訊 HTML（逐欄 escape）
-	 *
-	 * @param array<string, mixed> $payment_info 取號繳費資訊（StatusManager 寫入的 _pc_newebpay_payment_info）
-	 * @return string HTML
-	 */
-	private static function get_payment_info_html( array $payment_info ): string {
-		$method = MpgPaymentMethod::tryFrom( (string) ( $payment_info['PaymentType'] ?? '' ) );
-
-		$expire     = \trim( ( (string) ( $payment_info['ExpireDate'] ?? '' ) ) . ' ' . ( (string) ( $payment_info['ExpireTime'] ?? '' ) ) );
-		$code_label = MpgPaymentMethod::VACC === $method ? \__( '轉帳帳號', 'power_checkout' ) : \__( '繳費代碼', 'power_checkout' );
-
-		$rows = [
-			\__( '付款方式', 'power_checkout' ) => $method?->label() ?? (string) ( $payment_info['PaymentType'] ?? '' ),
-			\__( '銀行代碼', 'power_checkout' ) => (string) ( $payment_info['BankCode'] ?? '' ),
-			$code_label                     => (string) ( $payment_info['CodeNo'] ?? '' ),
-			\__( '條碼一', 'power_checkout' )  => (string) ( $payment_info['Barcode_1'] ?? '' ),
-			\__( '條碼二', 'power_checkout' )  => (string) ( $payment_info['Barcode_2'] ?? '' ),
-			\__( '條碼三', 'power_checkout' )  => (string) ( $payment_info['Barcode_3'] ?? '' ),
-			\__( '繳費期限', 'power_checkout' ) => $expire,
-		];
-
-		$items = '';
-		foreach ( $rows as $label => $value ) {
-			if ( '' === $value ) {
-				continue;
-			}
-			$items .= \sprintf( '<li>%1$s：<strong>%2$s</strong></li>', \esc_html( (string) $label ), \esc_html( $value ) );
-		}
-
-		return \sprintf(
-			'<section class="woocommerce-order-details pc-newebpay-mpg-payment-info"><h2 class="woocommerce-order-details__title">%1$s</h2><p>%2$s</p><ul>%3$s</ul></section>',
-			\esc_html__( '繳費資訊', 'power_checkout' ),
-			\esc_html__( '請於繳費期限內完成付款，付款完成後訂單會自動更新。', 'power_checkout' ),
-			$items
 		);
 	}
 

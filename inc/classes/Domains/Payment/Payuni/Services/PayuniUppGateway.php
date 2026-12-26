@@ -11,13 +11,14 @@ use J7\PowerCheckout\Domains\Payment\Payuni\Http\DoActionClient;
 use J7\PowerCheckout\Domains\Payment\Payuni\Http\PayuniCallback;
 use J7\PowerCheckout\Domains\Payment\Payuni\Http\QueryTradeClient;
 use J7\PowerCheckout\Domains\Payment\Payuni\Managers\StatusManager;
-use J7\PowerCheckout\Domains\Payment\Payuni\Shared\Enums\PayuniPaymentMethod;
 use J7\PowerCheckout\Domains\Payment\Payuni\Shared\Helpers\PayuniMetaKeys;
 use J7\PowerCheckout\Domains\Payment\Payuni\Shared\Helpers\PayuniTradeNo;
 use J7\PowerCheckout\Domains\Payment\Shared\Abstracts\AbstractPaymentGateway;
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\OrderStatus;
 use J7\PowerCheckout\Domains\Payment\Shared\Helpers\BlocksIntegration;
+use J7\PowerCheckout\Domains\Payment\Shared\Helpers\PaymentInfoResolver;
 use J7\PowerCheckout\Domains\Payment\Shared\Interfaces\IGateway;
+use J7\PowerCheckout\Domains\Payment\Shared\Services\PaymentInfoView;
 use J7\PowerCheckout\Domains\Payment\Shared\Utils\GatewayUtils;
 use J7\PowerCheckout\Plugin;
 use J7\PowerCheckout\Domains\Payment\Shared\DTOs\PaymentCapabilitiesDTO;
@@ -220,9 +221,13 @@ final class PayuniUppGateway extends AbstractPaymentGateway implements IGateway 
 			return;
 		}
 
-		$payment_info = ( new PayuniMetaKeys( $order ) )->get_payment_info();
+		$payment_info = PaymentInfoResolver::from_order( $order );
 		if ( $payment_info ) {
-			echo self::get_payment_info_html( $payment_info ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- 內容已逐欄 escape
+			echo PaymentInfoView::get_html( // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- 內容已逐欄 escape
+				$payment_info,
+				'pc-payuni-upp-payment-info',
+				\__( '請在繳費期限內完成付款，付款後訂單狀態會自動更新。', 'power_checkout' )
+			);
 			return;
 		}
 
@@ -235,40 +240,6 @@ final class PayuniUppGateway extends AbstractPaymentGateway implements IGateway 
 			\esc_html__( '這筆訂單還沒完成付款。要重新付款或改用其他付款方式，請按「前往付款」。', 'power_checkout' ),
 			\esc_url( $order->get_checkout_payment_url() ),
 			\esc_html__( '前往付款', 'power_checkout' )
-		);
-	}
-
-	/**
-	 * 組前台取號繳費資訊 HTML（逐欄 escape）
-	 *
-	 * @param array<string, mixed> $payment_info StatusManager 寫入的 _pc_payuni_payment_info
-	 * @return string HTML
-	 */
-	private static function get_payment_info_html( array $payment_info ): string {
-		$is_atm = PayuniPaymentMethod::ATM->payment_type() === (int) ( $payment_info['PaymentType'] ?? 0 );
-
-		$code_label = $is_atm ? \__( '轉帳帳號', 'power_checkout' ) : \__( '繳費代碼', 'power_checkout' );
-		$rows       = [
-			\__( '付款方式', 'power_checkout' ) => $is_atm ? \__( 'ATM 轉帳', 'power_checkout' ) : \__( '超商代碼繳費', 'power_checkout' ),
-			\__( '銀行代碼', 'power_checkout' ) => (string) ( $payment_info['BankType'] ?? '' ),
-			\__( '繳費超商', 'power_checkout' ) => (string) ( $payment_info['Store'] ?? '' ),
-			$code_label                     => (string) ( $payment_info['PayNo'] ?? '' ),
-			\__( '繳費期限', 'power_checkout' ) => (string) ( $payment_info['ExpireDate'] ?? '' ),
-		];
-
-		$items = '';
-		foreach ( $rows as $label => $value ) {
-			if ( '' === $value ) {
-				continue;
-			}
-			$items .= \sprintf( '<li>%1$s：<strong>%2$s</strong></li>', \esc_html( (string) $label ), \esc_html( $value ) );
-		}
-
-		return \sprintf(
-			'<section class="woocommerce-order-details pc-payuni-upp-payment-info"><h2 class="woocommerce-order-details__title">%1$s</h2><p>%2$s</p><ul>%3$s</ul></section>',
-			\esc_html__( '繳費資訊', 'power_checkout' ),
-			\esc_html__( '請在繳費期限內完成付款，付款後訂單狀態會自動更新。', 'power_checkout' ),
-			$items
 		);
 	}
 

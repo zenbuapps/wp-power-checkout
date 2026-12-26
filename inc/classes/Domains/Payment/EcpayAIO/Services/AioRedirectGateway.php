@@ -15,7 +15,9 @@ use J7\PowerCheckout\Domains\Payment\EcpayAIO\Shared\Helpers\EcpayMetaKeys;
 use J7\PowerCheckout\Domains\Payment\EcpayAIO\Shared\Helpers\EcpayPaymentType;
 use J7\PowerCheckout\Domains\Payment\EcpayAIO\Shared\Helpers\TradeNo;
 use J7\PowerCheckout\Domains\Payment\Shared\Abstracts\AbstractPaymentGateway;
+use J7\PowerCheckout\Domains\Payment\Shared\Helpers\PaymentInfoResolver;
 use J7\PowerCheckout\Domains\Payment\Shared\Interfaces\IGateway;
+use J7\PowerCheckout\Domains\Payment\Shared\Services\PaymentInfoView;
 use J7\PowerCheckout\Domains\Payment\Shared\Utils\GatewayUtils;
 use J7\PowerCheckout\Plugin;
 use J7\PowerCheckout\Domains\Payment\Shared\DTOs\PaymentCapabilitiesDTO;
@@ -192,8 +194,9 @@ final class AioRedirectGateway extends AbstractPaymentGateway implements IGatewa
 	}
 
 	/**
-	 * [thank-you 頁] 待付款訂單顯示「前往付款」連結（woocommerce_thankyou_ecpay_aio）
+	 * [thank-you 頁] 待付款訂單顯示取號繳費資訊與「前往付款」連結（woocommerce_thankyou_ecpay_aio）
 	 *
+	 * 已取號（ATM 虛擬帳號 / 超商代碼 / 超商條碼）→ 顯示繳費資訊（資料來自 PaymentInfoURL 通知，不重新取號）。
 	 * 單純重訪 order-received 不自動導轉綠界（見 before_order_received），此處提供重新付款入口：
 	 * 連到 WC 的 order-pay 頁 → process_payment → 回 order-received 以新的 MerchantTradeNo 導轉。
 	 * 已付款 / failed（WC 模板已自帶付款按鈕）/ 本請求已輸出自動導轉表單 → 不顯示（建單失敗時仍顯示，讓顧客有入口重試）。
@@ -211,14 +214,29 @@ final class AioRedirectGateway extends AbstractPaymentGateway implements IGatewa
 		if ( ! $order instanceof \WC_Order || self::ID !== $order->get_payment_method() ) {
 			return;
 		}
-		if ( ! $order->has_status( 'pending' ) || ! $order->needs_payment() ) {
+		if ( ! $order->needs_payment() ) {
 			return;
+		}
+
+		$payment_info = PaymentInfoResolver::from_order( $order );
+		if ( $payment_info ) {
+			echo PaymentInfoView::get_html( // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- 內容已逐欄 escape
+				$payment_info,
+				'pc-ecpay-aio-payment-info',
+				\__( '請於繳費期限內完成付款，付款完成後訂單會自動更新。', 'power_checkout' )
+			);
+		}
+
+		if ( ! $order->has_status( 'pending' ) ) {
+			return; // failed 訂單 WC 模板已自帶付款按鈕
 		}
 
 		// 以 printf + 逐一 escape 輸出（heredoc 插值會被 EscapeOutput sniff 視為未 escape）
 		\printf(
 			'<div class="woocommerce-info pc-ecpay-aio-pending-payment">%1$s <a href="%2$s" class="button pay">%3$s</a></div>',
-			\esc_html__( '此訂單尚未完成付款。若已取得 ATM 虛擬帳號或超商繳費代碼，請於期限內依代碼繳費即可；如需重新付款或改用其他付款方式，請點選「前往付款」。', 'power_checkout' ),
+			$payment_info
+				? \esc_html__( '如需重新付款或改用其他付款方式，請點選「前往付款」。', 'power_checkout' )
+				: \esc_html__( '此訂單尚未完成付款。若已取得 ATM 虛擬帳號或超商繳費代碼，請於期限內依代碼繳費即可；如需重新付款或改用其他付款方式，請點選「前往付款」。', 'power_checkout' ),
 			\esc_url( $order->get_checkout_payment_url() ),
 			\esc_html__( '前往付款', 'power_checkout' )
 		);
