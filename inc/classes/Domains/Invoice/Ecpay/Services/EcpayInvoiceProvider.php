@@ -134,6 +134,14 @@ final class EcpayInvoiceProvider extends BaseService implements IInvoiceService,
 		try {
 			$settings = EcpayInvoiceSettingsDTO::instance();
 			$params   = IssueParams::from_order( $order, $settings->merchant_id );
+
+			// 綠界規定電話與 Email 至少要有一項，兩項都沒有時直接告訴店家原因
+			if ('' === $params->CustomerPhone && '' === \trim( $params->CustomerEmail )) {
+				$message = \__( '開立發票失敗：訂單沒有 Email，電話也是空白或格式無法辨識。綠界至少需要其中一項，請補上後再開立', 'power_checkout' );
+				self::logger( "{$message} #{$order->get_id()}", 'warning', [], 0, $order );
+				return NormalizedError::from( ErrorCode::VALIDATION, $message, [ 'provider' => self::ID ] );
+			}
+
 			$client   = new InvoiceApiClient( $order );
 			$response = $client->issue( $params, false ); // 公司發票同樣走 B2C 開立 API，以 CustomerIdentifier 帶統編
 

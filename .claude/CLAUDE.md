@@ -858,6 +858,7 @@ Citizen certificate (`moica`): MOF format is 2 uppercase letters + 14 digits; **
 - `TaxType` from item `_pc_tax_type`: all exempt → `3` + `SpecialTaxType` 8; all zero-rated → `2`; taxable + one other → `9` (merchant needs ECPay approval; three types in one invoice are rejected). Coupons are split per tax type; rounding / added tax goes to the last taxable item; `ItemPrice` keeps up to 7 decimals; empty address → 「未提供」(Print=1 requires one)
 - Zero-rated items need `ClearanceMark` (+ `ZeroTaxRateReason`): never guessed, supplied through filter `power_checkout_ecpay_company_invoice_params` `( array $args, \WC_Order $order )`; otherwise ECPay answers `5000007`
 - `pc_issued_data` of company invoices carries `api=b2c` + `tax_type`; void / allowance follow it. Company data without the mark (old versions) still uses the B2B endpoints. Mixed-tax (`9`) invoices cannot get an automatic allowance (`VALIDATION`)
+- `CustomerPhone` (all invoice types) accepts only 1–20 digits; `-` / `()` / full-width digits / extensions are rejected with `2001009` (spaces and `+` are ignored by ECPay). `IssueParams::normalize_phone()` cleans the value at send time only (order phone untouched, country code kept as digits, extension dropped); an unusable phone is sent as `''` so the invoice still goes out by Email; neither phone nor Email → `VALIDATION`, no API request
 
 ## Item Tax Type (`invoice_tax`, shared by all invoice providers)
 
