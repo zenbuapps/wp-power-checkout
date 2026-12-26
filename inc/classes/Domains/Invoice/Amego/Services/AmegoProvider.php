@@ -620,22 +620,25 @@ final class AmegoProvider extends BaseService implements IInvoiceService, ISuppo
 		$sales = (int) \round( $grand / 1.05 );
 		$tax   = $grand - $sales;
 
-		$company_id  = '';
-		$carrier     = '';
-		$donate_code = '';
+		$invoice_type = '';
+		$company_id   = '';
+		$carrier      = '';
+		$donate_code  = '';
 
 		$issue_params = ( new MetaKeys( $order ) )->get_issue_params();
 		if ( \is_array( $issue_params ) && $issue_params ) {
 			$args = CheckoutInvoiceParams::create( $issue_params );
 
 			// 原樣取值（防偽 / 防不一致）：互斥與 checksum 不變式套用在 params 實際內容上.
-			$company_id  = $args->companyId;
-			$carrier     = $args->carrier;
-			$donate_code = $args->donateCode;
+			$invoice_type = isset( $args->invoiceType ) ? $args->invoiceType->value : '';
+			$company_id   = $args->companyId;
+			$carrier      = $args->carrier;
+			$donate_code  = $args->donateCode;
 		}
 
 		return [
 			'provider'    => self::ID,
+			'invoiceType' => $invoice_type,
 			'companyId'   => $company_id,
 			'carrier'     => $carrier,
 			'donateCode'  => $donate_code,

@@ -142,6 +142,11 @@ final class IssueInvoiceParamsDTO extends DTO {
 		}
 		$args = InvoiceParams::create($issue_params);
 
+		// 未指定發票類型：維持預設開立方式（與其他服務商一致；typed property 未初始化時直接讀取會拋 Error）
+		if (!isset($args->invoiceType)) {
+			return [];
+		}
+
 		if (EInvoiceType::DONATE === $args->invoiceType) {
 			return [
 				'NPOBAN' => $args->donateCode,
@@ -153,6 +158,10 @@ final class IssueInvoiceParamsDTO extends DTO {
 				'BuyerIdentifier' => $args->companyId,
 				'BuyerName'       => $args->companyName,
 			];
+		}
+
+		if (!isset($args->individual)) {
+			return [];
 		}
 
 		if (EIndividual::CLOUD === $args->individual) {

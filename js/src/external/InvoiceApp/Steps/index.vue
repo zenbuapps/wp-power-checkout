@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useMutation } from '@tanstack/vue-query'
-import type { FormRules } from 'element-plus'
+import type { FormItemRule, FormRules } from 'element-plus'
 import { reactive, ref, toRaw, watch } from 'vue'
 
 import apiClient from '@/api'
@@ -14,6 +14,11 @@ import {
 import { DEFAULT_FORM, getSavedForm } from '@/external/InvoiceApp/Shared/form'
 import { TFormData } from '@/external/InvoiceApp/Shared/types'
 import { resolveErrorMessage, getNormalizedError } from '@/utils/error-code'
+import {
+	getInvoiceFieldError,
+	toInvoicePayload,
+	type TInvoiceField,
+} from '@/utils/invoice-form'
 
 const emit = defineEmits<{
 	close: []
@@ -31,6 +36,7 @@ const formRef = ref()
 const form = reactive<TFormData>({ ...DEFAULT_FORM })
 
 const providers = appData?.invoice_providers ?? []
+
 // 顯示名稱：設定的 title 為空白時退回服務商預設名稱（#81，與金流 #77 同一原則；只影響顯示）
 const providerLabel = (provider: (typeof providers)[number]) =>
 	String(provider?.title ?? '').trim() ||
@@ -60,53 +66,19 @@ const { mutate: issueInvoice, isPending } = useMutation({
 			'發行電子發票失敗',
 			resolveErrorMessage(normalized),
 			normalized?.raw_code ?? '',
-			err,
+			err
 		)
 	},
 })
 
 const handleIssue = async () => {
 	await formRef.value.validate((valid: boolean) => {
-		if (form.invoiceType === EInvoiceType.DONATE) {
-			form.carrier = ''
-			form.moica = ''
-			form.companyName = ''
-			form.companyId = ''
-		}
-
-		if (form.invoiceType === EInvoiceType.COMPANY) {
-			form.carrier = ''
-			form.moica = ''
-			form.donateCode = ''
-		}
-
-		if (form.invoiceType === EInvoiceType.INDIVIDUAL) {
-			if (
-				form.individual === EIndividual.CLOUD ||
-				form.individual === EIndividual.PAPER
-			) {
-				form.carrier = ''
-				form.moica = ''
-			}
-
-			if (form.individual === EIndividual.BARCODE) {
-				form.moica = ''
-			}
-
-			if (form.individual === EIndividual.MOICA) {
-				form.carrier = ''
-			}
-
-			form.companyName = ''
-			form.companyId = ''
-			form.donateCode = ''
-		}
-
 		if (!valid) {
 			return
 		}
 
-		const formObj = toRaw(form)
+		// 清掉目前類型用不到的欄位；不改動表單本身，送出失敗時已填的內容還在
+		const formObj = toInvoicePayload(toRaw(form))
 
 		// Admin 介面就發 API 開發票
 		if (isAdmin) {
@@ -153,35 +125,32 @@ watch(
 	{ immediate: true }
 )
 
-const CARRIER_PATTERN = /^\/[0-9A-Z+\-.]{7}$/
-const MOICA_PATTERN = /^TP[0-9]{14}$/
+// 開始修改時先收起該欄的紅字，離開欄位或送出時再檢查
+const clearError = (field: TInvoiceField) => formRef.value?.clearValidate(field)
 
-const rules = reactive<FormRules<TFormData>>({
-	carrier: [
-		{
-			validator: (_rule, value, callback) => {
-				if (!value) return callback()
-				if (!CARRIER_PATTERN.test(value)) {
-					return callback(new Error('載具格式不符合'))
-				}
-				callback()
-			},
-			trigger: 'blur',
+// 換發票種類時，前一種的紅字不留著
+const clearAllErrors = () => formRef.value?.clearValidate()
+
+// 只檢查目前選的類型，隱藏欄位一律通過（規則見 utils/invoice-form.ts，與後端一致）
+const invoiceRule = (field: TInvoiceField): FormItemRule[] => [
+	{
+		required: true,
+		validator: (_rule, _value, callback) => {
+			const message = getInvoiceFieldError(field, form)
+			callback(message ? new Error(message) : undefined)
 		},
-	],
-	moica: [
-		{
-			validator: (_rule, value, callback) => {
-				if (!value) return callback()
-				if (!MOICA_PATTERN.test(value)) {
-					return callback(new Error('自然人憑證格式不符合'))
-				}
-				callback()
-			},
-			trigger: 'blur',
-		},
-	],
-})
+		trigger: 'blur',
+	},
+]
+
+const rules: FormRules<TFormData> = {
+	individual: invoiceRule('individual'),
+	carrier: invoiceRule('carrier'),
+	moica: invoiceRule('moica'),
+	companyName: invoiceRule('companyName'),
+	companyId: invoiceRule('companyId'),
+	donateCode: invoiceRule('donateCode'),
+}
 </script>
 
 <template>
@@ -202,7 +171,7 @@ const rules = reactive<FormRules<TFormData>>({
 		:model="form"
 		label-position="top"
 		label-width="auto"
-		class="mb-8"
+		class="pc-invoice-form mb-8"
 		:rules="rules"
 	>
 		<!-- 選擇發票服務提供商 -->
@@ -237,6 +206,7 @@ const rules = reactive<FormRules<TFormData>>({
 			<el-radio-group
 				v-model="form.invoiceType"
 				class="pc-invoice-radio-grid grid grid-cols-1 sm:grid-cols-3 items-stretch gap-4 [&_label]:w-full w-full"
+				@change="clearAllErrors"
 			>
 				<el-radio
 					v-for="item in invoiceTypes"
@@ -255,6 +225,7 @@ const rules = reactive<FormRules<TFormData>>({
 		>
 			<el-form-item
 				prop="individual"
+				label="個人發票類型"
 				:class="{
 					'tw-hidden': form.invoiceType !== EInvoiceType.INDIVIDUAL,
 				}"
@@ -262,6 +233,7 @@ const rules = reactive<FormRules<TFormData>>({
 				<el-radio-group
 					v-model="form.individual"
 					class="pc-invoice-radio-grid grid grid-cols-1 sm:grid-cols-3 items-stretch gap-4 [&_label]:w-full w-full"
+					@change="clearAllErrors"
 				>
 					<el-radio
 						v-for="item in individuals"
@@ -282,7 +254,11 @@ const rules = reactive<FormRules<TFormData>>({
 						form.individual !== EIndividual.BARCODE,
 				}"
 			>
-				<el-input v-model="form.carrier" clearable />
+				<el-input
+					v-model="form.carrier"
+					clearable
+					@input="clearError('carrier')"
+				/>
 			</el-form-item>
 			<el-form-item
 				prop="moica"
@@ -293,7 +269,7 @@ const rules = reactive<FormRules<TFormData>>({
 						form.individual !== EIndividual.MOICA,
 				}"
 			>
-				<el-input v-model="form.moica" clearable />
+				<el-input v-model="form.moica" clearable @input="clearError('moica')" />
 			</el-form-item>
 			<el-form-item
 				prop="companyName"
@@ -302,7 +278,11 @@ const rules = reactive<FormRules<TFormData>>({
 					'tw-hidden': form.invoiceType !== EInvoiceType.COMPANY,
 				}"
 			>
-				<el-input v-model="form.companyName" clearable />
+				<el-input
+					v-model="form.companyName"
+					clearable
+					@input="clearError('companyName')"
+				/>
 			</el-form-item>
 			<el-form-item
 				prop="companyId"
@@ -311,7 +291,11 @@ const rules = reactive<FormRules<TFormData>>({
 					'tw-hidden': form.invoiceType !== EInvoiceType.COMPANY,
 				}"
 			>
-				<el-input v-model="form.companyId" clearable />
+				<el-input
+					v-model="form.companyId"
+					clearable
+					@input="clearError('companyId')"
+				/>
 			</el-form-item>
 			<el-form-item
 				prop="donateCode"
@@ -320,18 +304,19 @@ const rules = reactive<FormRules<TFormData>>({
 				}"
 			>
 				<template #label>
-					<span class="flex gap-x-2 items-center">
-						<span
-							>捐贈碼 (<a
-								href="https://www.einvoice.nat.gov.tw/portal/btc/btc603w/search"
-								target="_blank"
-								>查詢</a
-							>)
-						</span>
-					</span>
+					<!-- 行內元素：必填星號由 Element Plus 加在標題前，用 flex 會把星號擠到上一行 -->
+					捐贈碼 (<a
+						href="https://www.einvoice.nat.gov.tw/portal/btc/btc603w/search"
+						target="_blank"
+						>查詢</a
+					>)
 				</template>
 
-				<el-input v-model="form.donateCode" clearable />
+				<el-input
+					v-model="form.donateCode"
+					clearable
+					@input="clearError('donateCode')"
+				/>
 			</el-form-item>
 		</div>
 	</el-form>
@@ -391,6 +376,16 @@ const rules = reactive<FormRules<TFormData>>({
 	padding-top: 4px;
 	padding-bottom: 4px;
 	white-space: normal;
+}
+
+/* 紅字（絕對定位、高約 14px）下方留空間，不要貼到下一欄標題（#143） */
+.pc-invoice-form .el-form-item {
+	margin-bottom: 26px;
+}
+
+/* 佈景常替 input 加底色，在 Element Plus 外框內會變成一塊灰底 */
+.pc-invoice-form .el-input__inner {
+	background: transparent;
 }
 
 /* 窄螢幕縮小步驟標題，避免折行 */

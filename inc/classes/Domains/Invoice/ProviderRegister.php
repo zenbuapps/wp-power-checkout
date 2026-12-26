@@ -13,6 +13,7 @@ use J7\PowerCheckout\Domains\Invoice\Shared\Helpers\MetaKeys;
 use J7\PowerCheckout\Domains\Invoice\Shared\Interfaces\IInvoiceService;
 use J7\PowerCheckout\Domains\Invoice\Shared\Interfaces\ISupportsAllowance;
 use J7\PowerCheckout\Domains\Invoice\Shared\Services\BlocksInvoiceIntegration;
+use J7\PowerCheckout\Domains\Invoice\Shared\Services\ClassicCheckoutInvoiceValidation;
 use J7\PowerCheckout\Domains\Invoice\Shared\Services\InvoiceApiService;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment;
 use J7\PowerCheckout\Domains\Settings\Services\SettingTabService;
@@ -64,6 +65,9 @@ final class ProviderRegister {
 
 			// block 結帳發票表單整合（enqueue + cart extensions + update callback + 下單寫 meta）
 			BlocksInvoiceIntegration::register_hooks();
+
+			// 傳統結帳送出時檢查發票資料（規則同區塊結帳；完全沒設定發票則不檢查）
+			ClassicCheckoutInvoiceValidation::register_hooks();
 
 			// 退款自動開折讓 hook（部分退款 + 已開發票 + provider 支援折讓 + 設定開關開 → 自動開折讓）
 			\add_action( 'woocommerce_order_refunded', [ __CLASS__, 'maybe_issue_allowance_on_refund' ], 10, 2 );

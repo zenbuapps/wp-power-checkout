@@ -34,6 +34,13 @@ final class InvoiceParams extends DTO {
 	 * @param array<string, mixed> $args 參數
 	 */
 	public static function create( array $args ): self {
+		// 區塊結帳與後端驗證輸出的陣列會補齊所有欄位，不適用的類型是空字串：視為未指定，不可轉 enum（ValueError）
+		foreach ( [ 'invoiceType', 'individual' ] as $enum_key ) {
+			if ('' === ( $args[ $enum_key ] ?? null )) {
+				unset( $args[ $enum_key ] );
+			}
+		}
+
 		if (isset($args['invoiceType'])) {
 			$args['invoiceType'] = EInvoiceType::from( (string) $args['invoiceType']);
 		}

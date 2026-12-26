@@ -814,6 +814,18 @@ Shared traits of the 4 new providers: HOME delivery only (`has_cvs_map=false`; `
 
 ---
 
+## Invoice Params Validation (shared by all invoice providers)
+
+Three layers, same rules (blank or wrong company UBN never reaches a provider; issue #143):
+
+1. **Form** (`js/src/utils/invoice-form.ts`, pure logic in `pnpm test:js`): used by `InvoiceApp/Steps` for both the checkout dialog and the admin「開立發票」dialog. Only the fields of the selected invoice type are checked; hidden fields never block. Keep in sync with `InvoiceParamsValidator::validate()`
+2. **Checkout submit**: Blocks → `BlocksInvoiceIntegration::handle_update_callback()`; classic → `ClassicCheckoutInvoiceValidation` (`woocommerce_after_checkout_validation`, error code `power_checkout_invalid_invoice`). Empty field / no `invoiceType` = customer did not set an invoice → not checked, provider default applies
+3. **Dispatch** (`InvoiceParamsValidator::validate_for_dispatch()`, first step of every `issue()`): `invoiceType = company` with a blank UBN → `VALIDATION`, no API request; plus UBN checksum, carrier/donation mutex, amount conservation
+
+`InvoiceParams::create()` treats `''` for `invoiceType` / `individual` as "not specified" (Blocks checkout stores every key, unused ones as `''`).
+
+---
+
 ## ezPay Invoice Flow (ezpay)
 
 1. `issue()` → `InvoiceApiClient::issue()` → POST `invoice_issue` v1.5 (AES-256-CBC encrypted + CheckCode verified) → `Status=1` means immediate issuance → writes `pc_issued_data` (includes `invoice_trans_no` + `random_num`)
