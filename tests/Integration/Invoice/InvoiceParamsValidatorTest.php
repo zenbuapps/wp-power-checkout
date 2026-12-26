@@ -52,11 +52,11 @@ final class InvoiceParamsValidatorTest extends TestCase {
 				'provider'    => 'amego',
 				'invoiceType' => 'individual',
 				'individual'  => 'moica',
-				'moica'       => 'AB12345678901234',
+				'moica'       => 'TP12345678901234',
 			]
 		);
 		$this->assertSame( 'moica', $result['individual'] );
-		$this->assertSame( 'AB12345678901234', $result['moica'] );
+		$this->assertSame( 'TP12345678901234', $result['moica'] );
 		$this->assertSame( '', $result['carrier'] );
 	}
 

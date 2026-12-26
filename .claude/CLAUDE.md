@@ -834,6 +834,8 @@ Three layers, same rules (blank or wrong company UBN never reaches a provider; i
 2. **Checkout submit**: Blocks → `BlocksInvoiceIntegration::handle_update_callback()`; classic → `ClassicCheckoutInvoiceValidation` (`woocommerce_after_checkout_validation`, error code `power_checkout_invalid_invoice`). Empty field / no `invoiceType` = customer did not set an invoice → not checked, provider default applies
 3. **Dispatch** (`InvoiceParamsValidator::validate_for_dispatch()`, first step of every `issue()`): `invoiceType = company` with a blank UBN → `VALIDATION`, no API request; plus UBN checksum, carrier/donation mutex, amount conservation
 
+Citizen certificate (`moica`): MOF format is 2 uppercase letters + 14 digits; **Amego only accepts `^TP[0-9]{14}$`** (https://invoice.amego.tw/info_detail?mid=74), so all three layers use the stricter rule when the provider is `amego`. Other providers follow the MOF format. `IssueInvoiceParamsDTO::__construct()` re-runs `validate()`: the parent (wp-utils) DTO constructor only logs validation errors and leaves `SalesAmount = 0`, which used to be sent
+
 `InvoiceParams::create()` treats `''` for `invoiceType` / `individual` as "not specified" (Blocks checkout stores every key, unused ones as `''`).
 
 ## Invoice Issue Failure (shared by all invoice providers; issue #150)

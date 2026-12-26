@@ -97,6 +97,9 @@ const readStoredForm = (
 
 const CARRIER_PATTERN = /^\/[0-9A-Z+\-.]{7}$/
 const MOICA_PATTERN = /^[A-Z]{2}[0-9]{14}$/
+
+/** 光貿只接受 TP 開頭：https://invoice.amego.tw/info_detail?mid=74 */
+const AMEGO_MOICA_PATTERN = /^TP[0-9]{14}$/
 const COMPANY_ID_PATTERN = /^[0-9]{8}$/
 const DONATE_CODE_PATTERN = /^[0-9]{3,7}$/
 
@@ -114,8 +117,21 @@ const validateForm = (form: TInvoiceForm): string => {
 		if (form.individual === 'barcode' && !CARRIER_PATTERN.test(form.carrier)) {
 			return __('手機條碼載具格式不正確（/開頭共 8 碼）', 'power_checkout')
 		}
-		if (form.individual === 'moica' && !MOICA_PATTERN.test(form.moica)) {
-			return __('自然人憑證格式不正確', 'power_checkout')
+		if (form.individual === 'moica') {
+			if (form.provider === 'amego') {
+				return AMEGO_MOICA_PATTERN.test(form.moica)
+					? ''
+					: __(
+							'自然人憑證格式不正確，需為 TP 開頭加 14 碼數字',
+							'power_checkout'
+						)
+			}
+			return MOICA_PATTERN.test(form.moica)
+				? ''
+				: __(
+						'自然人憑證格式不正確，需為 2 碼大寫英文加 14 碼數字',
+						'power_checkout'
+					)
 		}
 		return ''
 	}
@@ -463,7 +479,9 @@ const InvoiceForm = (): unknown => {
 							__('自然人憑證', 'power_checkout'),
 							form.moica,
 							(v) => update({ moica: v }),
-							'AB12345678901234'
+							form.provider === 'amego'
+								? 'TP12345678901234'
+								: 'AB12345678901234'
 						)
 					)
 				)

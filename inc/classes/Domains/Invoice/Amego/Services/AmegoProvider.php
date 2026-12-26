@@ -625,6 +625,8 @@ final class AmegoProvider extends BaseService implements IInvoiceService, ISuppo
 		$company_id   = '';
 		$carrier      = '';
 		$donate_code  = '';
+		$individual   = '';
+		$moica        = '';
 
 		$issue_params = ( new MetaKeys( $order ) )->get_issue_params();
 		if ( \is_array( $issue_params ) && $issue_params ) {
@@ -635,6 +637,8 @@ final class AmegoProvider extends BaseService implements IInvoiceService, ISuppo
 			$company_id   = $args->companyId;
 			$carrier      = $args->carrier;
 			$donate_code  = $args->donateCode;
+			$individual   = isset( $args->individual ) ? $args->individual->value : '';
+			$moica        = $args->moica;
 		}
 
 		return [
@@ -643,6 +647,8 @@ final class AmegoProvider extends BaseService implements IInvoiceService, ISuppo
 			'companyId'   => $company_id,
 			'carrier'     => $carrier,
 			'donateCode'  => $donate_code,
+			'individual'  => $individual,
+			'moica'       => $moica,
 			'salesAmount' => $sales,
 			'taxAmount'   => $tax,
 			'totalAmount' => $grand,

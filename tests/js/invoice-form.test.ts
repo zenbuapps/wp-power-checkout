@@ -114,6 +114,7 @@ describe('發票表單檢查', () => {
 		it(`自然人憑證「${moica}」→ ${ok ? '通過' : '不通過'}`, () => {
 			assert.deepEqual(
 				invalidFields({
+					provider: 'ecpay',
 					invoiceType: 'individual',
 					individual: 'moica',
 					moica,
@@ -122,6 +123,19 @@ describe('發票表單檢查', () => {
 			)
 		})
 	}
+
+	it('自然人憑證：光貿只接受 TP 開頭，並說明原因', () => {
+		const moicaError = (moica: string) =>
+			getInvoiceFieldError(
+				'moica',
+				form({ invoiceType: 'individual', individual: 'moica', moica })
+			)
+		assert.equal(moicaError('TP12345678901234'), '')
+		assert.equal(
+			moicaError('AB12345678901234'),
+			'自然人憑證格式不正確，需為 TP 開頭加 14 碼數字'
+		)
+	})
 
 	for (const [donateCode, ok] of [
 		['', false],
