@@ -8,7 +8,7 @@
  *
  * 重要規則：
  *   - B2C：Donation='1' 時 CarrierType 必須為空字串（互斥）；LoveCode 為愛心碼
- *   - B2C：CustomerPhone 或 CustomerEmail 至少填一個
+ *   - B2C：CustomerPhone 或 CustomerEmail 至少填一個；CustomerPhone 只收 1～20 位數字
  *   - B2C：SalesAmount 必須等於所有 Items[].ItemAmount 加總（四捨五入）
  *   - 公司：CustomerIdentifier（統編 8 碼）必填；Print='1'，因此名稱與地址不可空白；無載具/捐贈
  *   - 金額一律為含稅，稅額由綠界依 TaxType 計算
@@ -382,8 +382,9 @@ final class IssueParams extends DTO {
 		return [ 'CarrierType' => ECarrierType::ECPAY->value ];
 	}
 
-	/** 初始化後校正捐贈 / 載具互斥規則 */
+	/** 初始化後整理電話、校正捐贈 / 載具互斥規則 */
 	protected function after_init(): void {
+		$this->CustomerPhone = self::normalize_phone( $this->CustomerPhone );
 		// Donation='1' 時 CarrierType 必須為空（互斥）
 		if ('1' === $this->Donation) {
 			$this->CarrierType = '';
@@ -392,6 +393,28 @@ final class IssueParams extends DTO {
 		if ('1' === $this->Print && !$this->CustomerName) {
 			$this->CustomerName = '消費者';
 		}
+	}
+
+	/**
+	 * 把電話整理成綠界接受的格式（1～20 位數字），整理後仍不符合時回傳空字串
+	 *
+	 * 綠界遇到橫線、括號、全形數字、分機會以 2001009 拒開；空格與 + 則會自行忽略。
+	 * 國碼照原樣保留（886912345678），不換成 09 開頭：綠界原本就收，換掉會改變既有發票的買受人電話。
+	 * 只影響送出的內容，不會改訂單。
+	 *
+	 * @param string $phone 訂單上的電話
+	 *
+	 * @return string
+	 */
+	private static function normalize_phone( string $phone ): string {
+		$phone = \str_replace( [ '０', '１', '２', '３', '４', '５', '６', '７', '８', '９' ], [ '0', '1', '2', '3', '4', '5', '6', '7', '8', '9' ], $phone );
+		// 分機不是電話號碼的一部分，併進去會變成另一個號碼
+		$phone = (string) \preg_replace( '/(?:[#＃*＊]|ext|x|分機|內線|轉)[\s:：.]*\d*\s*$/iu', '', $phone );
+		// +886 (0)912… 的 (0) 是「國內撥打才加」的提示
+		$phone = (string) \preg_replace( '/^(\s*[+＋][\d\s-]+)[(（]0[)）]/u', '$1', $phone );
+		$phone = (string) \preg_replace( '/[\s\p{Z}\p{Cf}\p{Pd}\x{2212}()（）.．+＋]/u', '', $phone );
+
+		return 1 === \preg_match( '/^\d{1,20}$/D', $phone ) ? $phone : '';
 	}
 
 	/**
