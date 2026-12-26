@@ -1,0 +1,100 @@
+<?php
+
+declare(strict_types=1);
+
+namespace J7\PowerCheckout\Domains\Payment\Shared\Services;
+
+use J7\PowerCheckout\Domains\Payment\Shared\DTOs\PaymentInfoDTO;
+use J7\PowerCheckout\Domains\Payment\Shared\Helpers\PaymentInfoResolver;
+use J7\PowerCheckout\Plugin;
+
+/**
+ * 訂單完成頁「繳費資訊」區塊（綠界 / 藍新 / PAYUNi 共用）與「複製」按鈕資源
+ *
+ * 「複製」按鈕輸出時帶 hidden，由 payment-info-copy.js 載入後才顯示：沒有 JS 時不會留下按了沒反應的按鈕。
+ */
+final class PaymentInfoView {
+
+	/** @var string script / style handle */
+	private const HANDLE = 'pc-payment-info';
+
+	/** Register hooks */
+	public static function register_hooks(): void {
+		\add_action( 'wp_enqueue_scripts', [ __CLASS__, 'enqueue_assets' ], 20 );
+	}
+
+	/**
+	 * 只在「訂單完成頁 + 這張訂單待付款且已取號」載入資源
+	 *
+	 * @return void
+	 */
+	public static function enqueue_assets(): void {
+		try {
+			if ( ! \function_exists( 'is_order_received_page' ) || ! \is_order_received_page() ) {
+				return;
+			}
+
+			$order_id = \get_query_var( 'order-received' );
+			$order    = \is_numeric( $order_id ) ? \wc_get_order( (int) $order_id ) : null;
+			if ( ! $order instanceof \WC_Order || ! $order->needs_payment() || null === PaymentInfoResolver::from_order( $order ) ) {
+				return;
+			}
+
+			\wp_enqueue_style( self::HANDLE, Plugin::$url . '/inc/assets/css/payment-info.css', [], Plugin::$version );
+			\wp_enqueue_script( self::HANDLE, Plugin::$url . '/inc/assets/js/payment-info-copy.js', [], Plugin::$version, [ 'in_footer' => true ] );
+			\wp_localize_script(
+				self::HANDLE,
+				'pcPaymentInfo',
+				[
+					'copied' => \__( '已複製', 'power_checkout' ),
+					'failed' => \__( '無法自動複製，已幫你選取號碼，請手動複製。', 'power_checkout' ),
+				]
+			);
+		} catch ( \Throwable $e ) {
+			Plugin::logger( "PaymentInfoView::enqueue_assets 失敗：{$e->getMessage()}", 'error' );
+		}
+	}
+
+	/**
+	 * 組「繳費資訊」區塊 HTML（逐欄 escape）
+	 *
+	 * @param PaymentInfoDTO $info        繳費資訊
+	 * @param string         $css_class   各金流的區塊 class
+	 * @param string         $description 說明文字
+	 * @return string HTML
+	 */
+	public static function get_html( PaymentInfoDTO $info, string $css_class, string $description ): string {
+		$items = '';
+		foreach ( $info->get_rows() as $row ) {
+			$items .= \sprintf(
+				'<li>%1$s：<strong class="pc-payment-info__value">%2$s</strong>%3$s</li>',
+				\esc_html( $row['label'] ),
+				\esc_html( $row['value'] ),
+				$row['copyable'] ? self::get_copy_button_html( $row['label'] ) : ''
+			);
+		}
+
+		return \sprintf(
+			'<section class="woocommerce-order-details pc-payment-info %1$s"><h2 class="woocommerce-order-details__title">%2$s</h2><p>%3$s</p><ul>%4$s</ul><p class="pc-payment-info__status" role="status"></p></section>',
+			\esc_attr( $css_class ),
+			\esc_html__( '繳費資訊', 'power_checkout' ),
+			\esc_html( $description ),
+			$items
+		);
+	}
+
+	/**
+	 * 「複製」按鈕（複製同一列 .pc-payment-info__value 的文字）
+	 *
+	 * @param string $label 欄位名稱（供輔助科技辨識要複製什麼）
+	 * @return string HTML
+	 */
+	private static function get_copy_button_html( string $label ): string {
+		return \sprintf(
+			' <button type="button" class="pc-payment-info__copy" aria-label="%1$s" hidden>%2$s</button>',
+			/* translators: %s: 欄位名稱，例：轉帳帳號 */
+			\esc_attr( \sprintf( \__( '複製%s', 'power_checkout' ), $label ) ),
+			\esc_html__( '複製', 'power_checkout' )
+		);
+	}
+}

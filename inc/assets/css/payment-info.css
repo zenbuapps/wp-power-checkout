@@ -1,0 +1,68 @@
+/* Power Checkout — 訂單完成頁「繳費資訊」區塊與複製按鈕（色票同 classic-two-column.css） */
+
+/* 帳號 / 條碼很長時換行，不撐出畫面 */
+.pc-payment-info__value {
+	overflow-wrap: anywhere;
+}
+
+.pc-payment-info .pc-payment-info__copy {
+	display: inline-block;
+	min-width: 60px;
+	min-height: 32px;
+	margin: 2px 0 2px 8px;
+	padding: 4px 12px;
+	border: 1px solid #d1d5db;
+	border-radius: 6px;
+	background: #fff;
+	color: #1a1a1a;
+	font-size: 14px;
+	font-weight: 500;
+	line-height: 1.4;
+	vertical-align: middle;
+	cursor: pointer;
+}
+
+.pc-payment-info .pc-payment-info__copy[hidden] {
+	display: none;
+}
+
+.pc-payment-info .pc-payment-info__copy:hover {
+	border-color: #1a1a1a;
+	background: #f9fafb;
+	color: #1a1a1a;
+}
+
+.pc-payment-info .pc-payment-info__copy:focus-visible {
+	border-color: #1a1a1a;
+	outline: 2px solid #1a1a1a;
+	outline-offset: 2px;
+}
+
+.pc-payment-info .pc-payment-info__copy.is-copied {
+	border-color: #15803d;
+	color: #15803d;
+}
+
+/* 複製成功時按鈕文字已變「已複製」，狀態列只給輔助科技讀；失敗時才顯示 */
+.pc-payment-info__status:not(.is-error) {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	margin: -1px;
+	padding: 0;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
+}
+
+.pc-payment-info__status.is-error {
+	margin: 8px 0 0;
+	color: #b91c1c;
+	font-size: 14px;
+}
+
+@media (max-width: 480px) {
+	.pc-payment-info .pc-payment-info__copy {
+		min-height: 40px;
+	}
+}
