@@ -32,6 +32,7 @@ use J7\PowerCheckout\Domains\Logistics\Shared\Interfaces\ILogisticsProvider;
 use J7\PowerCheckout\Domains\Logistics\Shared\Interfaces\ISupportsCheckoutStoreSelection;
 use J7\PowerCheckout\Domains\Logistics\Shared\Services\ShipmentStatusPoller;
 use J7\PowerCheckout\Shared\Abstracts\BaseService;
+use J7\PowerCheckout\Shared\Utils\PhoneNumber;
 use J7\PowerCheckout\Shared\Utils\ProviderUtils;
 
 /** 綠界全方位物流 v2 服務提供者 */
@@ -589,6 +590,7 @@ final class EcpayLogisticsProvider extends BaseService implements ILogisticsProv
 	 * @param EcpayLogisticsSettingsDTO $settings 設定
 	 *
 	 * @return \J7\PowerCheckout\Domains\Logistics\Ecpay\DTOs\CreateReturnParams
+	 * @throws \Exception 萊爾富退貨沒有合格的寄件人手機
 	 */
 	private function build_return_params(
 		\WC_Order $order,
@@ -615,12 +617,48 @@ final class EcpayLogisticsProvider extends BaseService implements ILogisticsProv
 			// 超商退貨：ServiceType 固定 '4'（退貨不付款）+ 退貨人姓名 / 手機
 			$data['ServiceType'] = '4';
 			$data['SenderName']  = $settings->sender_name ?: '退貨人';
-			if ('' !== $settings->sender_phone) {
-				$data['SenderPhone'] = $settings->sender_phone;
+			$sender_phone        = $this->resolve_return_sender_phone( $order, $sub_type, $settings->sender_phone );
+			if ('' !== $sender_phone) {
+				$data['SenderPhone'] = $sender_phone;
 			}
 		}
 
 		return \J7\PowerCheckout\Domains\Logistics\Ecpay\DTOs\CreateReturnParams::parse( $data );
+	}
+
+	/**
+	 * 整理超商退貨的寄件人手機（SenderPhone，綠界規定 09 開頭共 10 碼）
+	 *
+	 * 萊爾富必填，沒有合格的手機就不送出；全家與 7-11 選填，不合格時不帶這個欄位並記在訂單備註。
+	 *
+	 * @param \WC_Order $order        訂單
+	 * @param string    $sub_type     物流子類型
+	 * @param string    $sender_phone 設定頁的寄件人電話
+	 *
+	 * @return string 沒有可送的手機時為空字串
+	 * @throws \Exception 萊爾富退貨沒有合格的寄件人手機
+	 */
+	private function resolve_return_sender_phone( \WC_Order $order, string $sub_type, string $sender_phone ): string {
+		$mobile = PhoneNumber::to_tw_mobile( $sender_phone );
+		if ('' !== $mobile) {
+			return $mobile;
+		}
+
+		if (LogisticsSubType::HILIFE->value === $sub_type) {
+			throw new \Exception( \__( '萊爾富退貨必須有寄件人手機，請到綠界物流設定的「寄件人電話」填入 09 開頭的 10 碼手機', 'power_checkout' ) );
+		}
+
+		if ('' !== \trim( $sender_phone )) {
+			self::logger(
+				\__( '綠界物流設定的「寄件人電話」不是 09 開頭的 10 碼手機，這次退貨單沒有帶寄件人電話', 'power_checkout' ),
+				'warning',
+				[],
+				0,
+				$order
+			);
+		}
+
+		return '';
 	}
 
 	/**

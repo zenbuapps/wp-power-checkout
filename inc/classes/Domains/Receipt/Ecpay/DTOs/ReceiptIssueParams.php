@@ -19,6 +19,7 @@ namespace J7\PowerCheckout\Domains\Receipt\Ecpay\DTOs;
 
 use J7\PowerCheckout\Domains\Receipt\Ecpay\Shared\Enums\EDonorType;
 use J7\PowerCheckout\Domains\Receipt\Ecpay\Shared\Enums\EReceiptType;
+use J7\PowerCheckout\Shared\Utils\PhoneNumber;
 use J7\PowerCheckout\Shared\Utils\StrHelper;
 use J7\WpUtils\Classes\DTO;
 
@@ -273,9 +274,9 @@ final class ReceiptIssueParams extends DTO {
 		// 公益收據聯絡方式：自然人帶手機、公司法人帶電話
 		if (EReceiptType::CHARITY === $receipt_type) {
 			if (EDonorType::INDIVIDUAL === $donor_type) {
-				$args['CellPhone'] = $order->get_billing_phone();
+				$args['CellPhone'] = self::normalize_cell_phone( $order->get_billing_phone() );
 			} else {
-				$args['Phone'] = $order->get_billing_phone();
+				$args['Phone'] = self::normalize_phone( $order->get_billing_phone() );
 			}
 		}
 
@@ -317,6 +318,67 @@ final class ReceiptIssueParams extends DTO {
 			return '政治獻金現金捐贈金額不可超過 100,000 元';
 		}
 		return null;
+	}
+
+	/**
+	 * 驗證公益收據必填的電話
+	 *
+	 * @return string|null 違規訊息，無違規回 null
+	 */
+	public function check_phone(): ?string {
+		if (EReceiptType::CHARITY->value !== $this->ReceiptType) {
+			return null;
+		}
+		if (EDonorType::INDIVIDUAL->value === $this->DonorType && '' === $this->CellPhone) {
+			return '捐贈人是自然人的公益收據必須有手機號碼，請把訂單的帳單電話改成 09 開頭的 10 碼手機後再開立';
+		}
+		if (EDonorType::COMPANY->value === $this->DonorType && '' === $this->Phone) {
+			return '捐贈人是公司的公益收據必須有 15 碼以內的連絡電話，請修改訂單的帳單電話後再開立';
+		}
+		return null;
+	}
+
+	/**
+	 * 整理自然人的手機（CellPhone）。綠界只收 10 碼以內的數字，不收橫線、空格、+ 與全形數字。
+	 *
+	 * 綠界實測 10 碼以內的數字（含市話）都收，這些原本就能開立，一律照原樣送。
+	 *
+	 * @param string $phone 帳單電話
+	 *
+	 * @return string 無法整理成台灣號碼時為空字串
+	 */
+	private static function normalize_cell_phone( string $phone ): string {
+		if (1 === \preg_match( '/^\d{1,10}$/D', $phone )) {
+			return $phone;
+		}
+		$local = PhoneNumber::to_local( $phone );
+		return 1 === \preg_match( '/^0[1-9]\d{7,8}$/D', $local ) ? $local : '';
+	}
+
+	/**
+	 * 整理公司的連絡電話（Phone）。綠界只限制 15 個字、不檢查格式，15 個字以內一律照原樣送。
+	 *
+	 * 超過時移除符號並保留分機（02-26550557 分機 12 → 0226550557#12），還是放不下才捨去分機。
+	 *
+	 * @param string $phone 帳單電話
+	 *
+	 * @return string 仍放不下或不是電話時為空字串
+	 */
+	private static function normalize_phone( string $phone ): string {
+		if ('' === \trim( $phone )) {
+			return '';
+		}
+		if (\mb_strlen( $phone ) <= 15) {
+			return $phone;
+		}
+
+		$local = PhoneNumber::to_local( $phone );
+		if (1 !== \preg_match( '/^(?=.{6,15}$)\+?\d+$/D', $local )) {
+			return '';
+		}
+		$extension      = PhoneNumber::extension( $phone );
+		$with_extension = "{$local}#{$extension}";
+		return '' !== $extension && \strlen( $with_extension ) <= 15 ? $with_extension : $local;
 	}
 
 	/**

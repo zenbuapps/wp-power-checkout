@@ -16,8 +16,13 @@ import {
 } from '@/pages/Logistics/Ecpay/Shared/enums'
 import { TFormData } from '@/pages/Logistics/Ecpay/Shared/types'
 import { SETTINGS_FORM_LABEL_WIDTH } from '@/utils/form'
+import { isTwMobile } from '@/utils/tw-phone'
 
 const gatewayId = 'ecpay_logistics'
+
+// 只提醒，不擋儲存：既有設定可能是市話
+const SENDER_PHONE_WARNING =
+	'這不是 09 開頭的 10 碼手機。萊爾富退貨會無法建立，全家與 7-11 退貨不會帶入這個電話'
 const isLocal = env?.IS_LOCAL ?? false
 
 const { isPending, data } = useQuery({
@@ -203,7 +208,18 @@ const rules = computed<FormRules<TFormData>>(() => {
 			<el-input v-model="form.sender_name" clearable />
 		</el-form-item>
 		<el-form-item prop="sender_phone" label="寄件人電話">
-			<el-input v-model="form.sender_phone" clearable />
+			<div class="w-full">
+				<el-input v-model="form.sender_phone" clearable />
+				<div class="text-xs leading-5 text-gray-500">
+					超商退貨時會帶入，請填 09 開頭的 10 碼手機（萊爾富退貨必填）
+				</div>
+				<div
+					v-if="form.sender_phone && !isTwMobile(form.sender_phone)"
+					class="text-xs leading-5 text-red-500"
+				>
+					{{ SENDER_PHONE_WARNING }}
+				</div>
+			</div>
 		</el-form-item>
 		<el-form-item prop="sender_zip_code" label="寄件人郵遞區號">
 			<el-input v-model="form.sender_zip_code" clearable />

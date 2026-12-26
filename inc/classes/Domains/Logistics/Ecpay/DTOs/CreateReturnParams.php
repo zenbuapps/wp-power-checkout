@@ -50,7 +50,7 @@ final class CreateReturnParams extends DTO {
 	/** @var string 退貨人姓名（超商退貨必填；4~10 字元，禁特殊符號） */
 	public string $SenderName = '';
 
-	/** @var string 退貨人手機（選填；09 開頭，10 碼） */
+	/** @var string 退貨人手機（萊爾富必填、全家與 7-11 選填；09 開頭，10 碼） */
 	public string $SenderPhone = '';
 
 	// endregion
