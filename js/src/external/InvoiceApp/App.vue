@@ -7,13 +7,20 @@ import { computed, ref } from 'vue'
 import apiClient from '@/api'
 import { resolveErrorMessage, getNormalizedError } from '@/utils/error-code'
 
-import Steps from './Steps/index.vue'
 import { EIndividual, EInvoiceType, individuals } from './Shared/constants'
+import { notifyAndReload, notifyIfSilent } from './Shared/feedback'
 import { getSavedForm } from './Shared/form'
+import Steps from './Steps/index.vue'
 
 import { appData, isAdmin, MAPPER } from './index'
 
 const dialogVisible = ref(false)
+
+// 開立進行中：不讓對話框被關掉，失敗時才看得到已填的內容
+const isIssuing = ref(false)
+const handleBeforeClose = (done: () => void) => {
+	if (!isIssuing.value) done()
+}
 const savedForm = ref(isAdmin ? null : getSavedForm())
 const checkoutDefaults = appData?.checkout_defaults ?? []
 const hasProviders = Boolean(appData?.invoice_providers?.length)
@@ -45,7 +52,7 @@ const summary = computed(() => {
 			}
 		case EInvoiceType.INDIVIDUAL: {
 			const label = individuals.find(
-				(item) => item.value === saved.individual,
+				(item) => item.value === saved.individual
 			)?.label
 			const identifier =
 				saved.individual === EIndividual.BARCODE
@@ -64,10 +71,19 @@ const summary = computed(() => {
 	}
 })
 
+// 作廢流程進行中（開確認框 → 送出 → 等待重新整理）：避免連續觸發開出兩個確認框、送出兩次
+// 成功後不解除，頁面會重新整理
+let isCancelFlowActive = false
+
 const { mutate: cancelInvoice, isPending: isCanceling } = useMutation({
 	mutationFn: async (orderId: string) =>
 		await apiClient.post(`/invoices/cancel/${orderId}`),
+	onSuccess: (response) =>
+		notifyAndReload(response?.data?.message, '發票已作廢'),
 	onError: (err) => {
+		isCancelFlowActive = false
+		notifyIfSilent(err, '作廢發票')
+
 		// interceptor 已用 error_code 對照彈出使用者通知；此處解析出同一則
 		// 精確訊息供 debug log（取代純粹的 console.error）。
 		const normalized = getNormalizedError(err)
@@ -76,7 +92,7 @@ const { mutate: cancelInvoice, isPending: isCanceling } = useMutation({
 			'作廢電子發票失敗',
 			resolveErrorMessage(normalized),
 			normalized?.raw_code ?? '',
-			err,
+			err
 		)
 	},
 })
@@ -86,6 +102,9 @@ const { mutate: cancelInvoice, isPending: isCanceling } = useMutation({
 // - autofocus 關閉：避免連按 Enter 直接作廢
 // - 點遮罩不關閉：否則連點「作廢發票」時，第二下會把剛開的確認框關掉
 const handleCancel = async () => {
+	if (isCancelFlowActive) return
+	isCancelFlowActive = true
+
 	const orderId = appData?.order?.id
 	const target = appData?.invoice_number
 		? `發票 ${appData.invoice_number} `
@@ -106,6 +125,7 @@ const handleCancel = async () => {
 		)
 	} catch {
 		// 取消、X、Esc：不送出
+		isCancelFlowActive = false
 		return
 	}
 	cancelInvoice(orderId)
@@ -174,15 +194,24 @@ const handleCancel = async () => {
 		width="min(600px, calc(100vw - 32px))"
 		top="12vh"
 		:z-index="999999"
+		:before-close="handleBeforeClose"
 		class="p-4 sm:p-8"
 	>
 		<Steps
 			:dialog-visible="dialogVisible"
 			@saved="savedForm = $event"
 			@close="dialogVisible = false"
+			@pending="isIssuing = $event"
 		/>
 	</el-dialog>
 </template>
+
+<style>
+/* #142：對話框開著時，錯誤通知要浮在遮罩（z-index 999999）上面，否則會被蓋住看不清楚 */
+.el-notification {
+	z-index: 1000000 !important;
+}
+</style>
 
 <style scoped>
 /*

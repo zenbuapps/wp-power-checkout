@@ -11,6 +11,10 @@ import {
 	individuals,
 	invoiceTypes,
 } from '@/external/InvoiceApp/Shared/constants'
+import {
+	notifyAndReload,
+	notifyIfSilent,
+} from '@/external/InvoiceApp/Shared/feedback'
 import { DEFAULT_FORM, getSavedForm } from '@/external/InvoiceApp/Shared/form'
 import { TFormData } from '@/external/InvoiceApp/Shared/types'
 import { resolveErrorMessage, getNormalizedError } from '@/utils/error-code'
@@ -23,6 +27,7 @@ import {
 const emit = defineEmits<{
 	close: []
 	saved: [form: TFormData]
+	pending: [isPending: boolean]
 }>()
 
 const props = defineProps<{
@@ -54,13 +59,27 @@ const next = () => {
 	active.value = Math.min(2, active.value + 1)
 }
 
+// 開立失敗的原因：通知幾秒後會消失，留在對話框內方便對照修改
+const issueError = ref('')
+
 const { mutate: issueInvoice, isPending } = useMutation({
 	mutationFn: async ({ orderId, data }: { orderId: string; data: TFormData }) =>
 		await apiClient.post(`/invoices/issue/${orderId}`, data),
+	onMutate: () => {
+		issueError.value = ''
+	},
+	onSuccess: (response) => {
+		emit('close')
+		notifyAndReload(response?.data?.message, '發票開立成功')
+	},
 	onError: (err) => {
+		notifyIfSilent(err, '開立發票')
+
 		// interceptor 已用 error_code 對照彈出使用者通知；此處解析出同一則
 		// 精確訊息供 debug log（取代純粹的 console.error）。
 		const normalized = getNormalizedError(err)
+		issueError.value =
+			normalized?.message || '沒有收到結果，請重新整理訂單確認後再試'
 		// eslint-disable-next-line no-console
 		console.error(
 			'發行電子發票失敗',
@@ -71,6 +90,8 @@ const { mutate: issueInvoice, isPending } = useMutation({
 	},
 })
 
+watch(isPending, (value) => emit('pending', value))
+
 const handleIssue = async () => {
 	await formRef.value.validate((valid: boolean) => {
 		if (!valid) {
@@ -80,14 +101,13 @@ const handleIssue = async () => {
 		// 清掉目前類型用不到的欄位；不改動表單本身，送出失敗時已填的內容還在
 		const formObj = toInvoicePayload(toRaw(form))
 
-		// Admin 介面就發 API 開發票
+		// Admin 介面就發 API 開發票；成功才關對話框（見 issueInvoice.onSuccess）
 		if (isAdmin) {
 			const orderId = appData?.order?.id
 			issueInvoice({
 				orderId,
 				data: formObj,
 			})
-			emit('close')
 			return
 		}
 
@@ -117,6 +137,7 @@ watch(
 	(visible) => {
 		if (!visible) return
 		formRef.value?.resetFields()
+		issueError.value = ''
 		const savedForm = getSavedForm()
 		Object.assign(form, savedForm ?? DEFAULT_FORM)
 		if (onlyProvider) form.provider = onlyProvider.id
@@ -173,6 +194,7 @@ const rules: FormRules<TFormData> = {
 		label-width="auto"
 		class="pc-invoice-form mb-8"
 		:rules="rules"
+		:disabled="isPending"
 	>
 		<!-- 選擇發票服務提供商 -->
 		<el-form-item
@@ -321,8 +343,19 @@ const rules: FormRules<TFormData> = {
 		</div>
 	</el-form>
 
+	<el-alert
+		v-if="issueError"
+		class="mb-6"
+		type="error"
+		title="發票開立失敗"
+		:description="issueError"
+		show-icon
+		:closable="false"
+	/>
+
 	<div class="flex justify-between items-center">
 		<el-button
+			:disabled="isPending"
 			:class="{
 				invisible: active === firstStep,
 			}"
