@@ -459,11 +459,14 @@ ECPay callbacks use `permission_callback: __return_true`; auth is verified insid
 4. Webhook signature: `hash_hmac('sha256', "{timestamp}.{body}", $signKey)`
    - Response codes: signature mismatch → **401** (merchant may have mis-typed signKey; keep SLP's retry); everything else (stale timestamp / DTO parse failure / order not found / business exception / success) → **200**. Never 500 — SLP retries every 60 min forever
 5. Webhook order lookup goes through `Managers/OrderResolver::resolve($tradeOrderId, $referenceOrderId, $sessionId)`: `_pc_payment_identity` first → `sessionId` ↔ `_pc_identity` (unique match; issue #19) → numeric `referenceOrderId` fallback (both fallbacks immune to "customer never returned") → gateway check (`payment_method === shopline_payment_redirect`) → consistency re-check (numeric `referenceOrderId` must equal the order ID; non-numeric reference + `sessionId` must equal `_pc_identity`) → back-fills identity on fallback hit
+   - **Changed payment method**: block checkout writes the newly selected method on the order at once (PUT `/checkout`), so a customer who paid on the SLP page may have an order that already says `bacs`. Payment notices (`resolve_for_payment()`) therefore accept any payment method when the trade ID, `sessionId` or embedded reference is one **we wrote on that order**; numeric `referenceOrderId` and refund notices (`resolve()`) still require an SLP method. Placing the order again creates a new session: the replaced one is kept in `_pc_slp_session_history` (`SessionHistory`)
+   - Such a payment settles only when successful and the order has not collected money another way (pending / failed / on-hold waiting for a transfer); the payment method is set back to SLP. Already collected → one「疑似重複付款」note; failure notices never touch the order. Background reconcile and return sync still only cover orders whose current method is SLP
 6. `StatusManager::update_order_status($source)`: SUCCEEDED→processing (+ `set_transaction_id`), EXPIRED→cancelled, others→pending. Shared by both paths, with four guards:
    - Idempotency: `_pc_payment_processed_status` holds `"{tradeOrderId}:{status}"`
    - Terminal-state guard (SUCCEEDED only): refunded / cancelled / completed cannot be "revived"
    - Currency guard: notified currency must equal `$order->get_currency()` (store default may be USD)
    - Amount guard: `abs(notified_cents - round(total * 100)) <= 1` (±1 cent float tolerance)
+   - Runs under the shared `OrderLock::PAYMENT` (via `PendingPaymentWindow::settle()`); the lock is never a reason to drop a notice
    - `StatusSource::RETURN_SYNC` / `WEBHOOK` prefixes the order note title so support can see which path settled it
 7. Refund support by payment method:
 
@@ -1077,6 +1080,7 @@ Existing TW display format (`DefaultSetting::modify_tw_address_formats`) stays a
 | Key | Purpose |
 |---|---|
 | `_pc_identity` | Third-party session identifier — SLP `sessionId`; written by `before_process_payment()` before the EXPIRED check; also the order-ownership key for Session/SDK payments in return sync + webhook (issue #19) |
+| `_pc_slp_session_history` | Replaced SLP `sessionId`s (multi-row); payment notice lookup only, so an earlier SLP page that is paid late still settles |
 | `_pc_payment_identity` | tradeOrderId (idempotency guard) — SLP; written **only after** `order_key` + `sessionId`/`referenceOrderId` verification (return sync) or by `OrderResolver` back-fill (webhook) |
 | `_pc_payment_detail` | Payment details (admin display) — SLP |
 | `_pc_refund_detail` | Refund details — SLP |
