@@ -59,6 +59,9 @@ final class ProviderRegister {
 		// 理由：PayNow 為 server-to-server Webhook（source of truth），端點須恆常可達並 always 回 200
 		// （HMAC 驗簽 + provider 啟用判定在 callback 內完成）；block 整合由 GatewayUtils 守衛，未啟用時 no-op。
 		Paynow\Http\PaynowCallback::register_hooks();
+		// 上一筆 PayNow 付款結果未定時，擋下改用別家付款
+		Shared\Services\PendingPaymentWindow::register_hooks();
+		\add_filter( Shared\Services\PendingPaymentGuard::FILTER, [ Paynow\Services\PaynowGateway::class, 'get_pending_message' ], 10, 3 );
 		// woocommerce_blocks_loaded 已觸發（如測試 bootstrap 已載入 WC Blocks）則立即註冊，
 		// 否則 defer 至該 action（production 正常路徑：register_hooks 早於 blocks_loaded）。
 		if ( \did_action( 'woocommerce_blocks_loaded' ) ) {

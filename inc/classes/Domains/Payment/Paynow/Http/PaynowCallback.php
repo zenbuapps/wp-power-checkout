@@ -38,6 +38,7 @@ use J7\PowerCheckout\Domains\Payment\Paynow\Managers\StatusManager;
 use J7\PowerCheckout\Domains\Payment\Paynow\Shared\Helpers\PaynowMetaKeys;
 use J7\PowerCheckout\Domains\Payment\Paynow\Shared\Helpers\WebhookVerifier;
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\OrderStatus;
+use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentWindow;
 use J7\PowerCheckout\Plugin;
 use J7\PowerCheckout\Shared\Utils\ProviderUtils;
 use J7\WpUtils\Classes\ApiBase;
@@ -166,10 +167,13 @@ final class PaynowCallback extends ApiBase {
 			return;
 		}
 
-		// 已付款的訂單又有另一筆付款意圖收到款項（例：改刷卡後又繳了先前的代碼）：留備註請商家確認是否要退
-		if ( 'Success' === ( $payload['Status'] ?? '' ) && $order->is_paid()
-			&& ( new PaynowMetaKeys( $order ) )->get_payment_intent_id() !== $payment_intent_id ) {
-			$order->add_order_note( "⚠️ PayNow 疑似重複付款：訂單已付款，又收到另一筆付款成功通知（PaymentIntentId={$payment_intent_id}），請至 PayNow 後台確認是否需要退款" );
+		// 已付款的訂單又有另一筆 PayNow 收到款項（例：改刷卡後又繳了先前的代碼、已改用別家付款）：留備註請商家確認是否要退
+		$meta_keys  = new PaynowMetaKeys( $order );
+		$is_settled = $payment_intent_id === ( $meta_keys->get_payment_detail()['PaymentIntentId'] ?? '' );
+		$is_current = self::PROVIDER_ID === $order->get_payment_method() && $meta_keys->get_payment_intent_id() === $payment_intent_id;
+		if ( 'Success' === ( $payload['Status'] ?? '' ) && $order->is_paid() && ! $is_settled && ! $is_current ) {
+			PendingPaymentWindow::close( $order, $payment_intent_id );
+			PendingPaymentWindow::note_extra_payment( $order, 'PayNow ', $payment_intent_id );
 			return;
 		}
 

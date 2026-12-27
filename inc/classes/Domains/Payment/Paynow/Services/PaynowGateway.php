@@ -52,6 +52,7 @@ use J7\PowerCheckout\Domains\Payment\Shared\Enums\PaymentMode;
 use J7\PowerCheckout\Domains\Payment\Shared\Helpers\EmbeddedPaymentPanel;
 use J7\PowerCheckout\Domains\Payment\Shared\Helpers\PaymentInfoResolver;
 use J7\PowerCheckout\Domains\Payment\Shared\Services\PaymentInfoView;
+use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentWindow;
 use J7\PowerCheckout\Shared\Enums\Mode;
 use J7\PowerCheckout\Shared\Errors\ErrorCode;
 use J7\PowerCheckout\Shared\Errors\NormalizedError;
@@ -260,12 +261,15 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 			return '';
 		}
 
-		if ( PaynowIntentStatus::PendingReview !== $status ) {
-			return self::PENDING_CONFIRMATION;
+		if ( PaynowIntentStatus::PendingReview === $status ) {
+			self::store_payment_info( $order, $intent );
+			if ( null !== PaymentInfoResolver::from_order( $order ) ) {
+				return self::PENDING_CODE;
+			}
 		}
 
-		self::store_payment_info( $order, $intent );
-		return null !== PaymentInfoResolver::from_order( $order ) ? self::PENDING_CODE : self::PENDING_CONFIRMATION;
+		PendingPaymentWindow::open( $order, self::ID, $meta_keys->get_payment_intent_id() ); // 改用別家付款的等待時間從這裡起算
+		return self::PENDING_CONFIRMATION;
 	}
 
 	/**
@@ -688,7 +692,7 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 		if ( ! $order instanceof \WC_Order ) {
 			return $actions;
 		}
-		if ( $order->get_payment_method() !== self::ID ) {
+		if ( ! self::has_paynow_payment( $order ) ) {
 			return $actions;
 		}
 
@@ -696,6 +700,88 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 		$actions[ self::ACTION_REFUND_QUERY ] = \__( 'PayNow 退款查詢（更新退款明細）', 'power_checkout' );
 
 		return $actions;
+	}
+
+	/**
+	 * 把已付款的付款意圖查詢結果交給 StatusManager 結算（金額防竄改 + 冪等 + 幣別守衛）
+	 *
+	 * @param \WC_Order            $order     訂單
+	 * @param string               $intent_id PaymentIntentId
+	 * @param array<string, mixed> $intent    付款意圖查詢結果
+	 * @return void
+	 */
+	private static function settle_from_intent( \WC_Order $order, string $intent_id, array $intent ): void {
+		$payment      = \is_array( $intent['payment'] ?? null ) ? $intent['payment'] : [];
+		$payment_type = \is_string( $payment['paymentMethod'] ?? null ) ? $payment['paymentMethod'] : '';
+		$payload      = [
+			'Status'          => 'Success',
+			'Amount'          => $intent['amount'] ?? '',
+			'PaymentIntentId' => $intent_id,
+			'PaymentType'     => $payment_type,
+			'TransactionNo'   => \is_scalar( $payment['transactionNo'] ?? null ) ? (string) $payment['transactionNo'] : '',
+		];
+		( new StatusManager( $payload, $order ) )->update_order_status();
+
+		if ( null === PaynowPaymentMethod::tryFrom( $payment_type ) ) {
+			$order->add_order_note( '⚠️ 無法辨識 PayNow 回傳的付款方式，這張訂單不能從網站退款；需要退款時請到 PayNow 商家後台處理' );
+		}
+	}
+
+	/**
+	 * [Filter] 顧客要改用別家付款時，上一筆 PayNow 是否結果未定（見 PendingPaymentGuard::FILTER）
+	 *
+	 * 付款由 PayNow 元件直接送出，後端不知道有沒有送出，因此每次都向 PayNow 查詢；查詢失敗也先擋，最多 30 分鐘。
+	 * ⚠️ PayNow 沒有取消付款意圖的 API：放行後，顧客若從還開著的舊分頁送出，仍會收款，只能在訂單備註提醒。
+	 *
+	 * @param string    $message 攔截原因
+	 * @param \WC_Order $order   訂單
+	 * @param string    $chosen  顧客選的付款方式
+	 * @return string
+	 */
+	public static function get_pending_message( string $message, \WC_Order $order, string $chosen ): string {
+		$meta_keys = new PaynowMetaKeys( $order );
+		$intent_id = $meta_keys->get_payment_intent_id();
+		// 選 PayNow 會沿用同一個付款意圖，不會重複收款
+		if ( '' !== $message || self::ID === $chosen || '' === $intent_id ) {
+			return $message;
+		}
+
+		try {
+			$intent = self::make_rest_client( self::PAGE_QUERY_TIMEOUT )->retrieve_payment_intent( $intent_id );
+			$status = PaynowIntentStatus::tryFrom( (string) ( $intent['status'] ?? '' ) );
+			if ( PaynowIntentStatus::Success === $status ) {
+				self::settle_from_intent( $order, $intent_id, $intent );
+				if ( ! $order->needs_payment() ) {
+					return $message;
+				}
+			} elseif ( PaynowIntentStatus::PendingReview === $status ) {
+				self::store_payment_info( $order, $intent );
+			}
+			if ( \in_array( $status, [ PaynowIntentStatus::Draft, PaynowIntentStatus::Canceled ], true ) ) {
+				PendingPaymentWindow::close( $order, $intent_id );
+				return $message;
+			}
+		} catch ( \Throwable $e ) {
+			Plugin::logger( "PayNow 改用別家付款前查詢失敗 #{$order->get_id()}", 'error', [ 'error' => $e->getMessage() ] );
+		}
+
+		if ( $meta_keys->get_payment_info() && PaynowIntentStatus::Success !== ( $status ?? null ) ) {
+			PendingPaymentWindow::close( $order, $intent_id ); // 已取號（ATM / 超商）還沒繳費，可以改用別家
+			return $message;
+		}
+
+		PendingPaymentWindow::open( $order, self::ID, $intent_id );
+		return PendingPaymentWindow::is_waiting( $order, self::ID ) ? PendingPaymentWindow::get_message( 'PayNow' ) : $message;
+	}
+
+	/**
+	 * 這張訂單是否用 PayNow 付款，或還有結果未定的 PayNow 付款（顧客已改選別家）
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @return bool
+	 */
+	private static function has_paynow_payment( \WC_Order $order ): bool {
+		return self::ID === $order->get_payment_method() || [] !== PendingPaymentWindow::get_unresolved( $order, self::ID );
 	}
 
 	/**
@@ -712,7 +798,7 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 	 * @return void
 	 */
 	public static function handle_query_action( \WC_Order $order ): void {
-		if ( $order->get_payment_method() !== self::ID ) {
+		if ( ! self::has_paynow_payment( $order ) ) {
 			return;
 		}
 
@@ -746,21 +832,10 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 				self::store_payment_info( $order, $result );
 			}
 
-			// 已付款且訂單尚未 processing → 映射為 StatusManager payload 補單
+			// 已付款且訂單尚未 processing → 補單
 			if ( null !== $intent_status && $intent_status->is_success()
 				&& ! $order->has_status( OrderStatus::PROCESSING->value ) ) {
-				$payload = [
-					'Status'          => 'Success',
-					'Amount'          => $result['amount'] ?? '',
-					'PaymentIntentId' => $intent_id,
-					'PaymentType'     => $payment_type,
-					'TransactionNo'   => \is_scalar( $payment['transactionNo'] ?? null ) ? (string) $payment['transactionNo'] : '',
-				];
-				( new StatusManager( $payload, $order ) )->update_order_status();
-
-				if ( null === $method ) {
-					$order->add_order_note( '⚠️ 無法辨識 PayNow 回傳的付款方式，這張訂單不能從網站退款；需要退款時請到 PayNow 商家後台處理' );
-				}
+				self::settle_from_intent( $order, $intent_id, $result );
 			}
 		} catch ( \Throwable $e ) {
 			$order->add_order_note( "❌ PayNow 補查付款意圖失敗：{$e->getMessage()}" );
