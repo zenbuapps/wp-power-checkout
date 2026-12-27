@@ -8,12 +8,12 @@
  * 文字由後端 EmbeddedPaymentPanel::get_texts() 提供（localize 物件的 panel）。
  */
 import '@/external/EmbeddedPayment/style.css'
+import { EMBEDDED_PAYMENT_AMOUNT } from '@/utils/env'
 
 /** 付款區文字（後端 EmbeddedPaymentPanel::get_texts） */
 export interface IEmbeddedPaymentTexts {
 	title: string
 	hint: string
-	amount: string
 	submit: string
 	processing: string
 	sent_title: string
@@ -85,10 +85,10 @@ export class EmbeddedPaymentPanel {
 		this.title = createElement('h2', 'title', texts.title)
 		this.title.id = `${PREFIX}-title`
 		this.root.setAttribute('aria-labelledby', this.title.id)
-		this.body.append(
-			createElement('p', 'hint', texts.hint),
-			createElement('p', 'amount', texts.amount)
-		)
+		this.body.append(createElement('p', 'hint', texts.hint))
+		if (EMBEDDED_PAYMENT_AMOUNT) {
+			this.body.append(createElement('p', 'amount', EMBEDDED_PAYMENT_AMOUNT))
+		}
 		this.root.append(this.title, this.body)
 		insertPanel(this.root)
 	}

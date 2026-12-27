@@ -43,6 +43,8 @@ final class EmbeddedPaymentPanelTest extends TestCase {
 		\remove_all_filters( 'paynow_mock_retrieve_exception' );
 		\remove_all_filters( 'pre_http_request' );
 		unset( $_GET['key'] );
+		\WC()->session?->set( 'customer', null );
+		\wp_set_current_user( 0 );
 		$this->reset_slp_embedded_http();
 		\wp_deregister_script( SettingTabService::$handle );
 		parent::tear_down();
@@ -55,15 +57,126 @@ final class EmbeddedPaymentPanelTest extends TestCase {
 	 */
 	public function test_應付金額為純文字(): void {
 		\update_option( 'woocommerce_price_num_decimals', 0 );
-		$order = $this->create_wc_order();
-		$order->set_currency( 'TWD' );
+		$order = $this->create_embedded_order( EcpgGateway::ID );
 		$order->set_total( '1234' );
+		$order->save();
+		SettingTabService::enqueue_vue_app();
 
-		$texts = EmbeddedPaymentPanel::get_texts( $order );
+		EmbeddedPaymentPanel::localize_amount( $order->get_id() );
+		EmbeddedPaymentPanel::localize_amount( $order->get_id() );
 
-		$this->assertStringContainsString( 'NT$', $texts['amount'] );
-		$this->assertStringContainsString( '1,234', $texts['amount'] );
-		$this->assertDoesNotMatchRegularExpression( '/<|&#|&nbsp;/', $texts['amount'] );
+		$amount = $this->get_localized( 'power_checkout_embedded_payment_amount' )['text'] ?? '';
+		$this->assertSame( '應付金額：NT$1,234', $amount );
+		$this->assertSame( 1, \substr_count( (string) \wp_scripts()->get_data( SettingTabService::$handle, 'data' ), 'embedded_payment_amount' ) );
+	}
+
+	/**
+	 * 四家 × 傳統 / 區塊完成頁：未驗證 Email 的訪客、未登入的會員訂單，頁面與前端資料都沒有金額；驗證後才有
+	 *
+	 * 走 WooCommerce 實際的完成頁，不模擬它的判斷。
+	 *
+	 * @dataProvider provide_pages
+	 * @group security
+	 *
+	 * @param class-string<AbstractPaymentGateway> $gateway_class gateway
+	 * @param string                               $data_name     localize 物件名稱
+	 * @param bool                                 $is_block      是否為區塊完成頁
+	 */
+	public function test_未驗證時不輸出金額( string $gateway_class, string $data_name, bool $is_block ): void {
+		$gateway = new $gateway_class();
+		$order   = $this->create_unverified_order( $gateway->id );
+
+		// 訪客未驗證
+		$data = $this->render_order_received( $gateway, $order, $data_name );
+		$html = $this->render_wc_page( $order, $is_block );
+		$this->assertNotNull( $data, '付款元件照舊顯示' );
+		$this->assertStringContainsString( 'woocommerce-verify-email', $html );
+		$this->assert_no_order_data( $html, '1,000' );
+		$this->assertArrayNotHasKey( 'amount', $data['panel'] );
+
+		// 會員訂單、未登入
+		$user_id = self::factory()->user->create();
+		$order->set_customer_id( $user_id );
+		$order->save();
+		\wp_deregister_script( SettingTabService::$handle );
+		$this->render_order_received( $gateway, $order, $data_name );
+		$this->assert_no_order_data( $this->render_wc_page( $order, $is_block ), '1,000' );
+
+		// 會員登入後
+		\wp_set_current_user( $user_id );
+		$this->render_wc_page( $order, $is_block );
+		$this->assertSame( '應付金額：NT$1,000', $this->get_localized( 'power_checkout_embedded_payment_amount' )['text'] ?? '' );
+
+		// 剛下單的訪客（WooCommerce 的免驗證期間）
+		\wp_set_current_user( 0 );
+		$order->set_customer_id( 0 );
+		$order->set_date_created( \time() );
+		$order->save();
+		\wp_deregister_script( SettingTabService::$handle );
+		$this->render_order_received( $gateway, $order, $data_name );
+		$this->render_wc_page( $order, $is_block );
+		$this->assertSame( '應付金額：NT$1,000', $this->get_localized( 'power_checkout_embedded_payment_amount' )['text'] ?? '' );
+	}
+
+	/** @return array<string, array{class-string<AbstractPaymentGateway>, string, bool}> */
+	public static function provide_pages(): array {
+		$pages = [];
+		foreach ( self::provide_gateways() as $name => [ $gateway_class, $data_name ] ) {
+			$pages[ "{$name}｜傳統" ] = [ $gateway_class, $data_name, false ];
+			$pages[ "{$name}｜區塊" ] = [ $gateway_class, $data_name, true ];
+		}
+		return $pages;
+	}
+
+	/**
+	 * PayNow / 綠界取號後：未驗證的訪客看不到銀行帳號與期限，驗證後才列出
+	 *
+	 * @dataProvider provide_code_pages
+	 * @group security
+	 *
+	 * @param class-string<AbstractPaymentGateway> $gateway_class gateway
+	 * @param string                               $data_name     localize 物件名稱
+	 * @param bool                                 $is_block      是否為區塊完成頁
+	 */
+	public function test_未驗證時不顯示取號資訊( string $gateway_class, string $data_name, bool $is_block ): void {
+		$gateway = new $gateway_class();
+		$order   = $this->create_unverified_order( $gateway->id );
+		if ( EcpgGateway::ID === $gateway->id ) {
+			( new EcpgMetaKeys( $order ) )->update_payment( EcpayPaymentMethod::ATM );
+			( new EcpayMetaKeys( $order ) )->update_payment_info(
+				[
+					'ATMInfo' => [
+						'BankCode'   => '822',
+						'vAccount'   => '95533636300015',
+						'ExpireDate' => '2099/12/29',
+					],
+				]
+			);
+		} else {
+			$this->mock_paynow_intent( 'pending_review', self::provide_paynow_codes()['ATM'][0] );
+		}
+		\remove_all_actions( 'woocommerce_thankyou_' . $gateway->id );
+		\add_action( 'woocommerce_thankyou_' . $gateway->id, [ $gateway_class, 'render_pending_payment_notice' ] );
+
+		$this->assertNull( $this->render_order_received( $gateway, $order, $data_name ) );
+		$html = $this->render_wc_page( $order, $is_block );
+		$this->assertStringContainsString( 'woocommerce-verify-email', $html );
+		foreach ( [ '95533636300015', '2099', '1,000' ] as $secret ) {
+			$this->assert_no_order_data( $html, $secret );
+		}
+
+		$order = \wc_get_order( $order->get_id() );
+		$order->set_date_created( \time() );
+		$order->save();
+		$this->assertStringContainsString( '95533636300015', $this->render_wc_page( $order, $is_block ) );
+	}
+
+	/** @return array<string, array{class-string<AbstractPaymentGateway>, string, bool}> */
+	public static function provide_code_pages(): array {
+		return \array_filter(
+			self::provide_pages(),
+			static fn ( array $page ): bool => \in_array( $page[0], [ EcpgGateway::class, PaynowGateway::class ], true )
+		);
 	}
 
 	/**
@@ -90,7 +203,6 @@ final class EmbeddedPaymentPanelTest extends TestCase {
 		$this->assertNotNull( $data );
 		$this->assertSame( '請完成付款', $data['panel']['title'] );
 		$this->assertNotSame( '', $data['panel']['hint'] );
-		$this->assertStringContainsString( '1,000', $data['panel']['amount'] );
 
 		\wp_deregister_script( SettingTabService::$handle );
 		$order->update_status( 'processing' );
@@ -293,6 +405,58 @@ final class EmbeddedPaymentPanelTest extends TestCase {
 	}
 
 	/**
+	 * 建立一小時前的訪客訂單：超過 WooCommerce 免驗證期間，開啟完成頁需要驗證 Email
+	 *
+	 * @param string $gateway_id gateway id
+	 * @return \WC_Order
+	 */
+	private function create_unverified_order( string $gateway_id ): \WC_Order {
+		\update_option( 'woocommerce_price_num_decimals', 0 );
+		$order = $this->create_embedded_order( $gateway_id );
+		$order->set_billing_email( 'buyer@example.com' );
+		$order->set_date_created( \time() - HOUR_IN_SECONDS );
+		$order->update_meta_data( '_pc_ecpay_ecpg_token', 'token' );
+		$order->save();
+		( new PayuniUniEmbedMetaKeys( $order ) )->update_sdk_token( 'token' );
+		return $order;
+	}
+
+	/**
+	 * 渲染 WooCommerce 實際的訂單完成頁（傳統短代碼或區塊）
+	 *
+	 * @param \WC_Order $order    訂單
+	 * @param bool      $is_block 是否為區塊完成頁
+	 * @return string HTML
+	 */
+	private function render_wc_page( \WC_Order $order, bool $is_block ): string {
+		global $wp;
+		$_GET['key'] = $order->get_order_key();
+		if ( $is_block ) {
+			\set_query_var( 'order-received', (string) $order->get_id() );
+			$html = \do_blocks( '<!-- wp:woocommerce/order-confirmation-status /--><!-- wp:woocommerce/order-confirmation-additional-information /-->' );
+			\set_query_var( 'order-received', '' );
+			return $html;
+		}
+		$wp->query_vars['order-received'] = (string) $order->get_id();
+		\ob_start();
+		\WC_Shortcode_Checkout::output( [] );
+		unset( $wp->query_vars['order-received'] );
+		return (string) \ob_get_clean();
+	}
+
+	/**
+	 * 頁面 HTML 與前端資料都不含指定的訂單資料
+	 *
+	 * @param string $html   頁面 HTML
+	 * @param string $secret 不應出現的文字
+	 */
+	private function assert_no_order_data( string $html, string $secret ): void {
+		$this->assertStringNotContainsString( $secret, $html );
+		$this->assertStringNotContainsString( $secret, (string) \wp_scripts()->get_data( SettingTabService::$handle, 'data' ) );
+		$this->assertNull( $this->get_localized( 'power_checkout_embedded_payment_amount' ) );
+	}
+
+	/**
 	 * 模擬 PayNow 查詢付款意圖的回應
 	 *
 	 * @param string               $status 付款意圖狀態
@@ -341,7 +505,16 @@ final class EmbeddedPaymentPanelTest extends TestCase {
 		\wc_load_cart();
 		$gateway->before_page_render();
 		unset( $wp->query_vars['order-received'] );
+		return $this->get_localized( $data_name );
+	}
 
+	/**
+	 * 取出前端 bundle 上的 localize 資料
+	 *
+	 * @param string $data_name localize 物件名稱
+	 * @return array<string, mixed>|null 沒有輸出回 null
+	 */
+	private function get_localized( string $data_name ): ?array {
 		$inline = \wp_scripts()->get_data( SettingTabService::$handle, 'data' );
 		if ( ! \is_string( $inline ) || 1 !== \preg_match( '/var ' . $data_name . ' = (\{.*\});/', $inline, $matches ) ) {
 			return null;
