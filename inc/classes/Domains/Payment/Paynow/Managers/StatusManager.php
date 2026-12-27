@@ -33,6 +33,7 @@ namespace J7\PowerCheckout\Domains\Payment\Paynow\Managers;
 use J7\PowerCheckout\Domains\Payment\Paynow\Shared\Enums\PaynowPaymentMethod;
 use J7\PowerCheckout\Domains\Payment\Paynow\Shared\Helpers\PaynowMetaKeys;
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\OrderStatus;
+use J7\PowerCheckout\Domains\Payment\Shared\Helpers\PaymentInfoResolver;
 use J7\WpUtils\Classes\WP;
 
 /** PayNow 訂單狀態管理 */
@@ -188,7 +189,10 @@ final class StatusManager {
 		$meta = $this->payload['Meta'] ?? null;
 		$info = \is_array( $meta ) && [] !== $meta ? $meta : $this->payload;
 
-		( new PaynowMetaKeys( $this->order ) )->update_payment_info( $info );
+		// 完成頁查詢可能已寫入帳號 / 代碼；同一付款意圖的代碼不會變，不用通知內容蓋掉
+		if ( null === PaymentInfoResolver::from_order( $this->order ) ) {
+			( new PaynowMetaKeys( $this->order ) )->update_payment_info( $info );
+		}
 
 		$this->note(
 			\sprintf(

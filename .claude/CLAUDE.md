@@ -517,8 +517,8 @@ Each step writes an order note with the sent amount; the query-result note is wr
 
 `Payment/Shared/Services/PaymentReminderJob` + `Payment/Shared/Emails/PaymentReminderEmail` (WC_Email id `pc_payment_reminder`, option `woocommerce_pc_payment_reminder_settings`, templates `inc/templates/emails/{,plain/}pc-payment-reminder.php`, theme-overridable).
 
-- Every `*MetaKeys::update_payment_info()` of `ecpay_aio` / `ecpay_ecpg` / `newebpay_mpg` / `payuni_upp` / `tcat_pay` fires `power_checkout_payment_info_updated( $order )` → one AS action per order (`pc_payment_reminder`, args `{order_id}`, group `power_checkout`) at deadline − 24h; taking a new number reschedules; < 24h left or unparsable deadline → none. A new gateway with a code + confirmed deadline format: add it to `PaymentInfoResolver::from_order()` and fire the action
-- Deadline = `PaymentInfoDTO::get_expire_timestamp()`: always Asia/Taipei (never the site timezone), date-only = 23:59:59, unknown format → `null` (never guess). **Not scheduled**: `paynow` (webhook meta format not documented) and SHOPLINE virtual account (`dueDate` format not documented)
+- Every `*MetaKeys::update_payment_info()` of `ecpay_aio` / `ecpay_ecpg` / `newebpay_mpg` / `payuni_upp` / `tcat_pay` / `paynow` fires `power_checkout_payment_info_updated( $order )` → one AS action per order (`pc_payment_reminder`, args `{order_id}`, group `power_checkout`) at deadline − 24h; taking a new number reschedules; < 24h left or unparsable deadline → none. A new gateway with a code + confirmed deadline format: add it to `PaymentInfoResolver::from_order()` and fire the action
+- Deadline = `PaymentInfoDTO::get_expire_timestamp()`: always Asia/Taipei (never the site timezone), date-only = 23:59:59, unknown format → `null` (never guess). **Not scheduled**: SHOPLINE virtual account (`dueDate` format not documented). Scheduling happens only when the code is written, so codes already stored before an upgrade get no reminder
 - `run()` re-reads the order: `needs_payment()`, current payment method still has a code, not expired, due (executed early → rescheduled); at most one mail per code — `_pc_payment_reminder_sent` is written **before** sending; disabled email → nothing sent, not marked
 - Default on/off: option `power_checkout_payment_reminder_default_enabled` resolved once on `init` p1 (must stay earlier than `TwoColumnLayoutService` p5, whose flag is one of the existing-site traces): existing site → `no`, new install → `yes`; missing → off. Admin-saved value always wins
 - Order link: member → My Account view-order; guest → order-received with key (WC empties the cart on order-received, so members are not sent there)
@@ -635,7 +635,7 @@ Admin order actions:
 
 | Action | API |
 |---|---|
-| 補查付款意圖 (`pc_paynow_query_trade`) | `GET /payment-intents/:id` — if status=success + not processing → `StatusManager`補單 (amount guard + idempotency) |
+| 補查付款意圖 (`pc_paynow_query_trade`) | `GET /payment-intents/:id` — if status=success + not processing → `StatusManager`補單 (amount guard + idempotency); `pending_review` → stores the ATM / CVS code. The paid method is `payment.paymentMethod` and the number `payment.transactionNo` (the top level has neither); an unknown method is recorded as is, never as CreditCard, and cannot be refunded from the site (order note). Settled orders are not rewritten |
 | 退款查詢 (`pc_paynow_refund_query`) | `GET /payment-intents/:id/refunds/:uuid` — writes back `_pc_paynow_refund_detail` + order note |
 
 Encryption/auth: **HMAC-SHA256** only; `WebhookVerifier` is standalone (does not reuse `PayuniCrypto` — PayNow 體系 1 has no symmetric encryption); API auth is **Bearer PrivateKey** (not AES envelope). Environment: sandbox `https://sandboxapi.paynow.com.tw` / prod `https://api.paynow.com.tw`.

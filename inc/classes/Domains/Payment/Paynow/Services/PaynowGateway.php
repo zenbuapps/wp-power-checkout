@@ -260,6 +260,26 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 			return '';
 		}
 
+		if ( PaynowIntentStatus::PendingReview !== $status ) {
+			return self::PENDING_CONFIRMATION;
+		}
+
+		self::store_payment_info( $order, $intent );
+		return null !== PaymentInfoResolver::from_order( $order ) ? self::PENDING_CODE : self::PENDING_CONFIRMATION;
+	}
+
+	/**
+	 * 把付款意圖查詢結果裡的繳費資訊寫入訂單（同一付款意圖的代碼不會變，已有就不重寫）
+	 *
+	 * @param \WC_Order            $order  訂單
+	 * @param array<string, mixed> $intent 付款意圖查詢結果
+	 * @return void
+	 */
+	private static function store_payment_info( \WC_Order $order, array $intent ): void {
+		if ( null !== PaymentInfoResolver::from_order( $order ) ) {
+			return;
+		}
+
 		$meta = \is_array( $intent['meta'] ?? null ) ? $intent['meta'] : [];
 		$info = [];
 		foreach ( [ 'atmInfo', 'convenienceStoreInfo' ] as $key ) {
@@ -267,12 +287,23 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 				$info[ $key ] = \array_diff_key( $meta[ $key ], [ 'qrCode' => '' ] ); // qrCode 是 base64 圖檔，不存進訂單
 			}
 		}
-		if ( PaynowIntentStatus::PendingReview !== $status || [] === $info ) {
-			return self::PENDING_CONFIRMATION;
+		if ( [] !== $info ) {
+			( new PaynowMetaKeys( $order ) )->update_payment_info( $info );
+		}
+	}
+
+	/**
+	 * [Admin] 訂單編輯頁地址下方顯示 ATM / 超商代碼的繳費資訊
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @return void
+	 */
+	public function render_after_billing_address( \WC_Order $order ): void {
+		if ( $order->get_payment_method() !== $this->id || ! ( new PaynowMetaKeys( $order ) )->get_payment_info() ) {
+			return;
 		}
 
-		$meta_keys->update_payment_info( $info );
-		return null !== PaymentInfoResolver::from_order( $order ) ? self::PENDING_CODE : self::PENDING_CONFIRMATION;
+		echo PaymentInfoView::get_admin_html( $order, \__( 'PayNow 繳費資訊', 'power_checkout' ) ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- 內容已逐欄 escape
 	}
 
 	/**
@@ -673,7 +704,8 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 	 * 呼叫 retrieve_payment_intent → 若 status=success 且訂單尚未 processing →
 	 * 將回應映射為 StatusManager 可吃的 payload（Status=Success + Amount + PaymentType），
 	 * 交 StatusManager 補單（含金額防竄改 + 冪等 + 幣別守衛）。
-	 * status≠success（如 draft）→ 不補單，記 order note 說明目前狀態。
+	 * PaymentType 決定退款流程，只記 PayNow 回傳的實際付款方式；辨識不出來時照實記錄並提醒人工退款。
+	 * status≠success（如 draft）→ 不補單，記 order note 說明目前狀態；已取號則把繳費資訊寫入訂單。
 	 * 任何 \Throwable 一律捕捉並記錄，不外露內部錯誤。
 	 *
 	 * @param \WC_Order $order 訂單
@@ -694,16 +726,25 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 			$result = self::make_rest_client()->retrieve_payment_intent( $intent_id );
 			$status = (string) ( $result['status'] ?? '' );
 
+			// 付款方式與交易編號在 payment 物件內（尚未送出付款時 payment 為 null）
+			$payment      = \is_array( $result['payment'] ?? null ) ? $result['payment'] : [];
+			$payment_type = \is_string( $payment['paymentMethod'] ?? null ) ? $payment['paymentMethod'] : '';
+			$method       = PaynowPaymentMethod::tryFrom( $payment_type );
+
 			$order->add_order_note(
 				\sprintf(
-					'PayNow 補查付款意圖查詢結果：status=%s，amount=%s，PaymentIntentId=%s',
+					'PayNow 補查付款意圖查詢結果：status=%1$s，amount=%2$s，PaymentIntentId=%3$s，付款方式：%4$s',
 					$status,
 					(string) ( $result['amount'] ?? '' ),
-					$intent_id
+					$intent_id,
+					$method?->label() ?? ( '' !== $payment_type ? $payment_type : '未提供' )
 				)
 			);
 
 			$intent_status = PaynowIntentStatus::tryFrom( $status );
+			if ( PaynowIntentStatus::PendingReview === $intent_status && $order->needs_payment() ) {
+				self::store_payment_info( $order, $result );
+			}
 
 			// 已付款且訂單尚未 processing → 映射為 StatusManager payload 補單
 			if ( null !== $intent_status && $intent_status->is_success()
@@ -712,10 +753,14 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 					'Status'          => 'Success',
 					'Amount'          => $result['amount'] ?? '',
 					'PaymentIntentId' => $intent_id,
-					'PaymentType'     => (string) ( $result['paymentType'] ?? ( new PaynowMetaKeys( $order ) )->get_payment_detail()['PaymentType'] ?? PaynowPaymentMethod::CreditCard->value ),
-					'TransactionNo'   => (string) ( $result['transactionNo'] ?? '' ),
+					'PaymentType'     => $payment_type,
+					'TransactionNo'   => \is_scalar( $payment['transactionNo'] ?? null ) ? (string) $payment['transactionNo'] : '',
 				];
 				( new StatusManager( $payload, $order ) )->update_order_status();
+
+				if ( null === $method ) {
+					$order->add_order_note( '⚠️ 無法辨識 PayNow 回傳的付款方式，這張訂單不能從網站退款；需要退款時請到 PayNow 商家後台處理' );
+				}
 			}
 		} catch ( \Throwable $e ) {
 			$order->add_order_note( "❌ PayNow 補查付款意圖失敗：{$e->getMessage()}" );
