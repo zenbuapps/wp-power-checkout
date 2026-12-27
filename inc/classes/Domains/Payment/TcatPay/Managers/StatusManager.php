@@ -107,6 +107,8 @@ final class StatusManager {
 		if ( $this->order->is_paid() || $this->order->has_status( [ 'refunded', 'cancelled' ] ) ) {
 			if ( self::is_paid_by_other( $this->order, $trade_no ) ) {
 				PendingPaymentWindow::note_extra_payment( $this->order, '黑貓PAY ', $trade_no );
+			} elseif ( ! $this->order->is_paid() && $trade_no !== (string) $this->order->get_transaction_id() ) {
+				$this->note_payment_after_closed( self::platform_amount( $query, $is_cvs ), $trade_no, self::resolve_method( $meta, $trade_no, $is_cvs ) );
 			}
 			$meta->add_processed_status( $processed_key );
 			PendingPaymentWindow::close( $this->order, $trade_no );
@@ -187,16 +189,55 @@ final class StatusManager {
 	 */
 	private function record_payment( TcatPayMetaKeys $meta, array $query, string $trade_no, bool $is_cvs ): void {
 		PendingPaymentWindow::restore_payment_method( $this->order, TcatPayGateway::ID, '黑貓PAY' );
-		$is_current_cvs = TcatPayMethod::tryFrom( $meta->get_method() )?->is_cvs() ?? false;
-		$meta->settle_trade_no( $trade_no );
 		// 實際收款的不是最後選的子方式（取號後改刷卡、或刷卡後改取號）：改回來，退款依子方式分流
-		$method = $is_cvs
-		? ( $meta->get_codes()[ $trade_no ]['method'] ?? ( $is_current_cvs ? $meta->get_method() : TcatPayMethod::ATM->value ) )
-		: TcatPayMethod::CREDIT->value;
+		$method = self::resolve_method( $meta, $trade_no, $is_cvs );
+		$meta->settle_trade_no( $trade_no );
 		if ( $method !== $meta->get_method() ) {
 			$meta->update_method( $method );
 		}
 		$meta->update_payment_detail( $query );
+	}
+
+	/**
+	 * 這個交易編號當初的子方式
+	 *
+	 * @param TcatPayMetaKeys $meta     訂單 meta
+	 * @param string          $trade_no 交易編號
+	 * @param bool            $is_cvs   這筆是否 ibon / ATM
+	 * @return string TcatPayMethod 值
+	 */
+	private static function resolve_method( TcatPayMetaKeys $meta, string $trade_no, bool $is_cvs ): string {
+		if ( ! $is_cvs ) {
+			return TcatPayMethod::CREDIT->value;
+		}
+		$is_current_cvs = TcatPayMethod::tryFrom( $meta->get_method() )?->is_cvs() ?? false;
+		return $meta->get_codes()[ $trade_no ]['method'] ?? ( $is_current_cvs ? $meta->get_method() : TcatPayMethod::ATM->value );
+	}
+
+	/**
+	 * 訂單已取消或已退款後才收到款項：不改訂單狀態，同一筆只留一次備註，請商家確認退款
+	 *
+	 * @param int|null $amount   平台確認的金額；平台沒有提供時為 null
+	 * @param string   $trade_no 交易編號
+	 * @param string   $method   子方式
+	 * @return void
+	 */
+	private function note_payment_after_closed( ?int $amount, string $trade_no, string $method ): void {
+		foreach ( \wc_get_order_notes( [ 'order_id' => $this->order->get_id() ] ) as $note ) {
+			if ( \str_contains( (string) $note->content, $trade_no ) && \str_contains( (string) $note->content, '後收到款項' ) ) {
+				return;
+			}
+		}
+		$this->order->add_order_note(
+			\sprintf(
+				/* translators: 1: 訂單狀態 2: 付款方式 3: 金額 4: 交易編號 */
+				\__( '⚠️ 黑貓PAY 在訂單「%1$s」後收到款項：%2$s，金額 %3$s（交易編號 %4$s）。訂單狀態沒有變更，請確認是否需要退款給顧客。', 'power_checkout' ),
+				\wc_get_order_status_name( $this->order->get_status() ),
+				TcatPayMethod::tryFrom( $method )?->label() ?? $method,
+				null === $amount ? \__( '不明，請到黑貓PAY 後台確認', 'power_checkout' ) : "{$amount} 元",
+				$trade_no
+			)
+		);
 	}
 
 	/**

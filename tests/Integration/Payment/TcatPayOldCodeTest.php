@@ -324,4 +324,70 @@ final class TcatPayOldCodeTest extends TestCase {
 		$this->assertSame( 'on-hold', $this->fresh( $order )->get_status() );
 		$this->assertSame( 1, $this->count_notes( $order, '金額不符' ) );
 	}
+
+	// region 訂單已取消或已退款後才收到款項
+
+	/** @return array<string, array{string, string, string}> [子方式, 訂單狀態, 備註裡的付款方式] */
+	public static function provide_closed_orders(): array {
+		return [
+			'已取消後繳 ATM'  => [ 'atm', 'cancelled', 'ATM 虛擬帳號轉帳' ],
+			'已取消後繳 ibon' => [ 'cvs_ibon', 'cancelled', 'ibon 超商代碼繳費' ],
+			'已取消後刷卡成功'  => [ 'credit', 'cancelled', '信用卡' ],
+			'已退款後繳 ATM'  => [ 'atm', 'refunded', 'ATM 虛擬帳號轉帳' ],
+		];
+	}
+
+	/**
+	 * @group error
+	 * @dataProvider provide_closed_orders
+	 */
+	public function test_已取消或已退款後收到款項_留一次備註且不改狀態( string $method, string $status, string $label ): void {
+		$order    = $this->make_tcat_order();
+		$trade_no = $this->pay( $order, $method );
+		$this->fresh( $order )->update_status( $status );
+
+		$is_cvs = 'credit' !== $method;
+		$this->assertSame( 'OK', $this->receive( $trade_no, $is_cvs )->get_data() );
+		$this->receive( $trade_no, $is_cvs );
+		\delete_transient( 'pc_tcat_pay_apn_' . $order->get_id() );
+		$this->post_tcat_apn( $this->tcat_apn_payload( $trade_no, 'E', $is_cvs ) ); // 同一筆的撥款 / 請款通知
+		TcatPayGateway::handle_query_action( $this->fresh( $order ) );
+
+		$this->assertSame( $status, $this->fresh( $order )->get_status() );
+		$this->assertSame( 0, $this->count_notes( $order, '付款成功' ) );
+		$notes = \array_values( \array_filter( $this->tcat_order_notes( $order ), static fn( string $note ): bool => \str_contains( $note, '收到款項' ) ) );
+		$this->assertCount( 1, $notes );
+		foreach ( [ '1000 元', $label, $trade_no, '退款' ] as $text ) {
+			$this->assertStringContainsString( $text, $notes[0] );
+		}
+	}
+
+	/** 審查報告的重現：刷卡付款 → 退款 → 舊代碼又繳費 @group error */
+	public function test_刷卡退款後又繳舊代碼_留備註_原本那筆的後續通知不留(): void {
+		$order = $this->make_tcat_order();
+		$old   = $this->pay( $order, 'atm' );
+		$paid  = $this->pay( $order, 'credit' );
+		$this->receive( $paid, false );
+		$this->fresh( $order )->update_status( 'refunded' );
+
+		\delete_transient( 'pc_tcat_pay_apn_' . $order->get_id() );
+		$this->post_tcat_apn( $this->tcat_apn_payload( $paid, 'E' ) );
+		$this->assertSame( 0, $this->count_notes( $order, '收到款項' ), '原本那筆的請款通知不是新的款項' );
+
+		$this->receive( $old );
+		$this->assertSame( 1, $this->count_notes( $order, '收到款項' ) );
+		$this->assertSame( 1, $this->count_notes( $order, $old . '）' ) );
+		$this->assertSame( 'refunded', $this->fresh( $order )->get_status() );
+	}
+
+	/** @group security */
+	public function test_已取消的訂單收到偽造通知_不留收款備註(): void {
+		$order    = $this->make_tcat_order();
+		$trade_no = $this->pay( $order, 'atm' );
+		$this->fresh( $order )->update_status( 'cancelled' );
+		$this->post_tcat_apn( $this->tcat_apn_payload( $trade_no, 'B', true ) );
+		$this->assertSame( 0, $this->count_notes( $order, '收到款項' ) );
+	}
+
+	// endregion
 }
