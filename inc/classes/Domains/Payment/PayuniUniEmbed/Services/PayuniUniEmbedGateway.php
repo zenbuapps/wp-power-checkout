@@ -26,6 +26,7 @@ declare(strict_types=1);
 namespace J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\Services;
 
 use Automattic\WooCommerce\Blocks\Payments\PaymentMethodRegistry;
+use J7\PowerCheckout\Domains\Checkout\Shared\Helpers\CartInspector;
 use J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\DTOs\PayuniUniEmbedSettingsDTO;
 use J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\Http\MerchantTradeClient;
 use J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\Http\PayuniUniEmbedCallback;
@@ -158,8 +159,30 @@ final class PayuniUniEmbedGateway extends AbstractPaymentGateway implements IPay
 				$gateway = GatewayUtils::get_gateway( self::ID );
 				if ( $gateway instanceof AbstractPaymentGateway && 'yes' === PayuniUniEmbedSettingsDTO::instance()->blocks_checkout && \class_exists( PayuniUniEmbedBlocksIntegration::class ) ) {
 					$payment_method_registry->register( new PayuniUniEmbedBlocksIntegration( $gateway ) );
+					\add_filter( 'woocommerce_saved_payment_methods_list', [ __CLASS__, 'hide_saved_cards_in_blocks' ], 20 );
 				}
 			}
+		);
+	}
+
+	/**
+	 * 區塊結帳不列出這家的儲存卡片：站內付每次都要重新填卡，選了儲存卡片會無法下單（會員中心不受影響）
+	 *
+	 * @param mixed $methods 儲存的付款方式，類型 => 清單
+	 * @return mixed
+	 */
+	public static function hide_saved_cards_in_blocks( mixed $methods ): mixed {
+		if ( ! \is_array( $methods ) || ! CartInspector::is_block_checkout() ) {
+			return $methods;
+		}
+		return \array_map(
+			static fn( $items ) => \is_array( $items ) ? \array_values(
+				\array_filter(
+					$items,
+					static fn( $item ): bool => ! \is_array( $item ) || ! \is_array( $item['method'] ?? null ) || self::ID !== ( $item['method']['gateway'] ?? '' )
+				)
+			) : $items,
+			$methods
 		);
 	}
 

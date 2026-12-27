@@ -150,4 +150,21 @@ final class PayuniUniEmbedBlocksTest extends TestCase {
 		$this->assertNotContains( 'tokenization', $data['supports'] );
 		$this->assertStringNotContainsString( 'hash', \strtolower( (string) \wp_json_encode( $data ) ), '不可帶出金鑰' );
 	}
+
+	/** @group edge */
+	public function test_儲存的卡片只在區塊結帳隱藏_別家的不動(): void {
+		$item = static fn( string $gateway ): array => [ 'method' => [ 'gateway' => $gateway ] ];
+		$list = [ 'cc' => [ $item( PayuniUniEmbedGateway::ID ), $item( 'stripe' ) ] ];
+		$page = self::factory()->post->create(
+			[
+				'post_type'    => 'page',
+				'post_content' => '<!-- wp:woocommerce/checkout --><!-- /wp:woocommerce/checkout -->',
+			]
+			);
+		\update_option( 'woocommerce_checkout_page_id', $page );
+
+		$this->assertSame( $list, PayuniUniEmbedGateway::hide_saved_cards_in_blocks( $list ), '不在區塊結帳頁' );
+		$this->go_to( (string) \get_permalink( $page ) );
+		$this->assertSame( [ 'cc' => [ $item( 'stripe' ) ] ], PayuniUniEmbedGateway::hide_saved_cards_in_blocks( $list ) );
+	}
 }
