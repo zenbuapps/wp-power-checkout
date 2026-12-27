@@ -392,6 +392,7 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 		\add_filter( 'woocommerce_order_actions', [ __CLASS__, 'add_order_actions' ], 10, 2 );
 		\add_action( 'woocommerce_order_action_' . self::ACTION_QUERY, [ __CLASS__, 'handle_query_action' ] );
 		\add_action( 'woocommerce_order_action_' . self::ACTION_REFUND_QUERY, [ __CLASS__, 'handle_refund_query_action' ] );
+		\add_action( 'woocommerce_order_action_' . self::ACTION_REFUND_RELEASE, [ __CLASS__, 'handle_refund_release_action' ] );
 	}
 
 	/**
@@ -460,6 +461,9 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 	/** @var string 後台訂單操作 — 退款查詢（GET /refunds/:uuid） */
 	public const ACTION_REFUND_QUERY = 'pc_paynow_refund_query';
 
+	/** @var string 後台訂單操作 — 商家確認過舊的退款失敗備註，允許再次退款 */
+	public const ACTION_REFUND_RELEASE = 'pc_paynow_refund_release';
+
 	/**
 	 * 訂單退款 bank 三欄 meta（ATM 退款必填，由後台 / REST 寫入）
 	 *
@@ -511,11 +515,10 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 		if ( self::is_refundable_order( $order ) ) {
 			// 上一筆不知道有沒有退成功：先查清楚，避免同一筆錢退兩次
 			$unknown = RefundManager::get_unknown_refund( $order );
-			return null === $unknown ? true : NormalizedError::from(
-				ErrorCode::UNKNOWN,
-				RefundManager::get_blocked_message( $unknown ),
-				[ 'provider' => $this->id ]
-			);
+			$blocked = null !== $unknown
+			? RefundManager::get_blocked_message( $unknown )
+			: ( new RefundManager( $order, self::make_rest_client( 15 ) ) )->get_legacy_block_reason();
+			return '' === $blocked ? true : NormalizedError::from( ErrorCode::UNKNOWN, $blocked, [ 'provider' => $this->id ] );
 		}
 
 		return NormalizedError::from(
@@ -696,6 +699,9 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 
 		$actions[ self::ACTION_QUERY ]        = \__( 'PayNow 補查付款意圖（重新查詢付款狀態 / 補單）', 'power_checkout' );
 		$actions[ self::ACTION_REFUND_QUERY ] = \__( 'PayNow 退款查詢（更新退款明細）', 'power_checkout' );
+		if ( self::is_refundable_order( $order ) && RefundManager::needs_legacy_check( $order ) ) {
+			$actions[ self::ACTION_REFUND_RELEASE ] = \__( '已確認 PayNow 退款，允許再次退款', 'power_checkout' );
+		}
 
 		return $actions;
 	}
@@ -876,6 +882,20 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 				[ 'error' => $e->getMessage() ]
 			);
 		}
+	}
+
+	/**
+	 * 後台「已確認 PayNow 退款，允許再次退款」：商家到 PayNow 核對過，之後退款不再因舊的失敗備註被擋
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @return void
+	 */
+	public static function handle_refund_release_action( \WC_Order $order ): void {
+		if ( $order->get_payment_method() !== self::ID || ! RefundManager::needs_legacy_check( $order ) ) {
+			return;
+		}
+		RefundManager::mark_legacy_checked( $order );
+		$order->add_order_note( '已人工確認 PayNow 的退款狀況，允許再次送出退款', 0, true );
 	}
 
 	// endregion

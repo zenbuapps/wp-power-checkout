@@ -61,6 +61,19 @@ final class PaynowErrorMessage {
 		'R037' => '已撥款超過 180 天的交易，退款需 2～3 個工作天；3 個工作天後仍未顯示退款，請與 PayNow 聯繫',
 	];
 
+	/** @var array<string> 字面上錢會退或已受理的代碼；官方沒寫會搭配哪個退款狀態，不能當成失敗 */
+	private const UNDECIDED_CODES = [ 'R017', 'R037' ];
+
+	/**
+	 * 訊息裡的代碼是否表示「可能會退款」：不論退款狀態寫什麼，都不能當成失敗
+	 *
+	 * @param string $message 訊息
+	 * @return bool
+	 */
+	public static function is_undecided( string $message ): bool {
+		return \in_array( self::reject_code( $message ), self::UNDECIDED_CODES, true );
+	}
+
 	/**
 	 * 從回應取出原因；沒有提供時回空字串
 	 *

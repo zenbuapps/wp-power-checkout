@@ -347,7 +347,7 @@ final class PaynowRestClient {
 				$error_code,
 				PaynowErrorMessage::reject_code( $reason ) ?? (string) $http_code,
 				// HTTP 200 但內容寫明失敗也是明確拒絕
-				$uncertain && ! ( $http_code < 500 && ( ( $status >= 400 && $status < 500 ) || self::is_rejected_type( $data['type'] ?? '' ) ) )
+				PaynowErrorMessage::is_undecided( $reason ) || ( $uncertain && ! ( $http_code < 500 && ( ( $status >= 400 && $status < 500 ) || self::is_rejected_type( $data['type'] ?? '' ) ) ) )
 			);
 		}
 

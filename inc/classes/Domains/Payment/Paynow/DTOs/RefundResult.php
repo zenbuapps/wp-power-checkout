@@ -59,9 +59,14 @@ final class RefundResult {
 		);
 	}
 
+	/** @return bool 代碼表示可能會退款（R017 / R037），不論狀態都要再確認 */
+	public function is_undecided(): bool {
+		return PaynowErrorMessage::is_undecided( $this->reason );
+	}
+
 	/** @return bool PayNow 明確表示沒有退款 */
 	public function is_failed(): bool {
-		return \in_array( $this->status, [ PaynowRefundStatus::Failed, PaynowRefundStatus::Rejected, PaynowRefundStatus::ValidationError ], true );
+		return ! $this->is_undecided() && \in_array( $this->status, [ PaynowRefundStatus::Failed, PaynowRefundStatus::Rejected, PaynowRefundStatus::ValidationError ], true );
 	}
 
 	/** @return bool PayNow 明確表示已退款 */

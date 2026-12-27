@@ -608,4 +608,249 @@ final class PaynowRefundResultTest extends TestCase {
 	}
 
 	// endregion
+
+	// region 錢可能會退的代碼（R017、R037）
+
+	/**
+	 * @group security
+	 * @dataProvider provide_undecided_codes
+	 * @param string $code   Reject 代碼
+	 * @param string $status 退款狀態
+	 */
+	public function test_R017與R037不論狀態都當結果未定並擋下再次退款( string $code, string $status ): void {
+		$order      = $this->create_order();
+		$dto        = $this->refund_dto( 1000.0, $status );
+		$dto        = \array_merge( $dto, [ 'rejectReason' => "退款失敗：{$code}" ] );
+		$this->next = [ [ 200, $this->envelope( $dto ) ] ];
+		$this->refund( $order, 1000.0 );
+
+		$this->assert_order( $order, 'on-hold', 1000.0 );
+		$this->assertStringContainsString( $code, $this->notes( $order ) );
+		$this->assertStringContainsString( '退款查詢', $this->dialog_message( $order ) );
+		$this->assertStringNotContainsString( '✅', $this->notes( $order ) );
+
+		$again = ( new PaynowGateway() )->process_refund( $order->get_id(), 100.0 );
+		$this->assertInstanceOf( \WP_Error::class, $again );
+		$this->assertCount( 1, $this->sent );
+	}
+
+	/** @return array<string, array{string, string}> */
+	public static function provide_undecided_codes(): array {
+		$cases = [];
+		foreach ( [ 'R017', 'R037' ] as $code ) {
+			foreach ( [ 'rejected', 'failed', 'validation_error', 'processing', 'success', '' ] as $status ) {
+				$cases[ "{$code} {$status}" ] = [ $code, $status ];
+			}
+		}
+		return $cases;
+	}
+
+	/** @group security */
+	public function test_HTTP400帶R017也當結果未定(): void {
+		$order      = $this->create_order();
+		$this->next = [
+			[
+				400,
+				[
+					'status'  => 400,
+					'type'    => 'failed',
+					'message' => '退款失敗：R017',
+				],
+			],
+		];
+		$this->refund( $order, 300.0 );
+		$this->assert_order( $order, 'processing', 300.0 );
+		$this->assertInstanceOf( \WP_Error::class, $this->refund( $order, 300.0 ) );
+		$this->assertCount( 1, $this->sent );
+	}
+
+	/** @group edge */
+	public function test_R017查詢後仍是拒絕就繼續保留_查到成功才確認(): void {
+		$order          = $this->create_order();
+		$dto            = \array_merge( $this->refund_dto( 1000.0, 'rejected' ), [ 'rejectReason' => 'R017' ] );
+		$this->platform = [ $dto ];
+		$this->next     = [ [ 200, $this->envelope( $dto ) ] ];
+		$this->refund( $order, 1000.0 );
+
+		$this->query( $order );
+		$this->assert_order( $order, 'on-hold', 1000.0 );
+		$this->assertStringContainsString( '確定沒有退款後', $this->notes( $order ) );
+		$this->assertInstanceOf( \WP_Error::class, ( new PaynowGateway() )->process_refund( $order->get_id(), 100.0 ) );
+
+		$this->platform[0]['status'] = 'success';
+		$this->query( $order );
+		$this->assert_order( $order, 'refunded', 1000.0 );
+	}
+
+	// endregion
+
+	// region 舊版留下「退款失敗」備註的訂單
+
+	/** 舊版把成功的退款當成失敗：只留下備註，沒有退款編號 */
+	private function create_legacy_order(): \WC_Order {
+		$order = $this->create_order();
+		$order->add_order_note( '❌ PayNow 退款失敗：退款未成功（type：）' );
+		return $order;
+	}
+
+	/** 執行後台的「允許再次退款」 */
+	private function allow_again( \WC_Order $order ): void {
+		$fresh = \wc_get_order( $order->get_id() );
+		\assert( $fresh instanceof \WC_Order );
+		$this->assertArrayHasKey( 'pc_paynow_refund_release', PaynowGateway::add_order_actions( [], $fresh ) );
+		PaynowGateway::handle_refund_release_action( $fresh );
+	}
+
+	/**
+	 * @group security
+	 * @dataProvider provide_maybe_refunded
+	 */
+	public function test_舊備註的訂單_PayNow已有退款時不送出並列出金額與時間( string $status ): void {
+		$order          = $this->create_legacy_order();
+		$dto            = \array_merge( $this->refund_dto( 300.0, $status ), [ 'createdAt' => '2026-03-01T04:05:00Z' ] );
+		$this->platform = [ $this->refund_dto( 999.0, 'success', 'pp_other' ), $dto ];
+		$result         = $this->refund( $order, 300.0 );
+
+		$this->assertInstanceOf( \WP_Error::class, $result );
+		$message = $result->get_error_message();
+		$this->assertStringContainsString( '300 元', $message );
+		$this->assertStringContainsString( \wp_date( 'Y-m-d H:i', 1772337900 ), $message );
+		$this->assertStringContainsString( $dto['uuid'], $message );
+		$this->assertStringNotContainsString( '999', $message );
+		$this->assertSame( [], $this->sent );
+		$this->assert_order( $order, 'processing', 0.0 );
+
+		// 商家確認過仍可退款
+		$this->allow_again( $order );
+		$this->assertInstanceOf( \WC_Order_Refund::class, $this->refund( $order, 300.0 ) );
+		$this->assertCount( 1, $this->sent );
+	}
+
+	/** @return array<string, array{string}> */
+	public static function provide_maybe_refunded(): array {
+		return [
+			'成功'     => [ 'success' ],
+			'處理中'    => [ 'processing' ],
+			'看不懂的狀態' => [ 'mystery' ],
+		];
+	}
+
+	/** @group error */
+	public function test_舊備註的訂單_查詢失敗時不送出_確認後可退(): void {
+		$order  = $this->create_legacy_order();
+		$down   = static fn( mixed $pre, array $args ): mixed => 'GET' === $args['method'] ? new \WP_Error( 'http_request_failed', 'cURL error 28: timed out' ) : $pre;
+		\add_filter( 'pre_http_request', $down, 20, 2 );
+		$result = $this->refund( $order, 300.0 );
+		$this->assertInstanceOf( \WP_Error::class, $result );
+		$this->assertStringContainsString( 'timed out', $result->get_error_message() );
+		$this->assertStringContainsString( '沒有送出', $result->get_error_message() );
+		$this->assertSame( [], $this->sent );
+
+		$this->allow_again( $order );
+		$this->assertInstanceOf( \WC_Order_Refund::class, $this->refund( $order, 300.0 ) );
+		\remove_filter( 'pre_http_request', $down, 20 );
+		$this->assertCount( 1, $this->sent );
+	}
+
+	/** @group happy */
+	public function test_舊備註的訂單_PayNow沒有退款時照常送出且只查一次(): void {
+		$order          = $this->create_legacy_order();
+		$this->platform = [ $this->refund_dto( 300.0, 'rejected' ) ];
+		$gets           = 0;
+		$count          = static function ( mixed $pre, array $args ) use ( &$gets ): mixed {
+			$gets += 'GET' === $args['method'] ? 1 : 0;
+			return $pre;
+		};
+		\add_filter( 'pre_http_request', $count, 20, 2 );
+		$this->assertInstanceOf( \WC_Order_Refund::class, $this->refund( $order, 300.0 ) );
+		$this->assertInstanceOf( \WC_Order_Refund::class, $this->refund( $order, 200.0 ) );
+		\remove_filter( 'pre_http_request', $count, 20 );
+		$this->assertSame( 1, $gets );
+		$this->assertCount( 2, $this->sent );
+	}
+
+	/** @group happy */
+	public function test_沒有舊備註的訂單不多查_新版的失敗備註也不算(): void {
+		$order      = $this->create_order();
+		$this->next = [
+			[
+				400,
+				[
+					'status'  => 400,
+					'type'    => 'failed',
+					'message' => '金額錯誤',
+				],
+			],
+		];
+		$gets       = 0;
+		$count      = static function ( mixed $pre, array $args ) use ( &$gets ): mixed {
+			$gets += 'GET' === $args['method'] ? 1 : 0;
+			return $pre;
+		};
+		\add_filter( 'pre_http_request', $count, 20, 2 );
+		$this->refund( $order, 300.0 );
+		$this->assertStringContainsString( 'PayNow 退款失敗', $this->notes( $order ) );
+		$this->assertInstanceOf( \WC_Order_Refund::class, $this->refund( $order, 300.0 ) );
+		\remove_filter( 'pre_http_request', $count, 20 );
+		$this->assertSame( 0, $gets );
+		$fresh = \wc_get_order( $order->get_id() );
+		\assert( $fresh instanceof \WC_Order );
+		$this->assertArrayNotHasKey( 'pc_paynow_refund_release', PaynowGateway::add_order_actions( [], $fresh ) );
+	}
+
+	/** @group security */
+	public function test_舊備註的訂單_略過事前檢查直接送出也會擋下(): void {
+		$order  = $this->create_legacy_order();
+		$refund = \wc_create_refund(
+			[
+				'order_id' => $order->get_id(),
+				'amount'   => 300.0,
+			]
+		);
+		\assert( $refund instanceof \WC_Order_Refund );
+		$refund->set_refunded_payment( true );
+		$refund->save();
+		( new PaynowGateway() )->process_gateway_refund( $order->get_id(), $refund->get_id() );
+		$this->assertSame( [], $this->sent );
+	}
+
+	// endregion
+
+	/**
+	 * 退款沒成功而刪除紀錄時要拿著訂單鎖：否則其他行程讀退款清單剛好讀到一半，會以為訂單沒有任何退款
+	 *
+	 * @group edge
+	 */
+	public function test_刪除失敗的退款紀錄時持有訂單鎖(): void {
+		$held    = new \ReflectionProperty( \J7\PowerCheckout\Domains\Payment\Shared\Helpers\OrderLock::class, 'held' );
+		$deleted = [];
+		\add_filter(
+			'woocommerce_pre_delete_order_refund',
+			static function ( $check, $order ) use ( $held, &$deleted ) {
+				if ( $order instanceof \WC_Order_Refund ) {
+					$deleted[] = \count( (array) $held->getValue() );
+				}
+				return $check;
+			},
+			10,
+			2
+		);
+
+		// PayNow 明確拒絕（送出後失敗）
+		$order      = $this->create_order();
+		$body       = [
+			'status'  => 400,
+			'type'    => 'error',
+			'message' => '餘額不足',
+		];
+		$this->next = [ [ 400, $body ] ];
+		$this->refund( $order, 300 );
+		// 還沒送出就失敗
+		$order = $this->create_order();
+		$order->delete_meta_data( PaynowMetaKeys::PAYMENT_INTENT_ID );
+		$order->save();
+		$this->refund( $order, 300 );
+
+		$this->assertSame( [ 1, 1 ], $deleted );
+	}
 }
