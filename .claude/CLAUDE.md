@@ -903,7 +903,7 @@ Virtual provider id `invoice_tax` (no provider class, not in the container): opt
 
 ## ezPay Invoice Flow (ezpay)
 
-1. `issue()` → `InvoiceApiClient::issue()` → POST `invoice_issue` v1.5 (AES-256-CBC encrypted + CheckCode verified) → `Status=1` means immediate issuance → writes `pc_issued_data` (includes `invoice_trans_no` + `random_num`)
+1. `issue()` → `InvoiceApiClient::issue()` → POST `invoice_issue` v1.5 (AES-256-CBC encrypted + CheckCode verified) → `Status=1` means immediate issuance → writes `pc_issued_data` (includes `invoice_trans_no` + `random_num`). Cloud invoice (also the default when the customer gave no invoice info) = `CarrierType=2` + `CarrierNum` **and** `BuyerEmail`, both the order's billing email; missing either → `INV10013` (a phone number as carrier does not help). No billing email → blocked with `VALIDATION`, nothing sent (`IssueParams::is_cloud_without_email()`)
 2. `cancel()` → POST `invoice_invalid` v1.0 → writes `pc_cancelled_data`
 3. **Allowance (open)**: triggered by WC refund hook → `allowance()` → POST `allowance_issue` v1.3 → writes `allowance_data` (includes `allowance_no`) to `pc_issued_data`
 4. **Allowance (void)**: `allowance_invalid()` → POST `allowanceInvalid` v1.0

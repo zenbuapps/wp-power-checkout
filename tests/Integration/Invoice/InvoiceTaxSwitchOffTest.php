@@ -6,6 +6,8 @@
  * `PC_WRITE_INVOICE_TAX_FIXTURE=1 vendor/bin/phpunit --filter InvoiceTaxSwitchOffTest`。
  * 涵蓋工程師自己把 _pc_tax_type 寫進訂單項目的網站。
  *
+ * 之後只改過一處：ezPay 雲端發票補上必填的 CarrierNum（issue #171），與課稅別無關。
+ *
  * @group invoice
  */
 
