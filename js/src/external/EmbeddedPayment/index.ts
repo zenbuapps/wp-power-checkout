@@ -121,6 +121,11 @@ export class EmbeddedPaymentPanel {
 	/** 付款已送出：欄位與按鈕移除，只留固定文字，無法再送第二次 */
 	showSent(): void {
 		this.showMessage(this.texts.sent_title, this.texts.sent)
+
+		// 手機上按鈕在長表單下方，表單移除後訊息會落在畫面上方之外，捲回來讓顧客看得到
+		if (this.root.getBoundingClientRect().top < 0) {
+			this.root.scrollIntoView({ block: 'center' })
+		}
 	}
 
 	/** 交易已在處理中（重新整理後），不渲染付款元件 */
