@@ -23,6 +23,14 @@ final class SlpReconcileJob {
 	private const GROUP          = 'power-checkout';
 	private const ENABLED_OPTION = 'power_checkout_slp_reconcile_enabled';
 
+	/**
+	 * SHOPLINE 兩個金流的 ID。啟用外掛時 WooCommerce 可能還沒載入，
+	 * 讀取 Gateway 類別的常數會連帶載入 WC_Payment_Gateway 而發生致命錯誤，所以直接寫 ID。
+	 *
+	 * @var string[]
+	 */
+	private const GATEWAY_IDS = [ 'shopline_payment_redirect', 'shopline_payment_embedded' ];
+
 	/** @var int[] 每次查詢前的延遲，首輪 1 分鐘，最後一輪約 6 小時。 */
 	private const DELAYS = [ 60, 240, 600, 2700, 7200, 10800 ];
 
@@ -31,9 +39,9 @@ final class SlpReconcileJob {
 		\add_action( self::HOOK, [ self::class, 'run' ], 10, 3 );
 	}
 
-	/** 新安裝啟用。保留既有站台及手動設定的預設值。 */
+	/** 新安裝啟用。保留既有站台及手動設定的預設值。此時 WooCommerce 可能未啟用，不可使用依賴 WooCommerce 的類別。 */
 	public static function activate(): void {
-		foreach ( [ RedirectGateway::ID, EmbeddedGateway::ID ] as $gateway_id ) {
+		foreach ( self::GATEWAY_IDS as $gateway_id ) {
 			if ( false !== \get_option( ProviderUtils::get_option_name( $gateway_id ) ) ) {
 				return;
 			}
