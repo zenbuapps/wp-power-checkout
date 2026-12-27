@@ -260,6 +260,13 @@ Path：`id`（PaymentIntent 編號，required）。**Request Body**
 `processing` 退款處理中 / `validation_error` request 驗證有誤。
 HTTP 可能回 `200` / `400` / `422`。
 
+回應 `result`（開立 / 列表 / 單筆查詢共用 RefundDto，官方欄位為 camelCase）：
+`uuid`（`rf_xxx`）、`paymentNo`、`paymentIntentId`、`amount`、`currency`、`status`（退款狀態）、`reason`、`initiator`、
+`isReady`、`rejectReason`（例：`退款失敗：R018`）、`refundedAt`、`createdAt`。
+外層 `type=success` 只代表 API 有回應，退款結果看 `result.status`。
+錯誤：HTTP 400 `{status:400,type:"failed",message}`；422 `{status:422,type:"parameter_validation_error",message,result:{"Amount":["..."]}}`。
+Reject 代碼表：https://docs.paynow.com.tw/developer/docs/understanding-paynow/refund/refund-reject-reason
+
 ### 5.2 退款列表 — `GET /api/v1/refunds`
 
 Query：`Page`（int32, 例 1）、`Limit`（int32, 例 10）。回退款陣列。

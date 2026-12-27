@@ -41,6 +41,10 @@ declare(strict_types=1);
 
 namespace J7\PowerCheckout\Domains\Payment\Paynow\Http;
 
+use J7\PowerCheckout\Domains\Payment\Paynow\Shared\Exceptions\PaynowApiException;
+use J7\PowerCheckout\Domains\Payment\Paynow\Shared\Helpers\PaynowErrorMessage;
+use J7\PowerCheckout\Shared\Errors\ErrorCode;
+
 /**
  * PayNow REST API client（PaymentIntent + Refund）
  *
@@ -148,8 +152,8 @@ final class PaynowRestClient {
 	 *
 	 * @param string               $payment_intent_id PaymentIntentId（pp_xxx）
 	 * @param array<string, mixed> $params            退款 body（amount / reason / [bank 三欄]）
-	 * @return array<string, mixed> result 內層（id / type / amount / [RejectReason]）
-	 * @throws \RuntimeException 連線失敗 / 非 JSON / type≠success
+	 * @return array<string, mixed> result 內層（uuid / status / amount / [rejectReason]）
+	 * @throws \RuntimeException 連線失敗 / 非 JSON / type≠success（PaynowApiException::$uncertain 表示 PayNow 可能已處理）
 	 */
 	public function refund( string $payment_intent_id, array $params ): array {
 		$mocked = $this->resolve_mock(
@@ -160,10 +164,7 @@ final class PaynowRestClient {
 			return $mocked;
 		}
 
-		$res = $this->request( 'POST', "/api/v1/payment-intents/{$payment_intent_id}/refunds", $params );
-
-		$result = $res['result'] ?? null;
-		return \is_array( $result ) ? $result : [];
+		return self::refund_result( $this->request( 'POST', "/api/v1/payment-intents/{$payment_intent_id}/refunds", $params ) );
 	}
 
 	/**
@@ -175,7 +176,7 @@ final class PaynowRestClient {
 	 * 未掛 filter 時走真實 request()。
 	 *
 	 * @param string $uuid 退款 uuid（refund id）
-	 * @return array<string, mixed> result 內層（id / type / amount）
+	 * @return array<string, mixed> result 內層（uuid / status / amount）
 	 * @throws \RuntimeException 連線失敗 / 非 JSON / type≠success
 	 */
 	public function retrieve_refund( string $uuid ): array {
@@ -191,6 +192,52 @@ final class PaynowRestClient {
 
 		$result = $res['result'] ?? null;
 		return \is_array( $result ) ? $result : [];
+	}
+
+	/**
+	 * 退款列表 — GET /api/v1/refunds（整個商店的退款，沒有依付款意圖篩選的參數）
+	 *
+	 * @param int $page  頁數（1 起算）
+	 * @param int $limit 每頁筆數
+	 * @return array{refunds: array<int, array<string, mixed>>, total_page: int|null} 這一頁的退款與總頁數（未提供為 null）
+	 * @throws \RuntimeException 連線失敗 / 非 JSON / type≠success
+	 */
+	public function list_refunds( int $page, int $limit ): array {
+		$res     = $this->request( 'GET', "/api/v1/refunds?Page={$page}&Limit={$limit}" );
+		$refunds = [];
+		foreach ( (array) ( $res['result'] ?? [] ) as $refund ) {
+			if ( \is_array( $refund ) ) {
+				/** @var array<string, mixed> $refund */
+				$refunds[] = $refund;
+			}
+		}
+		$paginate   = $res['paginate'] ?? null;
+		$total_page = \is_array( $paginate ) ? ( $paginate['total_page'] ?? null ) : null;
+
+		return [
+			'refunds'    => $refunds,
+			'total_page' => \is_numeric( $total_page ) ? (int) $total_page : null,
+		];
+	}
+
+	/**
+	 * 取出退款 result；狀態或原因只寫在外層時補進來
+	 *
+	 * 外層 type=success 只代表 API 有回應，不補成退款成功。
+	 *
+	 * @param array<string, mixed> $res 外層回應
+	 * @return array<string, mixed>
+	 */
+	private static function refund_result( array $res ): array {
+		$result = \is_array( $res['result'] ?? null ) ? $res['result'] : [];
+		$type   = \is_string( $res['type'] ?? null ) ? $res['type'] : '';
+		if ( 'success' === $type ) {
+			return $result;
+		}
+		if ( ! isset( $result['status'] ) && ! isset( $result['type'] ) ) {
+			$result['type'] = $type;
+		}
+		return $result + [ 'message' => $res['message'] ?? '' ];
 	}
 
 	/**
@@ -232,7 +279,7 @@ final class PaynowRestClient {
 	 * 共用請求；PayNow 外層回應固定 { status, type, message, result, requestId, paginate }
 	 *
 	 * ⚠️ 回應守衛順序（資安關鍵，對齊 php-examples.md §1 turnkey）：
-	 *   1) WP_Error（連線層）→ throw
+	 *   1) WP_Error（連線層）→ throw（逾時等可能已送達者 uncertain=true）
 	 *   2) 非 JSON（含空字串 / HTML 錯誤頁）→ throw
 	 *   3) type≠'success' 且 status≠200（業務層失敗）→ throw
 	 *   4) 通過 → 回完整 $data
@@ -241,7 +288,8 @@ final class PaynowRestClient {
 	 * @param string                    $path   端點路徑（含前導 /）
 	 * @param array<string, mixed>|null $body   請求 body（GET 時為 null）
 	 * @return array<string, mixed> 外層回應（含 result）
-	 * @throws \RuntimeException 連線失敗 / 非 JSON / type≠success
+	 * @throws PaynowApiException 連線失敗 / 非 JSON / type≠success
+	 * @throws \RuntimeException 請求參數無法編碼
 	 */
 	private function request( string $method, string $path, ?array $body = null ): array {
 		$args = [
@@ -268,23 +316,63 @@ final class PaynowRestClient {
 
 		// 守衛 1：連線層失敗（WP_Error）
 		if ( \is_wp_error( $response ) ) {
-			throw new \RuntimeException( 'PayNow 連線失敗：' . $response->get_error_message() );
+			$reason = $response->get_error_message();
+			throw new PaynowApiException(
+				'PayNow 連線失敗：' . PaynowErrorMessage::sanitize( $reason, $this->private_key ),
+				ErrorCode::NETWORK,
+				uncertain: ! self::is_never_sent( $response )
+			);
 		}
 
-		$raw  = \wp_remote_retrieve_body( $response );
-		$data = \json_decode( $raw, true );
+		$http_code = (int) \wp_remote_retrieve_response_code( $response );
+		$raw       = \wp_remote_retrieve_body( $response );
+		$data      = \json_decode( $raw, true );
+		// 4xx 是 PayNow 明確拒絕；其餘的錯誤回應可能已經處理
+		$uncertain  = $http_code < 400 || $http_code >= 500 || 408 === $http_code;
+		$error_code = 401 === $http_code ? ErrorCode::AUTH : ErrorCode::PROVIDER;
 
-		// 守衛 2：回應非合法 JSON（含空字串 / HTML 錯誤頁）
+		// 守衛 2：回應非合法 JSON（含空字串 / HTML 錯誤頁）；內容不放進訊息，避免第三方頁面進到訂單備註
 		if ( ! \is_array( $data ) ) {
-			throw new \RuntimeException( 'PayNow 回應非 JSON：' . $raw );
+			$hint = ErrorCode::AUTH === $error_code ? '，請檢查 PrivateKey' : '';
+			throw new PaynowApiException( "PayNow 回應非 JSON（HTTP {$http_code}）{$hint}", $error_code, (string) $http_code, $uncertain );
 		}
 
 		// 守衛 3：業務層失敗（type≠success 且 status≠200，雙重條件）
-		if ( 'success' !== ( $data['type'] ?? '' ) && 200 !== (int) ( $data['status'] ?? 0 ) ) {
-			throw new \RuntimeException( 'PayNow API 錯誤：' . (string) ( $data['message'] ?? $raw ) );
+		$status = \is_scalar( $data['status'] ?? null ) ? (int) $data['status'] : 0;
+		if ( 'success' !== ( $data['type'] ?? '' ) && 200 !== $status ) {
+			$reason = PaynowErrorMessage::explain( PaynowErrorMessage::from_response( $data, $this->private_key ) );
+			$reason = '' !== $reason ? $reason : "PayNow 未提供原因（HTTP {$http_code}）";
+			throw new PaynowApiException(
+				"PayNow API 錯誤：{$reason}",
+				$error_code,
+				PaynowErrorMessage::reject_code( $reason ) ?? (string) $http_code,
+				// HTTP 200 但內容寫明失敗也是明確拒絕
+				$uncertain && ! ( $http_code < 500 && ( ( $status >= 400 && $status < 500 ) || self::is_rejected_type( $data['type'] ?? '' ) ) )
+			);
 		}
 
 		/** @var array<string, mixed> $data */
 		return $data;
+	}
+
+	/**
+	 * 外層 type 是否明確表示失敗
+	 *
+	 * @param mixed $type 外層 type
+	 * @return bool
+	 */
+	private static function is_rejected_type( mixed $type ): bool {
+		return \in_array( $type, [ 'failed', 'rejected', 'validation_error', 'parameter_validation_error' ], true );
+	}
+
+	/**
+	 * 這次請求是否確定沒有送到 PayNow（被 WordPress 擋下、找不到主機、連不上）
+	 *
+	 * @param \WP_Error $error 連線錯誤
+	 * @return bool
+	 */
+	private static function is_never_sent( \WP_Error $error ): bool {
+		return 'http_request_not_executed' === $error->get_error_code()
+		|| 1 === \preg_match( '/cURL error (5|6|7):/', $error->get_error_message() );
 	}
 }

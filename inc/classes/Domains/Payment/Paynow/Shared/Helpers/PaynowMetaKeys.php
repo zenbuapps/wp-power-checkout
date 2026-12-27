@@ -52,6 +52,9 @@ final class PaynowMetaKeys {
 	/** @var string 退款結果明細 */
 	public const REFUND_DETAIL = '_pc_paynow_refund_detail';
 
+	/** @var string 已確定失敗的退款編號（多筆 meta）；對應的 WC 退款已刪除，查詢列表時用來排除 */
+	public const FAILED_REFUND = '_pc_paynow_failed_refund';
+
 	/** Constructor */
 	public function __construct(
 		private readonly \WC_Order $order,

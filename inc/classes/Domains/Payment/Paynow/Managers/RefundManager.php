@@ -1,0 +1,629 @@
+<?php
+/**
+ * PayNow 退款：送出、收尾與查詢
+ */
+
+declare(strict_types=1);
+
+namespace J7\PowerCheckout\Domains\Payment\Paynow\Managers;
+
+use J7\PowerCheckout\Domains\Payment\Paynow\DTOs\PaynowSettingsDTO;
+use J7\PowerCheckout\Domains\Payment\Paynow\DTOs\RefundParams;
+use J7\PowerCheckout\Domains\Payment\Paynow\DTOs\RefundResult;
+use J7\PowerCheckout\Domains\Payment\Paynow\Http\PaynowRestClient;
+use J7\PowerCheckout\Domains\Payment\Paynow\Services\PaynowGateway;
+use J7\PowerCheckout\Domains\Payment\Paynow\Shared\Exceptions\PaynowApiException;
+use J7\PowerCheckout\Domains\Payment\Paynow\Shared\Helpers\PaynowErrorMessage;
+use J7\PowerCheckout\Domains\Payment\Paynow\Shared\Helpers\PaynowMetaKeys;
+use J7\PowerCheckout\Domains\Payment\Shared\Enums\OrderStatus;
+use J7\PowerCheckout\Domains\Payment\Shared\Helpers\OrderLock;
+use J7\PowerCheckout\Plugin;
+use J7\PowerCheckout\Shared\Errors\ErrorCode;
+
+/**
+ * PayNow 退款：送出、收尾與查詢
+ *
+ * 每筆 WC 退款各自記錄對應的 PayNow 退款編號與狀態，多次退款不會互相覆蓋：
+ *  - success：已退款
+ *  - processing：PayNow 已受理、還沒退完（有退款編號）
+ *  - unknown：不知道有沒有退成功（逾時、5xx、回應看不懂）；查清楚前不可再送新的退款
+ *  - sending：正在送出；行程中斷時會停在這裡，超過 SENDING_TIMEOUT 視為 unknown
+ *
+ * 只有 PayNow 明確表示失敗，才刪除 WC 退款並還原訂單。
+ */
+final class RefundManager {
+
+	/** @var string WC 退款 meta：狀態 */
+	public const STATE = '_pc_paynow_refund_state';
+
+	/** @var string WC 退款 meta：PayNow 退款編號 */
+	public const UUID = '_pc_paynow_refund_uuid';
+
+	/** @var string WC 退款 meta：送出的付款意圖編號 */
+	private const INTENT_ID = '_pc_paynow_refund_intent_id';
+
+	/** @var string WC 退款 meta：送出時間 */
+	private const SENT_AT = '_pc_paynow_refund_sent_at';
+
+	/** @var string WC 退款 meta：退款前的訂單狀態（只有訂單因結果未定轉保留時才有） */
+	private const PREVIOUS_STATUS = '_pc_paynow_refund_previous_status';
+
+	public const SUCCESS    = 'success';
+	public const PROCESSING = 'processing';
+	public const UNKNOWN    = 'unknown';
+	public const SENDING    = 'sending';
+
+	/** @var int 「送出中」超過這個秒數，視為行程中斷 */
+	private const SENDING_TIMEOUT = 180;
+
+	/** @var int 列表每頁筆數 */
+	private const LIST_LIMIT = 50;
+
+	/** @var int 列表最多查幾頁 */
+	private const LIST_MAX_PAGES = 20;
+
+	/** @var int 主機與 PayNow 時間誤差容許秒數 */
+	private const CLOCK_SKEW = 300;
+
+	/** Constructor */
+	public function __construct(
+		private readonly \WC_Order $order,
+		private readonly PaynowRestClient $client
+	) {}
+
+	// region 送出退款
+
+	/**
+	 * 送出一筆退款並依結果收尾
+	 *
+	 * @param \WC_Order_Refund $refund WC 退款
+	 * @param RefundParams     $params 退款參數
+	 * @return void
+	 */
+	public function send( \WC_Order_Refund $refund, RefundParams $params ): void {
+		try {
+			if ( ! $this->claim( $refund ) ) {
+				return;
+			}
+		} catch ( \Throwable $e ) {
+			// 還沒送出
+			$this->fail( $refund, $e->getMessage(), null, ErrorCode::PROVIDER );
+			return;
+		}
+
+		$response = null;
+		try {
+			$response = $this->client->refund( $this->meta( $refund, self::INTENT_ID ), $params->to_array() );
+			$result   = RefundResult::from( $response, self::private_key() );
+			$this->locked( fn() => $this->settle( $refund, $result, $response ) );
+		} catch ( \Throwable $e ) {
+			// PayNow 已回應、但寫入時出錯，同樣不能當成失敗
+			if ( null !== $response || ( $e instanceof PaynowApiException && $e->uncertain ) ) {
+				$uuid = null !== $response ? RefundResult::from( $response )->uuid : '';
+				$this->leave_unsettled( $refund, self::UNKNOWN, $uuid, $e->getMessage() );
+			} else {
+				$code = $e instanceof PaynowApiException ? $e->error_code : ErrorCode::PROVIDER;
+				$this->fail( $refund, $e->getMessage(), $e instanceof PaynowApiException ? $e->raw_code : null, $code );
+			}
+			Plugin::logger( "PayNow 退款未成功 #{$this->order->get_id()}", 'error', [ 'error' => $e->getMessage() ] );
+		}
+	}
+
+	/**
+	 * 送出前在鎖內登記這筆退款，擋下同時送出的重複退款
+	 *
+	 * @param \WC_Order_Refund $refund WC 退款
+	 * @return bool false = 這筆已經送過
+	 * @throws \RuntimeException 不可送出
+	 */
+	private function claim( \WC_Order_Refund $refund ): bool {
+		return $this->locked(
+			function () use ( $refund ): bool {
+				$refund->read_meta_data( true );
+				if ( '' !== $this->meta( $refund, self::STATE ) ) {
+					return false;
+				}
+
+				$intent_id = ( new PaynowMetaKeys( $this->order ) )->get_payment_intent_id();
+				if ( '' === $intent_id ) {
+					throw new \RuntimeException( '缺少 PaymentIntentId，無法發起退款' );
+				}
+
+				$unknown = self::get_unknown_refund( $this->order, $refund->get_id() );
+				if ( null !== $unknown ) {
+					throw new \RuntimeException( self::get_blocked_message( $unknown ) );
+				}
+
+				// 兩個人同時按退款：先登記的先送，超出訂單金額的那筆不送
+				$sent = 0.0;
+				foreach ( self::get_refunds( $this->order ) as $other ) {
+					if ( $other->get_id() !== $refund->get_id() && '' !== $this->meta( $other, self::STATE ) ) {
+						$sent += (float) $other->get_amount();
+					}
+				}
+				if ( $sent + (float) $refund->get_amount() > (float) $this->order->get_total() + 0.001 ) {
+					throw new \RuntimeException( '退款金額超過訂單剩餘可退金額，可能有人同時送出退款，這筆沒有送出' );
+				}
+
+				$refund->update_meta_data( self::STATE, self::SENDING );
+				$refund->update_meta_data( self::INTENT_ID, $intent_id );
+				$refund->update_meta_data( self::SENT_AT, (string) \time() );
+				$refund->save_meta_data();
+				return true;
+			}
+		);
+	}
+
+	/**
+	 * 依 PayNow 回應收尾
+	 *
+	 * @param \WC_Order_Refund     $refund   WC 退款
+	 * @param RefundResult         $result   退款結果
+	 * @param array<string, mixed> $response 原始 result
+	 * @return void
+	 */
+	private function settle( \WC_Order_Refund $refund, RefundResult $result, array $response ): void {
+		if ( $result->is_failed() ) {
+			$this->remember_failed_uuid( $result->uuid );
+			$this->fail( $refund, self::get_failed_message( $result ), PaynowErrorMessage::reject_code( $result->reason ), ErrorCode::PROVIDER );
+			return;
+		}
+
+		( new PaynowMetaKeys( $this->order ) )->update_refund_detail( $response );
+		if ( ! $result->is_success() ) {
+			$this->leave_unsettled( $refund, '' !== $result->uuid ? self::PROCESSING : self::UNKNOWN, $result->uuid, $result->reason );
+			return;
+		}
+
+		$this->save_state( $refund, self::SUCCESS, $result->uuid );
+		$this->order->add_order_note(
+			\sprintf(
+				'✅ PayNow 退款成功，金額 %1$d 元，退款原因：%2$s%3$s',
+				(int) \ceil( (float) $refund->get_amount() ),
+				'' !== $refund->get_reason() ? $refund->get_reason() : '未填寫',
+				'' !== $result->uuid ? "，退款編號：{$result->uuid}" : ''
+			)
+		);
+	}
+
+	/**
+	 * 結果未定：保留 WC 退款（不能再退同一筆），全額退款的訂單改為保留
+	 *
+	 * @param \WC_Order_Refund $refund WC 退款
+	 * @param string           $state  PROCESSING / UNKNOWN
+	 * @param string           $uuid   PayNow 退款編號
+	 * @param string           $reason 補充說明
+	 * @return void
+	 */
+	private function leave_unsettled( \WC_Order_Refund $refund, string $state, string $uuid, string $reason ): void {
+		$this->save_state( $refund, $state, $uuid );
+
+		$message = self::PROCESSING === $state
+		? "PayNow 退款處理中，還沒有退款完成（退款 #{$refund->get_id()}）。請稍後在訂單操作選「退款查詢」確認結果"
+		: "PayNow 退款結果未定，可能已經退款（退款 #{$refund->get_id()}）。請不要重複退款，先在訂單操作選「退款查詢」確認結果";
+		if ( '' !== $reason ) {
+			$message .= "。PayNow 訊息：{$reason}";
+		}
+		$this->order->add_order_note( "⚠️ {$message}" );
+
+		if ( $this->order->has_status( OrderStatus::REFUNDED->value ) ) {
+			$refund->update_meta_data( self::PREVIOUS_STATUS, PaynowGateway::get_status_before_refund( $this->order->get_id() ) );
+			$refund->save_meta_data();
+			$this->order->update_status( OrderStatus::ON_HOLD->value, 'PayNow 退款結果確認前，訂單先保留' );
+		}
+
+		PaynowGateway::report_refund_message( $this->order, $message, ErrorCode::UNKNOWN );
+	}
+
+	/**
+	 * 退款沒有成功：刪除 WC 退款並還原訂單
+	 *
+	 * @param \WC_Order_Refund $refund   WC 退款
+	 * @param string           $message  原因
+	 * @param string|null      $raw_code PayNow 原始代碼
+	 * @param ErrorCode        $code     正規化錯誤碼
+	 * @return void
+	 */
+	private function fail( \WC_Order_Refund $refund, string $message, ?string $raw_code, ErrorCode $code ): void {
+		// 其他退款已經涵蓋整張訂單（兩個人同時按退款）：只移除這筆，訂單維持已退款
+		if ( $this->get_refunded_amount( $refund->get_id() ) >= (float) $this->order->get_total() ) {
+			$this->order->add_order_note( "❌ PayNow 退款失敗：{$message}" );
+			$refund->delete( true );
+			\wc_delete_shop_order_transients( $this->order );
+			PaynowGateway::report_refund_message( $this->order, $message, $code );
+			return;
+		}
+
+		$previous = $this->meta( $refund, self::PREVIOUS_STATUS );
+		PaynowGateway::fail_refund( $this->order, $refund, $message, $raw_code, $code );
+
+		// 之前因結果未定轉保留的訂單：還原到退款前的狀態
+		if ( '' !== $previous && $this->order->has_status( OrderStatus::ON_HOLD->value ) ) {
+			$this->order->update_status( $previous, 'PayNow 退款沒有成功，還原訂單狀態' );
+		}
+	}
+
+	// endregion
+
+	// region 退款查詢
+
+	/**
+	 * 查詢這張訂單的每一筆 PayNow 退款，結果寫成一則備註
+	 *
+	 * @return void
+	 */
+	public function query(): void {
+		OrderLock::reload( $this->order );
+		$meta_keys = new PaynowMetaKeys( $this->order );
+		$refunds   = \array_filter( self::get_refunds( $this->order ), fn( \WC_Order_Refund $refund ): bool => '' !== $this->meta( $refund, self::STATE ) );
+		$known     = \array_filter( \array_map( fn( \WC_Order_Refund $refund ): string => $this->meta( $refund, self::UUID ), $refunds ) );
+		$legacy    = RefundResult::from( $meta_keys->get_refund_detail() )->uuid;
+		$lines     = [];
+		\usort( $refunds, static fn( \WC_Order_Refund $a, \WC_Order_Refund $b ): int => $a->get_id() <=> $b->get_id() );
+
+		foreach ( $refunds as $refund ) {
+			if ( $this->is_sending( $refund ) ) {
+				$this->order->add_order_note( "PayNow 退款 #{$refund->get_id()} 正在送出，請稍後再做退款查詢" );
+				return;
+			}
+		}
+
+		foreach ( $refunds as $refund ) {
+			if ( '' !== $this->meta( $refund, self::UUID ) ) {
+				$lines[] = $this->query_refund( $refund, $this->meta( $refund, self::UUID ) );
+			}
+		}
+
+		// 舊版本留下的明細，沒有對應到任何一筆 WC 退款
+		if ( '' !== $legacy && ! \in_array( $legacy, $known, true ) && ! \in_array( $legacy, $this->get_failed_uuids(), true ) ) {
+			$response = $this->client->retrieve_refund( $legacy );
+			$meta_keys->update_refund_detail( $response );
+			$lines[] = self::describe( RefundResult::from( $response, self::private_key() ), $legacy );
+			$known[] = $legacy;
+		}
+
+		// 沒有退款編號的，只能從 PayNow 的退款列表比對
+		$unknown = \array_filter( $refunds, fn( \WC_Order_Refund $refund ): bool => '' === $this->meta( $refund, self::UUID ) );
+		if ( [] !== $unknown || [] === $lines ) {
+			try {
+				$lines = \array_merge( $lines, $this->query_by_list( $unknown, $known ) );
+			} catch ( \Throwable $e ) {
+				if ( [] === $lines ) {
+					throw $e;
+				}
+				$lines[] = "查詢 PayNow 退款列表失敗：{$e->getMessage()}";
+			}
+		}
+
+		$this->order->add_order_note( "PayNow 退款查詢結果：\n" . \implode( "\n", $lines ) );
+	}
+
+	/**
+	 * 以退款編號查一筆
+	 *
+	 * @param \WC_Order_Refund $refund WC 退款
+	 * @param string           $uuid   PayNow 退款編號
+	 * @return string 備註的一行
+	 */
+	private function query_refund( \WC_Order_Refund $refund, string $uuid ): string {
+		try {
+			$response = $this->client->retrieve_refund( $uuid );
+		} catch ( \Throwable $e ) {
+			return "退款 #{$refund->get_id()}（{$uuid}）：查詢失敗，{$e->getMessage()}";
+		}
+		return $this->apply( $refund, RefundResult::from( $response, self::private_key() ), $response );
+	}
+
+	/**
+	 * 把查到的結果套用到 WC 退款
+	 *
+	 * @param \WC_Order_Refund $refund   WC 退款
+	 * @param RefundResult     $result   查到的結果
+	 * @param array<mixed>     $response 原始資料
+	 * @return string 備註的一行
+	 */
+	private function apply( \WC_Order_Refund $refund, RefundResult $result, array $response ): string {
+		$refund_id = $refund->get_id();
+		$uuid      = '' !== $result->uuid ? $result->uuid : $this->meta( $refund, self::UUID );
+		$line      = "退款 #{$refund_id}：" . self::describe( $result, $uuid );
+
+		return $this->locked(
+			function () use ( $refund_id, $result, $response, $uuid, $line ): string {
+				$refund = \wc_get_order( $refund_id );
+				if ( ! $refund instanceof \WC_Order_Refund ) {
+					return $line; // 另一個查詢已經處理
+				}
+				$refund->read_meta_data( true );
+				$is_settled = self::SUCCESS === $this->meta( $refund, self::STATE );
+
+				if ( $result->is_failed() ) {
+					if ( $is_settled ) {
+						return "{$line}。先前記錄為退款成功，請到 PayNow 商家後台確認";
+					}
+					$this->remember_failed_uuid( $uuid );
+					$this->fail( $refund, self::get_failed_message( $result ), PaynowErrorMessage::reject_code( $result->reason ), ErrorCode::PROVIDER );
+					// 這次的操作是「退款查詢」，沒有退款視窗會來讀這個訊息
+					PaynowGateway::forget_refund_message( $this->order );
+					return "{$line}。已移除這筆退款紀錄，可以重新退款";
+				}
+
+				if ( $is_settled ) {
+					return $line;
+				}
+
+				( new PaynowMetaKeys( $this->order ) )->update_refund_detail( $response );
+				$previous = $this->meta( $refund, self::PREVIOUS_STATUS );
+				$this->save_state( $refund, $result->is_success() ? self::SUCCESS : self::PROCESSING, $uuid );
+				if ( $result->is_success() && '' !== $previous && $this->order->has_status( OrderStatus::ON_HOLD->value ) && $this->get_refunded_amount() >= (float) $this->order->get_total() ) {
+					$this->order->update_status( OrderStatus::REFUNDED->value, 'PayNow 確認退款成功' );
+				}
+				return $line;
+			}
+		);
+	}
+
+	/**
+	 * 沒有退款編號的退款：從 PayNow 退款列表比對付款意圖、金額與時間
+	 *
+	 * @param array<\WC_Order_Refund> $refunds 沒有退款編號的 WC 退款
+	 * @param array<string>           $known   已經對應到 WC 退款的退款編號
+	 * @return array<string> 備註的各行
+	 */
+	private function query_by_list( array $refunds, array $known ): array {
+		[ $items, $is_complete ] = $this->fetch_order_refunds( [ ...$known, ...$this->get_failed_uuids() ] );
+		$suffix                  = $is_complete ? '' : '（退款筆數太多，只查了最近的部分）';
+		$lines                   = [];
+
+		foreach ( $refunds as $refund ) {
+			$matches = \array_filter( $items, fn( array $item ): bool => $this->is_match( $refund, $item[0] ) );
+			// 送出時間最接近的那筆；結果不同又分不出是哪一筆時不猜
+			$statuses = \array_unique( \array_map( static fn( array $item ): string => $item[0]->status->value ?? '', $matches ) );
+			$label    = "退款 #{$refund->get_id()}（" . (int) \ceil( (float) $refund->get_amount() ) . ' 元）';
+			if ( [] === $matches ) {
+				$lines[] = "{$label}：PayNow 查不到這筆退款{$suffix}。請到 PayNow 商家後台確認，確定沒有退款後，再刪除訂單裡的這筆退款紀錄";
+				continue;
+			}
+			if ( \count( $statuses ) > 1 ) {
+				$uuids   = \implode( '、', \array_map( static fn( array $item ): string => $item[0]->uuid, $matches ) );
+				$lines[] = "{$label}：PayNow 有多筆金額相同、結果不同的退款（{$uuids}），無法判斷是哪一筆，請到 PayNow 商家後台確認";
+				continue;
+			}
+			$sent_at = (int) $this->meta( $refund, self::SENT_AT );
+			\uasort( $matches, static fn( array $a, array $b ): int => \abs( $a[0]->created_at - $sent_at ) <=> \abs( $b[0]->created_at - $sent_at ) );
+			$key = \array_key_first( $matches );
+			unset( $items[ $key ] );
+			$lines[] = $this->apply( $refund, $matches[ $key ][0], $matches[ $key ][1] );
+		}
+
+		// PayNow 已退款、但訂單沒有紀錄：提醒商家補上，避免再退一次
+		foreach ( $items as [ $result ] ) {
+			$lines[] = self::describe( $result, $result->uuid ) . ( $result->is_failed() ? '' : '。訂單沒有對應的退款紀錄，請用「手動退款」補上，不要再送一次退款' );
+		}
+
+		return [] === $lines ? [ "PayNow 查不到這張訂單的退款{$suffix}" ] : $lines;
+	}
+
+	/**
+	 * 取得這張訂單在 PayNow 的退款（排除已經知道的）
+	 *
+	 * @param array<string> $exclude 排除的退款編號
+	 * @return array{0: array<string, array{0: RefundResult, 1: array<string, mixed>}>, 1: bool} [退款編號 => [結果, 原始資料], 是否查完整份列表]
+	 */
+	private function fetch_order_refunds( array $exclude ): array {
+		$intents = \array_filter(
+			[
+				( new PaynowMetaKeys( $this->order ) )->get_payment_intent_id(),
+				...\array_map( fn( \WC_Order_Refund $refund ): string => $this->meta( $refund, self::INTENT_ID ), self::get_refunds( $this->order ) ),
+			]
+		);
+		$found   = [];
+		if ( [] === $intents ) {
+			return [ $found, true ];
+		}
+
+		for ( $page = 1; $page <= self::LIST_MAX_PAGES; $page++ ) {
+			$list = $this->client->list_refunds( $page, self::LIST_LIMIT );
+			foreach ( $list['refunds'] as $item ) {
+				$result = RefundResult::from( $item, self::private_key() );
+				if ( '' !== $result->uuid && \in_array( $result->intent_id, $intents, true ) && ! \in_array( $result->uuid, $exclude, true ) ) {
+					$found[ $result->uuid ] = [ $result, $item ];
+				}
+			}
+			if ( [] === $list['refunds'] || ( null !== $list['total_page'] && $page >= $list['total_page'] ) ) {
+				return [ $found, true ];
+			}
+		}
+		return [ $found, false ];
+	}
+
+	/**
+	 * 列表裡的退款是否可能就是這筆 WC 退款
+	 *
+	 * @param \WC_Order_Refund $refund WC 退款
+	 * @param RefundResult     $result 列表裡的退款
+	 * @return bool
+	 */
+	private function is_match( \WC_Order_Refund $refund, RefundResult $result ): bool {
+		return $result->intent_id === $this->meta( $refund, self::INTENT_ID )
+		&& (int) \ceil( $result->amount ) === (int) \ceil( (float) $refund->get_amount() )
+		&& ( 0 === $result->created_at || $result->created_at >= (int) $this->meta( $refund, self::SENT_AT ) - self::CLOCK_SKEW );
+	}
+
+	// endregion
+
+	// region 共用
+
+	/**
+	 * 結果未定（可能已經退款）的 WC 退款；有的話不可再送新的退款
+	 *
+	 * @param \WC_Order $order      訂單
+	 * @param int       $exclude_id 排除的 WC 退款 ID
+	 * @return \WC_Order_Refund|null
+	 */
+	public static function get_unknown_refund( \WC_Order $order, int $exclude_id = 0 ): ?\WC_Order_Refund {
+		foreach ( self::get_refunds( $order ) as $refund ) {
+			if ( $refund->get_id() !== $exclude_id && \in_array( $refund->get_meta( self::STATE ), [ self::UNKNOWN, self::SENDING ], true ) ) {
+				return $refund;
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * 讓訂單轉為保留的全額退款（結果還沒確定）
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @return \WC_Order_Refund|null
+	 */
+	public static function get_unsettled_full_refund( \WC_Order $order ): ?\WC_Order_Refund {
+		foreach ( self::get_refunds( $order ) as $refund ) {
+			if ( '' !== (string) $refund->get_meta( self::PREVIOUS_STATUS ) && self::SUCCESS !== $refund->get_meta( self::STATE ) ) {
+				return $refund;
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * 上一筆結果未定時，擋下新退款的說明
+	 *
+	 * @param \WC_Order_Refund $refund 結果未定的 WC 退款
+	 * @return string
+	 */
+	public static function get_blocked_message( \WC_Order_Refund $refund ): string {
+		return "上一筆退款 #{$refund->get_id()} 還不知道有沒有退成功，這次沒有送出。請先在訂單操作選「退款查詢」確認結果";
+	}
+
+	/**
+	 * 退款失敗的說明
+	 *
+	 * @param RefundResult $result 退款結果
+	 * @return string
+	 */
+	private static function get_failed_message( RefundResult $result ): string {
+		$label = 'rejected' === $result->status?->value ? '退款遭拒絕' : 'PayNow 回覆退款失敗';
+		return $label . '：' . ( '' !== $result->reason ? $result->reason : 'PayNow 沒有提供原因' );
+	}
+
+	/**
+	 * 退款結果的一行說明
+	 *
+	 * @param RefundResult $result 退款結果
+	 * @param string       $uuid   PayNow 退款編號
+	 * @return string
+	 */
+	private static function describe( RefundResult $result, string $uuid ): string {
+		$text = $result->status?->label() ?? '狀態不明';
+		return \sprintf( '%1$s，金額 %2$s 元，退款編號 %3$s%4$s', $text, (string) $result->amount, $uuid, $result->is_failed() && '' !== $result->reason ? "，原因：{$result->reason}" : '' );
+	}
+
+	/**
+	 * 訂單的 WC 退款（不用本次請求稍早的快取，才看得到其他行程剛建立的退款）
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @return array<\WC_Order_Refund>
+	 */
+	private static function get_refunds( \WC_Order $order ): array {
+		\wp_cache_delete( \WC_Cache_Helper::get_cache_prefix( 'orders' ) . 'refunds' . $order->get_id(), 'orders' );
+		$refunds = \array_values( $order->get_refunds() );
+		foreach ( $refunds as $refund ) {
+			$refund->read_meta_data( true );
+		}
+		return $refunds;
+	}
+
+	/**
+	 * 訂單已建立的 WC 退款總額
+	 *
+	 * @param int $exclude_id 排除的 WC 退款 ID
+	 * @return float
+	 */
+	private function get_refunded_amount( int $exclude_id = 0 ): float {
+		$amount = 0.0;
+		foreach ( self::get_refunds( $this->order ) as $refund ) {
+			$amount += $refund->get_id() === $exclude_id ? 0.0 : (float) $refund->get_amount();
+		}
+		return $amount;
+	}
+
+	/**
+	 * 是否正由另一個行程送出中
+	 *
+	 * @param \WC_Order_Refund $refund WC 退款
+	 * @return bool
+	 */
+	private function is_sending( \WC_Order_Refund $refund ): bool {
+		return self::SENDING === $this->meta( $refund, self::STATE ) && \time() - (int) $this->meta( $refund, self::SENT_AT ) < self::SENDING_TIMEOUT;
+	}
+
+	/**
+	 * 讀取 WC 退款 meta 字串
+	 *
+	 * @param \WC_Order_Refund $refund WC 退款
+	 * @param string           $key    Meta key
+	 * @return string
+	 */
+	private function meta( \WC_Order_Refund $refund, string $key ): string {
+		$value = $refund->get_meta( $key );
+		return \is_scalar( $value ) ? (string) $value : '';
+	}
+
+	/**
+	 * 寫入 WC 退款的狀態與退款編號
+	 *
+	 * @param \WC_Order_Refund $refund WC 退款
+	 * @param string           $state  狀態
+	 * @param string           $uuid   PayNow 退款編號（空字串 = 不變更）
+	 * @return void
+	 */
+	private function save_state( \WC_Order_Refund $refund, string $state, string $uuid ): void {
+		$refund->update_meta_data( self::STATE, $state );
+		if ( '' !== $uuid ) {
+			$refund->update_meta_data( self::UUID, $uuid );
+		}
+		$refund->save_meta_data();
+	}
+
+	/** @return array<string> 已確定失敗的退款編號 */
+	private function get_failed_uuids(): array {
+		$uuids = [];
+		foreach ( (array) $this->order->get_meta( PaynowMetaKeys::FAILED_REFUND, false ) as $meta ) {
+			$value = $meta instanceof \WC_Meta_Data ? ( $meta->get_data()['value'] ?? '' ) : '';
+			if ( \is_string( $value ) && '' !== $value ) {
+				$uuids[] = $value;
+			}
+		}
+		return $uuids;
+	}
+
+	/**
+	 * 記下失敗的退款編號：WC 退款會被刪除，之後查列表才不會當成沒有紀錄的退款
+	 *
+	 * @param string $uuid PayNow 退款編號
+	 * @return void
+	 */
+	private function remember_failed_uuid( string $uuid ): void {
+		if ( '' !== $uuid && ! \in_array( $uuid, $this->get_failed_uuids(), true ) ) {
+			$this->order->add_meta_data( PaynowMetaKeys::FAILED_REFUND, $uuid );
+			$this->order->save_meta_data();
+		}
+	}
+
+	/**
+	 * 與付款入帳共用同一把訂單鎖（鎖內會重讀訂單）；連線不放在鎖內
+	 *
+	 * @template T
+	 * @param callable(): T $callback 鎖內要做的事
+	 * @return T
+	 */
+	private function locked( callable $callback ): mixed {
+		return OrderLock::run( $this->order, OrderLock::PAYMENT, $callback );
+	}
+
+	/** @return string 需要從訊息裡遮罩的金鑰 */
+	private static function private_key(): string {
+		return PaynowSettingsDTO::instance()->private_key;
+	}
+
+	// endregion
+}

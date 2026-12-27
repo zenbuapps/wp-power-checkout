@@ -31,10 +31,10 @@ use J7\PowerCheckout\Domains\Payment\Paynow\DTOs\PaynowSettingsDTO;
 use J7\PowerCheckout\Domains\Payment\Paynow\DTOs\RefundParams;
 use J7\PowerCheckout\Domains\Payment\Paynow\Http\PaynowCallback;
 use J7\PowerCheckout\Domains\Payment\Paynow\Http\PaynowRestClient;
+use J7\PowerCheckout\Domains\Payment\Paynow\Managers\RefundManager;
 use J7\PowerCheckout\Domains\Payment\Paynow\Managers\StatusManager;
 use J7\PowerCheckout\Domains\Payment\Paynow\Shared\Enums\PaynowIntentStatus;
 use J7\PowerCheckout\Domains\Payment\Paynow\Shared\Enums\PaynowPaymentMethod;
-use J7\PowerCheckout\Domains\Payment\Paynow\Shared\Enums\PaynowRefundStatus;
 use J7\PowerCheckout\Domains\Payment\Paynow\Shared\Helpers\ItemName;
 use J7\PowerCheckout\Domains\Payment\Paynow\Shared\Helpers\PaynowBlocksIntegration;
 use J7\PowerCheckout\Domains\Payment\Paynow\Shared\Helpers\PaynowMetaKeys;
@@ -509,7 +509,13 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 
 		// 信用卡 / ATM 才允許 API 退款（依後端 PaymentType，非前端）；其餘擋下
 		if ( self::is_refundable_order( $order ) ) {
-			return true;
+			// 上一筆不知道有沒有退成功：先查清楚，避免同一筆錢退兩次
+			$unknown = RefundManager::get_unknown_refund( $order );
+			return null === $unknown ? true : NormalizedError::from(
+				ErrorCode::UNKNOWN,
+				RefundManager::get_blocked_message( $unknown ),
+				[ 'provider' => $this->id ]
+			);
 		}
 
 		return NormalizedError::from(
@@ -530,12 +536,8 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 	 *  1. is_this_gateway 守衛：非 paynow 訂單 → 靜默略過（不刪 refund、不發 API）。
 	 *  2. refund 物件守衛：缺 / 非 gateway 退款（手動退款）→ 不發 API。
 	 *  3. 能力守衛：非信用卡 / ATM → note 提示 + 不發 API（process_refund 理應已擋，雙重防禦）。
-	 *  4. PaymentIntentId 守衛：缺 intent_id → 無法組退款端點 → 失敗（ROLLBACK + 刪 refund）。
-	 *  5. ATM 守衛：缺 bank 三欄 → 不發 API，視同失敗（fail_gateway_refund，ErrorCode::VALIDATION，提示「銀行」必填）。
-	 *  6. wpdb TRANSACTION → RestClient::refund：
-	 *     - result.type=success → 寫 _pc_paynow_refund_detail + note '退款成功' → COMMIT。
-	 *     - result.type=rejected / failed / 其餘非 success → 視同失敗 → ROLLBACK + 刪 refund + note（含拒絕原因）。
-	 *  7. 任何 \Throwable（含 API 失敗）→ ROLLBACK + fail_gateway_refund（note '退款失敗' + 刪 refund + 全額退款狀態回滾 + 失敗原因透出）。
+	 *  4. ATM 守衛：缺 bank 三欄 → 不發 API，視同失敗（fail_gateway_refund，ErrorCode::VALIDATION，提示「銀行」必填）。
+	 *  5. RefundManager::send()：成功 / 明確失敗 / 結果未定三種收尾。
 	 *
 	 * 金額一律來自 WC refund 物件（非前端），防止前端竄改金額。
 	 *
@@ -582,71 +584,66 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 			return;
 		}
 
-		// PaymentIntentId 守衛：缺 intent_id 無法組退款端點 → 視同失敗（ROLLBACK + 刪 refund）
-		$payment_intent_id = $meta_keys->get_payment_intent_id();
+		$body = [
+			'amount' => (int) \ceil( $amount ),
+			'reason' => self::get_refund_reason( $order, $reason ),
+		];
+		( new RefundManager( $order, self::make_rest_client() ) )->send(
+			$refund,
+			$is_atm ? RefundParams::create_for_atm( $body + $bank_data ) : RefundParams::create( $body )
+		);
+	}
 
-		global $wpdb;
-		try {
-			$wpdb->query( 'START TRANSACTION' ); // phpcs:ignore
+	/**
+	 * 送給 PayNow 的退款原因（必填、最多 255 字；商家沒填時帶訂單編號）
+	 *
+	 * @param \WC_Order $order  訂單
+	 * @param string    $reason 商家填的原因
+	 * @return string
+	 */
+	private static function get_refund_reason( \WC_Order $order, string $reason ): string {
+		$reason = \trim( $reason );
+		return \mb_substr( '' !== $reason ? $reason : "訂單 #{$order->get_order_number()} 退款", 0, 255 );
+	}
 
-			if ( '' === $payment_intent_id ) {
-				throw new \RuntimeException( '缺少 PaymentIntentId，無法發起退款' );
-			}
+	/**
+	 * 退款沒有成功：刪除 WC 退款、還原訂單狀態、寫備註並把原因交給退款視窗
+	 *
+	 * @internal 供 RefundManager 使用
+	 * @param \WC_Order        $order    訂單
+	 * @param \WC_Order_Refund $refund   WC 退款（將被刪除）
+	 * @param string           $message  原因
+	 * @param string|null      $raw_code PayNow 原始代碼
+	 * @param ErrorCode        $code     正規化錯誤碼
+	 * @return void
+	 */
+	public static function fail_refund( \WC_Order $order, \WC_Order_Refund $refund, string $message, ?string $raw_code, ErrorCode $code ): void {
+		self::fail_gateway_refund( $order, $refund, 'PayNow', $message, $raw_code, $code );
+	}
 
-			$params = $is_atm
-			? RefundParams::create_for_atm(
-					[
-						'amount'         => (int) \ceil( $amount ),
-						'reason'         => $reason,
-						'bankCode'       => $bank_data['bankCode'],
-						'bankBranchCode' => $bank_data['bankBranchCode'],
-						'bankAccount'    => $bank_data['bankAccount'],
-					]
-				)
-			: RefundParams::create(
-					[
-						'amount' => (int) \ceil( $amount ),
-						'reason' => $reason,
-					]
-				);
+	/**
+	 * 清除留給退款視窗的訊息（「退款查詢」發現失敗時，沒有退款視窗會來讀）
+	 *
+	 * @internal 供 RefundManager 使用
+	 * @param \WC_Order $order 訂單
+	 * @return void
+	 */
+	public static function forget_refund_message( \WC_Order $order ): void {
+		$order->delete_meta_data( self::REFUND_ERROR_META );
+		$order->save_meta_data();
+	}
 
-			$client   = self::make_rest_client();
-			$response = $client->refund( $payment_intent_id, $params->to_array() );
-
-			$refund_type = (string) ( $response['type'] ?? '' );
-			$status      = PaynowRefundStatus::tryFrom( $refund_type );
-
-			// 退款成功（success）→ 寫明細 + note → COMMIT
-			if ( null !== $status && $status->is_success() ) {
-				$meta_keys->update_refund_detail( $response );
-				$order->add_order_note(
-					\sprintf(
-						'✅ PayNow 退款成功，金額 %1$d 元，退款原因：%2$s',
-						(int) \ceil( $amount ),
-						$reason
-					)
-				);
-				$wpdb->query( 'COMMIT' ); // phpcs:ignore
-				return;
-			}
-
-			// rejected / failed / processing / 其餘非 success → 視同失敗（含 RejectReason）
-			$reject_reason = (string) ( $response['RejectReason'] ?? $response['message'] ?? '' );
-			$is_rejected   = null !== $status && $status->is_rejected();
-			throw new \RuntimeException(
-				$is_rejected
-					? \sprintf( '退款遭拒絕（RejectReason：%s）', '' !== $reject_reason ? $reject_reason : '未提供' )
-					: \sprintf( '退款未成功（type：%s）%s', $refund_type, '' !== $reject_reason ? '：' . $reject_reason : '' )
-			);
-		} catch ( \Throwable $e ) {
-			$wpdb->query( 'ROLLBACK' ); // phpcs:ignore
-			self::fail_gateway_refund( $order, $refund, 'PayNow', $e->getMessage() );
-			Plugin::logger(
-				"PayNow 退款失敗 #{$order_id}",
-				'error',
-				[ 'error' => $e->getMessage() ]
-			);
-		}
+	/**
+	 * 把訊息交給退款視窗（結果未定時使用，不動 WC 退款）
+	 *
+	 * @internal 供 RefundManager 使用
+	 * @param \WC_Order $order   訂單
+	 * @param string    $message 訊息
+	 * @param ErrorCode $code    正規化錯誤碼
+	 * @return void
+	 */
+	public static function report_refund_message( \WC_Order $order, string $message, ErrorCode $code ): void {
+		self::record_refund_error( $order, NormalizedError::from( $code, $message, [ 'provider' => self::ID ] ) );
 	}
 
 	// endregion
@@ -856,10 +853,9 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 	}
 
 	/**
-	 * 後台「退款查詢」訂單操作 handler（GET /refunds/:uuid）
+	 * 後台「退款查詢」訂單操作 handler
 	 *
-	 * 取 _pc_paynow_refund_detail 的退款 uuid（id）→ retrieve_refund → 寫回明細 + note。
-	 * 無 uuid（尚無退款 / 退款明細缺 id）→ 記 note 提示，不查詢。
+	 * 逐筆查詢這張訂單的 PayNow 退款，結果寫成一則備註；結果未定的退款在這裡確認成功或失敗。
 	 * 任何 \Throwable 一律捕捉並記錄。
 	 *
 	 * @param \WC_Order $order 訂單
@@ -871,25 +867,7 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 		}
 
 		try {
-			$meta_keys = new PaynowMetaKeys( $order );
-			$uuid      = (string) ( $meta_keys->get_refund_detail()['id'] ?? '' );
-
-			if ( '' === $uuid ) {
-				$order->add_order_note( '⚠️ PayNow 退款查詢失敗：訂單尚無退款 uuid（須先發起退款）' );
-				return;
-			}
-
-			$result = self::make_rest_client()->retrieve_refund( $uuid );
-
-			$meta_keys->update_refund_detail( $result );
-			$order->add_order_note(
-				\sprintf(
-					'PayNow 退款查詢結果：type=%s，amount=%s，uuid=%s',
-					(string) ( $result['type'] ?? '' ),
-					(string) ( $result['amount'] ?? '' ),
-					$uuid
-				)
-			);
+			( new RefundManager( $order, self::make_rest_client( 15 ) ) )->query();
 		} catch ( \Throwable $e ) {
 			$order->add_order_note( "❌ PayNow 退款查詢失敗：{$e->getMessage()}" );
 			Plugin::logger(
