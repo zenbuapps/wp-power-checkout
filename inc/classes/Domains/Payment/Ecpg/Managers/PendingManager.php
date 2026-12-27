@@ -11,7 +11,7 @@ use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentWindow;
 use J7\PowerCheckout\Plugin;
 
 /**
- * 綠界站內付：上一筆付款結果未定時，擋下改用別家付款
+ * 綠界站內付：上一筆付款結果未定時，擋下改用別家付款，訂單完成頁顯示「付款確認中」
  *
  * CreatePayment 由我方後端送出，送出前先記錄（EcpgFrontendApi），所以只開過付款畫面的不會被擋。
  * 收到失敗、取號或付款成功才結束等待；綠界查詢只有「已付款 / 未付款」，3D 驗證中也是未付款，不能當成失敗。
@@ -20,6 +20,12 @@ final class PendingManager {
 
 	/** @var int 每次最多查幾筆 */
 	private const MAX_QUERIES = 3;
+
+	/** @var string 完成頁查詢的節流 transient 前綴 */
+	private const THROTTLE_PREFIX = 'pc_ecpg_pending_check_';
+
+	/** @var int 完成頁同一張訂單多久最多查一次（秒） */
+	private const THROTTLE_SEC = 30;
 
 	/**
 	 * [Filter] 見 PendingPaymentGuard::FILTER
@@ -49,6 +55,41 @@ final class PendingManager {
 			}
 		}
 		return PendingPaymentWindow::is_waiting( $order, EcpgGateway::ID ) ? PendingPaymentWindow::get_message( \__( '綠界', 'power_checkout' ) ) : $message;
+	}
+
+	/**
+	 * 訂單完成頁：目前這個編號已送出過時先查詢結果
+	 *
+	 * 送過的編號不能再送，所以不可再顯示付款畫面：還在等待時間內顯示「付款確認中」；
+	 * 過了等待時間或商家已放行就清除 Token，由完成頁的「前往付款」取得新編號。
+	 *
+	 * @param \WC_Order $order 訂單（查到已付款時就地更新）
+	 * @return bool 是否要顯示「付款確認中」
+	 */
+	public static function resolve_for_page( \WC_Order $order ): bool {
+		$trade_no = ( new EcpayMetaKeys( $order ) )->get_trade_no();
+		if ( ! \in_array( $trade_no, PendingPaymentWindow::get_unresolved( $order, EcpgGateway::ID ), true ) ) {
+			return false;
+		}
+
+		$throttle_key = self::THROTTLE_PREFIX . $order->get_id();
+		if ( ! \get_transient( $throttle_key ) ) {
+			\set_transient( $throttle_key, 1, self::THROTTLE_SEC );
+			self::check( $order );
+			if ( ! $order->needs_payment() ) {
+				return false;
+			}
+		}
+		if ( PendingPaymentWindow::is_waiting( $order, EcpgGateway::ID ) ) {
+			return true;
+		}
+		EcpgGateway::delete_ecpg_token( $order );
+		return false;
+	}
+
+	/** @return string 「付款確認中」的說明 */
+	public static function get_waiting_text(): string {
+		return \__( '正在向綠界確認付款結果，請勿重複付款，請稍候幾分鐘後重新載入本頁。若您剛才沒有完成付款，約 30 分鐘後可重新付款。', 'power_checkout' );
 	}
 
 	/**

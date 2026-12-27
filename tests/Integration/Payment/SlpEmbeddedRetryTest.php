@@ -222,6 +222,8 @@ final class SlpEmbeddedRetryTest extends TestCase {
 
 		$first = $this->confirm( $order );
 		\delete_transient( EmbeddedGateway::LOCK_PREFIX . $order->get_id() ); // 模擬 30 秒鎖過期
+		// 再送之前會先查上一筆：還沒扣款才可用新編號
+		$this->fake_slp_http( '/trade/payment/get', $this->slp_json_response( $this->slp_payment_payload( 'TRADE_RETRY_A', $this->sent_references()[0], 'CREATED' ) ) );
 		$second = $this->confirm( $order );
 
 		$this->assertSame( 200, $first->get_status() );

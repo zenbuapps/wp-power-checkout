@@ -21,6 +21,9 @@ export interface IEmbeddedPaymentTexts {
 	waiting_title: string
 	waiting: string
 	load_failed: string
+
+	/** 沒有收到明確結果（逾時、連線中斷）時的說明 */
+	unconfirmed: string
 	reload: string
 }
 

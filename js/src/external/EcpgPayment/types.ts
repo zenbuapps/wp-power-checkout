@@ -41,6 +41,9 @@ export interface IEcpgData {
 	/** 訂單 order_key（WC 原生擁有權憑證，POST create-payment 授權用） */
 	order_key: string
 
+	/** 'yes'：已送出過、等待綠界回覆結果，不可再顯示付款畫面 */
+	awaiting_confirmation?: 'yes' | 'no'
+
 	/** 付款區文字（EmbeddedPaymentPanel::get_texts） */
 	panel: IEmbeddedPaymentTexts
 }
@@ -55,6 +58,9 @@ export interface ICreatePaymentData {
 
 	/** ATM / 超商已取號：訂單完成頁網址，前往後顯示繳費資訊；其他付款方式為空字串 */
 	code_url?: string
+
+	/** 失敗時：這個付款畫面不能再送出，要重新載入 */
+	reload?: boolean
 }
 
 /** create-payment 端點回應（後端統一 { code, message, data } 格式） */

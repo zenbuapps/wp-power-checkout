@@ -215,11 +215,11 @@ final class SlpEmbeddedDispatchTest extends TestCase {
 	}
 
 	/**
-	 * Error：API 回應無 nextAction → 500 通用訊息 + order note，不寫 identity
+	 * Error：API 回應無 nextAction → 424 通用訊息 + order note，不寫 identity
 	 *
 	 * @group error
 	 */
-	public function test_無nextAction回500且寫order_note(): void {
+	public function test_無nextAction回424且寫order_note(): void {
 		$order = $this->make_slp_embedded_order();
 		$this->fake_slp_http(
 			'/trade/payment/create',
@@ -239,8 +239,8 @@ final class SlpEmbeddedDispatchTest extends TestCase {
 
 		$response = $this->dispatch( $order, [ 'pay_session' => self::PAY_SESSION ] );
 
-		$this->assertSame( 500, $response->get_status() );
-		$this->assertSame( 'UNKNOWN', $response->get_data()['error_code'] );
+		$this->assertSame( 424, $response->get_status(), '5xx 會被前端視為結果不明' );
+		$this->assertSame( 'PROVIDER', $response->get_data()['error_code'] );
 		$this->assertStringNotContainsString( '建單失敗（測試）', (string) $response->get_data()['message'], '不得外洩金流訊息' );
 		$this->assertSame( '', ( new MetaKeys( \wc_get_order( $order->get_id() ) ) )->get_payment_identity() );
 		$this->assertNotEmpty(
@@ -250,22 +250,22 @@ final class SlpEmbeddedDispatchTest extends TestCase {
 	}
 
 	/**
-	 * Error：API 逾時 → 500，且鎖被釋放（可立即重試）
+	 * Error：API 逾時 → 424 結果不明，且鎖被釋放（可立即重試）
 	 *
 	 * @group error
 	 */
-	public function test_API逾時回500且鎖釋放(): void {
+	public function test_API逾時回424且鎖釋放(): void {
 		$order = $this->make_slp_embedded_order();
 		$this->fake_slp_http( '/trade/payment/create', new \WP_Error( 'http_request_failed', 'cURL error 28: Operation timed out' ) );
 
 		$response = $this->dispatch( $order, [ 'pay_session' => self::PAY_SESSION ] );
 
-		$this->assertSame( 500, $response->get_status() );
+		$this->assertSame( 424, $response->get_status() );
 		$this->assertFalse( \get_transient( EmbeddedGateway::LOCK_PREFIX . $order->get_id() ) );
 
 		// 鎖已釋放 → 立即重試會再打一次 API（而非 409）
 		$retry = $this->dispatch( $order, [ 'pay_session' => self::PAY_SESSION ] );
-		$this->assertSame( 500, $retry->get_status() );
+		$this->assertSame( 424, $retry->get_status() );
 		$this->assertCount( 2, $this->slp_api_requests() );
 	}
 

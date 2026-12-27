@@ -81,6 +81,7 @@ final class EmbeddedPaymentPanel {
 			'sent'          => \__( '付款已送出，正在確認結果，請勿重複付款。請稍候幾分鐘後重新整理本頁查看付款結果。', 'power_checkout' ),
 			'waiting_title' => \__( '付款確認中', 'power_checkout' ),
 			'waiting'       => \__( '付款確認中，請稍候幾分鐘後重新整理本頁查看付款結果，請勿重複付款。', 'power_checkout' ),
+			'unconfirmed'   => \__( '沒有收到付款結果，請重新載入本頁查看訂單狀態，請勿重複付款。', 'power_checkout' ), // 瀏覽器或商店沒有收到明確回應
 			// 剛付完款、結果通知還沒到時重新整理也可能載入失敗（PAYUNi 的 token 只能用一次），文字不可引導顧客重複付款
 			'load_failed'   => \__( '付款畫面載入失敗，還沒收到這筆訂單的付款。若剛才已送出付款，請稍候幾分鐘再重新載入，請勿重複付款。', 'power_checkout' ),
 			'reload'        => \__( '重新載入', 'power_checkout' ),

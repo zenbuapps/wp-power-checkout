@@ -12,6 +12,7 @@
  */
 
 import { IEmbeddedPaymentTexts } from '@/external/EmbeddedPayment/index'
+import { PaynowError } from '@/utils/embedded-payment'
 
 /**
  * order-received 頁專屬逐訂單 + 靜態 SDK 設定（power_checkout_paynow_data）
@@ -54,8 +55,8 @@ export interface IPaynowData {
  * 付款成功與否仍以後端 Webhook / GET payment-intents 為準（SDK checkout 成功只代表前端流程完成）。
  */
 export interface IPaynowCheckoutResponse {
-	/** 錯誤訊息（非空代表前端 checkout 失敗，不導頁） */
-	error?: string | { message?: string } | null
+	/** 錯誤（非空代表 checkout 沒有完成；不一定是付款失敗，見 isPaynowRejected） */
+	error?: PaynowError | null
 }
 
 /**

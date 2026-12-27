@@ -33,6 +33,7 @@ use J7\PowerCheckout\Domains\Payment\Ecpg\Http\EcpgApiClient;
 use J7\PowerCheckout\Domains\Payment\Ecpg\Http\EcpgCallback;
 use J7\PowerCheckout\Domains\Payment\Ecpg\Http\EcpgFrontendApi;
 use J7\PowerCheckout\Domains\Payment\Ecpg\Managers\OfflinePaymentManager;
+use J7\PowerCheckout\Domains\Payment\Ecpg\Managers\PendingManager;
 use J7\PowerCheckout\Domains\Payment\Ecpg\Shared\Helpers\EcpgBlocksIntegration;
 use J7\PowerCheckout\Domains\Payment\EcpayAIO\Managers\CreditRefundRouter;
 use J7\PowerCheckout\Domains\Payment\EcpayAIO\Shared\Enums\EcpayPaymentMethod;
@@ -162,6 +163,11 @@ final class EcpgGateway extends AbstractPaymentGateway implements IGateway {
 			return;
 		}
 
+		$is_awaiting = PendingManager::resolve_for_page( $order );
+		if ( ! $order->needs_payment() || '' === self::get_ecpg_token( $order ) ) {
+			return; // 剛查到已付款，或這個編號不能再送出（顯示「前往付款」）
+		}
+
 		// 可選 ATM / 超商時，不可再提示「填寫信用卡資料」
 		$hint = [ EcpayPaymentMethod::CREDIT ] === OfflinePaymentManager::get_payments( $order )
 		? ''
@@ -170,17 +176,23 @@ final class EcpgGateway extends AbstractPaymentGateway implements IGateway {
 		// 確保前端 bundle 已註冊 / enqueue（與退款、發票表單共用同一 handle）
 		SettingTabService::enqueue_vue_app();
 
+		$panel = EmbeddedPaymentPanel::get_texts( $hint );
+		if ( $is_awaiting ) {
+			$panel['waiting'] = PendingManager::get_waiting_text();
+		}
+
 		\wp_localize_script(
 			SettingTabService::$handle,
 			Plugin::$snake . '_ecpg_data', // power_checkout_ecpg_data
 			\array_merge(
 				self::build_sdk_config(),
 				[
-					'token'             => $token,
-					'merchant_trade_no' => ( new EcpayMetaKeys( $order ) )->get_trade_no(),
-					'order_id'          => (string) $order->get_id(),
-					'order_key'         => $order->get_order_key(),
-					'panel'             => EmbeddedPaymentPanel::get_texts( $hint ),
+					'token'                 => $token,
+					'merchant_trade_no'     => ( new EcpayMetaKeys( $order ) )->get_trade_no(),
+					'order_id'              => (string) $order->get_id(),
+					'order_key'             => $order->get_order_key(),
+					'awaiting_confirmation' => $is_awaiting ? 'yes' : 'no',
+					'panel'                 => $panel,
 				]
 			)
 		);
