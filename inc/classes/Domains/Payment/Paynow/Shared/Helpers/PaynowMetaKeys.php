@@ -146,7 +146,7 @@ final class PaynowMetaKeys {
 	}
 
 	/**
-	 * 儲存離線付款待繳資訊（ATM / 超商代碼）
+	 * 儲存離線付款待繳資訊（ATM / 超商代碼），並通知繳費提醒信重新排程
 	 *
 	 * @param array<string, mixed> $value 待繳資訊
 	 * @return void
@@ -154,6 +154,7 @@ final class PaynowMetaKeys {
 	public function update_payment_info( array $value ): void {
 		$this->order->update_meta_data( self::PAYMENT_INFO, $value );
 		$this->order->save_meta_data();
+		\do_action( 'power_checkout_payment_info_updated', $this->order );
 	}
 
 	/** @return array<string, mixed> 取得退款結果明細（未設定回空陣列） */

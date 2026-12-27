@@ -30,9 +30,12 @@ declare(strict_types=1);
 
 namespace J7\PowerCheckout\Domains\Payment\Paynow\Managers;
 
+use J7\PowerCheckout\Domains\Payment\Paynow\Services\PaynowGateway;
 use J7\PowerCheckout\Domains\Payment\Paynow\Shared\Enums\PaynowPaymentMethod;
 use J7\PowerCheckout\Domains\Payment\Paynow\Shared\Helpers\PaynowMetaKeys;
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\OrderStatus;
+use J7\PowerCheckout\Domains\Payment\Shared\Helpers\PaymentInfoResolver;
+use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentWindow;
 use J7\WpUtils\Classes\WP;
 
 /** PayNow 訂單狀態管理 */
@@ -86,6 +89,7 @@ final class StatusManager {
 
 		// 分支 2：Status=Failed → 維持 pending + order note（含 'Failed'）
 		if ( self::STATUS_FAILED === $status ) {
+			PendingPaymentWindow::close( $this->order, $this->get_intent_id() );
 			$this->note(
 				\sprintf(
 					'PayNow 付款失敗（Status：%s，PaymentType：%s），維持等待付款',
@@ -117,7 +121,7 @@ final class StatusManager {
 	 *
 	 * 冪等：已 processing 不重複 payment_complete（PayNow 可能重送通知）。
 	 * 終態守衛（資安 F-1）：已 refunded / cancelled / completed → 不得被重放「復活」為 processing。
-	 * 金額防竄改：Amount 不符 → 維持 pending + 告警，絕不 payment_complete。
+	 * 金額防竄改：Amount 不符 → 款項已收但不可出貨，訂單轉保留請商家處理，絕不 payment_complete。
 	 *
 	 * @return void
 	 */
@@ -140,23 +144,26 @@ final class StatusManager {
 			return;
 		}
 
-		// 金額防竄改：Amount 不符 → 維持 pending + 告警 note
-		if ( ! $this->is_amount_matched() ) {
-			$this->note(
-				\sprintf(
-					'PayNow 付款通知金額不符，通知 Amount：%s，訂單應收：%d，維持等待付款（疑似竄改）',
-					(string) ( $this->payload['Amount'] ?? '' ),
-					$this->get_order_amount()
-				)
-			);
+		$intent_id  = $this->get_intent_id();
+		$meta_keys  = new PaynowMetaKeys( $this->order );
+		$is_matched = $this->is_amount_matched();
+		if ( ! $is_matched && PendingPaymentWindow::is_held( $this->order, $intent_id ) ) {
+			return; // 同一筆重送或再次查詢
+		}
+
+		// 訂單因另一筆付款保留中：後到的這筆不可入帳
+		if ( ( $meta_keys->get_payment_detail()['PaymentIntentId'] ?? '' ) !== $intent_id && PendingPaymentWindow::is_held_by_other( $this->order, $intent_id ) ) {
+			PendingPaymentWindow::close( $this->order, $intent_id );
+			PendingPaymentWindow::note_extra_payment( $this->order, 'PayNow ', $intent_id );
 			return;
 		}
 
-		$meta_keys = new PaynowMetaKeys( $this->order );
 		if ( ! $this->is_current_intent() ) {
 			// 顧客改付款後仍繳了先前的代碼：以實際收到款項的付款意圖為準，查詢與退款才會對到這筆
 			$meta_keys->switch_payment_intent_id( (string) $this->payload['PaymentIntentId'] );
 		}
+
+		PendingPaymentWindow::restore_payment_method( $this->order, PaynowGateway::ID, 'PayNow' );
 
 		// 寫付款明細（整個通知，供後台顯示與退款分流）
 		$meta_keys->update_payment_detail( $this->payload );
@@ -166,8 +173,14 @@ final class StatusManager {
 		);
 
 		$transaction_no = (string) ( $this->payload['TransactionNo'] ?? '' );
+		if ( ! $is_matched ) {
+			$amount = $this->payload['Amount'] ?? '';
+			PendingPaymentWindow::hold( $this->order, PaynowGateway::ID, 'PayNow ', $intent_id, \is_scalar( $amount ) ? (string) $amount : '', $this->get_order_amount(), $transaction_no );
+			return;
+		}
 		$this->order->payment_complete( $transaction_no );
 		$this->order->update_status( OrderStatus::PROCESSING->value );
+		PendingPaymentWindow::close( $this->order, $intent_id );
 	}
 
 	/**
@@ -188,7 +201,11 @@ final class StatusManager {
 		$meta = $this->payload['Meta'] ?? null;
 		$info = \is_array( $meta ) && [] !== $meta ? $meta : $this->payload;
 
-		( new PaynowMetaKeys( $this->order ) )->update_payment_info( $info );
+		// 完成頁查詢可能已寫入帳號 / 代碼；同一付款意圖的代碼不會變，不用通知內容蓋掉
+		if ( null === PaymentInfoResolver::from_order( $this->order ) ) {
+			( new PaynowMetaKeys( $this->order ) )->update_payment_info( $info );
+		}
+		PendingPaymentWindow::close( $this->order, $this->get_intent_id() ); // 還沒繳費，可以改用別的付款方式
 
 		$this->note(
 			\sprintf(
@@ -206,6 +223,12 @@ final class StatusManager {
 	private function is_current_intent(): bool {
 		$intent_id = (string) ( $this->payload['PaymentIntentId'] ?? '' );
 		return '' === $intent_id || ( new PaynowMetaKeys( $this->order ) )->get_payment_intent_id() === $intent_id;
+	}
+
+	/** @return string 這次通知的 PaymentIntentId（通知沒帶時視為訂單目前這筆） */
+	private function get_intent_id(): string {
+		$intent_id = (string) ( $this->payload['PaymentIntentId'] ?? '' );
+		return '' !== $intent_id ? $intent_id : ( new PaynowMetaKeys( $this->order ) )->get_payment_intent_id();
 	}
 
 	/**
