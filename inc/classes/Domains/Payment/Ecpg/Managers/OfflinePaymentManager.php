@@ -5,6 +5,8 @@
  * 付款方式由綠界 JS SDK 的付款畫面讓顧客選擇（GetTokenbyTrade 的 ChoosePaymentList 列出可選項目），
  * SDK 給的 PayToken 送到 CreatePayment 後，回應直接帶轉帳帳號 / 繳費代碼 / 條碼。
  *
+ * 期限內（含寬限）不被 WooCommerce 自動取消：見 Shared\Services\UnexpiredCodeOrderKeeper，所有金流共用一套。
+ *
  * 取號成功 ≠ 付款成功：兩者 RtnCode 都是 1，取號時訂單維持待付款，顧客繳費後綠界才以 ReturnURL 通知付款。
  *
  * @see https://developers.ecpay.com.tw/9053.md（建立交易，PayToken 由特店 Web 取得）
@@ -22,7 +24,6 @@ use J7\PowerCheckout\Domains\Payment\Ecpg\Services\EcpgGateway;
 use J7\PowerCheckout\Domains\Payment\Ecpg\Shared\Helpers\EcpgMetaKeys;
 use J7\PowerCheckout\Domains\Payment\Shared\Emails\PaymentInfoEmail;
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\OrderStatus;
-use J7\PowerCheckout\Domains\Payment\Shared\Helpers\PaymentInfoResolver;
 use J7\PowerCheckout\Domains\Payment\Shared\Services\PaymentInfoView;
 use J7\PowerCheckout\Plugin;
 
@@ -32,12 +33,8 @@ final class OfflinePaymentManager {
 	/** @var array<int> 取號成功的 RtnCode（ATM 2、超商 10100073；與 AIO 相同） */
 	private const CODE_ISSUED_RTN_CODES = [ 2, 10100073 ];
 
-	/** @var int 期限過後多久才讓 WooCommerce 自動取消（超商條碼繳費後兩天綠界才通知，須多留時間） */
-	private const CANCEL_GRACE = 3 * 86400;
-
 	/** Register hooks（無條件註冊，gateway 停用後已取號的訂單仍適用） @return void */
 	public static function register_hooks(): void {
-		\add_filter( 'woocommerce_cancel_unpaid_order', [ __CLASS__, 'keep_order_before_deadline' ], 10, 2 );
 		\add_filter( 'woocommerce_email_classes', [ __CLASS__, 'add_email_class' ] );
 	}
 
@@ -143,22 +140,6 @@ final class OfflinePaymentManager {
 		}
 
 		self::store_code( $order, $payment, $data );
-	}
-
-	/**
-	 * [Filter] 繳費期限（含寬限）內，不讓 WooCommerce「保留庫存」時間到就取消訂單
-	 *
-	 * @param mixed $should_cancel WooCommerce 判定是否取消
-	 * @param mixed $order         訂單
-	 * @return mixed
-	 */
-	public static function keep_order_before_deadline( $should_cancel, $order ) {
-		if ( ! $should_cancel || ! $order instanceof \WC_Order || EcpgGateway::ID !== $order->get_payment_method() ) {
-			return $should_cancel;
-		}
-
-		$expire_at = PaymentInfoResolver::from_order( $order )?->get_expire_timestamp();
-		return null !== $expire_at && \time() <= $expire_at + self::CANCEL_GRACE ? false : $should_cancel;
 	}
 
 	/**
