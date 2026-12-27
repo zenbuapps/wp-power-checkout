@@ -1091,7 +1091,7 @@ Existing TW display format (`DefaultSetting::modify_tw_address_formats`) stays a
 | `_pc_tcat_pay_method` | Sub-method: `credit` / `cvs_ibon` / `atm` (refund routing: CVS-type has no refund API) |
 | `_pc_tcat_pay_charge_amount` | Amount snapshot sent to the platform (amount guard baseline; refund/capture amounts) |
 | `_pc_tcat_pay_payment_url` | COCS card page short URL |
-| `_pc_tcat_pay_payment_info` | CVS/ATM get-code info for the thank-you page |
+| `_pc_tcat_pay_payment_info` | CVS/ATM get-code info for the thank-you page and the admin order (Chinese labels via `PaymentInfoView` + `TcatPayAdminView`; hidden once the customer switched to credit) |
 | `_pc_tcat_pay_payment_detail` | Platform-confirmed payment detail |
 | `_pc_tcat_pay_processed_status` | Idempotency array — `"{trade_no}:{status}"`, written only when actually processed |
 | `_pc_tcat_pay_reconcile_round` / `_pc_tcat_pay_reconcile_failures` | `TcatPayReconcileJob` state: completed query rounds (back-off index / cap) and consecutive query failures; reset on every new append |

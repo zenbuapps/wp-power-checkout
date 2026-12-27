@@ -13,6 +13,7 @@ use J7\PowerCheckout\Domains\Payment\Shared\Enums\PaymentMode;
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\WebhookOutcome;
 use J7\PowerCheckout\Domains\Payment\Shared\Interfaces\IGateway;
 use J7\PowerCheckout\Domains\Payment\Shared\Utils\GatewayUtils;
+use J7\PowerCheckout\Domains\Payment\Shared\Services\PaymentInfoView;
 use J7\PowerCheckout\Domains\Payment\TcatPay\DTOs\CocsOrderAppendParams;
 use J7\PowerCheckout\Domains\Payment\TcatPay\DTOs\CvsOrderAppendParams;
 use J7\PowerCheckout\Domains\Payment\TcatPay\DTOs\TcatPaySettingsDTO;
@@ -24,6 +25,7 @@ use J7\PowerCheckout\Domains\Payment\TcatPay\Shared\Enums\TcatPayApnStatus;
 use J7\PowerCheckout\Domains\Payment\TcatPay\Shared\Enums\TcatPayMethod;
 use J7\PowerCheckout\Domains\Payment\TcatPay\Shared\Exceptions\TcatPayApiException;
 use J7\PowerCheckout\Domains\Payment\TcatPay\Shared\Exceptions\TcatPayRetryLaterException;
+use J7\PowerCheckout\Domains\Payment\TcatPay\Shared\Helpers\TcatPayAdminView;
 use J7\PowerCheckout\Domains\Payment\TcatPay\Shared\Helpers\TcatPayAmountLimits;
 use J7\PowerCheckout\Domains\Payment\TcatPay\Shared\Helpers\TcatPayBlocksIntegration;
 use J7\PowerCheckout\Domains\Payment\TcatPay\Shared\Helpers\TcatPayChecksum;
@@ -32,7 +34,6 @@ use J7\PowerCheckout\Domains\Payment\TcatPay\Shared\Helpers\TcatPayTradeNo;
 use J7\PowerCheckout\Plugin;
 use J7\PowerCheckout\Shared\Errors\ErrorCode;
 use J7\PowerCheckout\Shared\Errors\NormalizedError;
-use J7\WpUtils\Classes\WP;
 
 /**
  * 黑貓PAY（統一客樂得 Kolet）付款閘道 `tcat_pay`
@@ -414,7 +415,7 @@ final class TcatPayGateway extends AbstractPaymentGateway implements IGateway {
 			$url   = \esc_url( $order->get_checkout_payment_url() );
 			$title = \esc_html__( '尚未完成信用卡付款', 'power_checkout' );
 			$link  = \esc_html__( '前往付款', 'power_checkout' );
-			$html = <<<HTML
+			$html  = <<<HTML
 			<section class="pc-tcat-pay-pending"><p>{$title}</p><p><a class="button" href="{$url}">{$link}</a></p></section>
 			HTML;
 			echo \wp_kses_post( $html );
@@ -442,7 +443,7 @@ final class TcatPayGateway extends AbstractPaymentGateway implements IGateway {
 		}
 
 		$title = \esc_html__( '黑貓PAY 繳費資訊', 'power_checkout' );
-		$html = <<<HTML
+		$html  = <<<HTML
 		<section class="pc-tcat-pay-payment-info"><h2>{$title}</h2><table class="shop_table">{$rows}</table></section>
 		HTML;
 		echo \wp_kses_post( $html );
@@ -459,11 +460,14 @@ final class TcatPayGateway extends AbstractPaymentGateway implements IGateway {
 			return;
 		}
 		$meta = new TcatPayMetaKeys( $order );
-		if ( $meta->get_payment_info() ) {
-			echo WP::array_to_html( $meta->get_payment_info(), [ 'title' => '黑貓PAY 繳費資訊' ] ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+		$info = $meta->get_payment_info();
+		// 取號後改刷卡：先前的取號資訊仍留在訂單上，但已不是這次的付款方式，不顯示
+		if ( $info && TcatPayMethod::CREDIT->value !== $meta->get_method() ) {
+			echo PaymentInfoView::get_admin_html( $order, \__( '黑貓PAY 繳費資訊', 'power_checkout' ) ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- 內容已逐欄 escape
+			echo TcatPayAdminView::to_html( TcatPayAdminView::get_info_rows( $info ) ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- 內容已逐欄 escape
 		}
 		if ( $meta->get_payment_detail() ) {
-			echo WP::array_to_html( $meta->get_payment_detail(), [ 'title' => '黑貓PAY 付款明細' ] ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+			echo TcatPayAdminView::get_detail_html( $meta->get_payment_detail(), \__( '黑貓PAY 付款明細', 'power_checkout' ) ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- 內容已逐欄 escape
 		}
 	}
 
