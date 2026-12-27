@@ -42,6 +42,8 @@ const createElement = <K extends keyof HTMLElementTagNameMap>(
  * 把付款區放到訂單完成頁內容最上方
  *
  * 傳統佈景為 .woocommerce-order；區塊佈景的訂單確認範本沒有這個 class，改放在訂單狀態區塊之前。
+ * 需要登入或驗證 Email 時 WooCommerce 不輸出 .woocommerce-order，改放在它的訊息 / 驗證表單所在的外框，
+ * 才會有佈景給內容的左右留白（直接放進 .entry-content 會貼齊畫面邊緣）。
  */
 const insertPanel = (root: HTMLElement): void => {
 	const order = document.querySelector('.woocommerce-order')
@@ -52,8 +54,12 @@ const insertPanel = (root: HTMLElement): void => {
 		status.before(root)
 		return
 	}
+	const notice =
+		document.querySelector('.woocommerce-thankyou-order-received') ||
+		document.querySelector('.woocommerce-verify-email')
 	const host =
 		order ||
+		notice?.parentElement ||
 		document.querySelector('.entry-content') ||
 		document.querySelector('main') ||
 		document.body
