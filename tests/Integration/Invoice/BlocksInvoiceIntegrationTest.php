@@ -22,8 +22,10 @@ namespace Tests\Integration\Invoice;
 
 use J7\PowerCheckout\Domains\Invoice\Amego\Services\AmegoProvider;
 use J7\PowerCheckout\Domains\Invoice\Ecpay\Services\EcpayInvoiceProvider;
+use J7\PowerCheckout\Domains\Invoice\Ezpay\DTOs\EzpaySettingsDTO;
 use J7\PowerCheckout\Domains\Invoice\Ezpay\Services\EzpayInvoiceProvider;
 use J7\PowerCheckout\Domains\Invoice\Paynow\Services\PaynowInvoiceProvider;
+use J7\PowerCheckout\Domains\Invoice\ProviderRegister;
 use J7\PowerCheckout\Domains\Invoice\Shared\Helpers\CartInvoiceSession;
 use J7\PowerCheckout\Domains\Invoice\Shared\Helpers\MetaKeys;
 use J7\PowerCheckout\Domains\Invoice\Shared\Services\BlocksInvoiceIntegration;
@@ -73,7 +75,7 @@ final class BlocksInvoiceIntegrationTest extends TestCase {
 			ProviderUtils::$container[ EzpayInvoiceProvider::ID ] = $providers[ EzpayInvoiceProvider::ID ];
 			$settings = BlocksInvoiceIntegration::get_block_data();
 			$this->assertSame( [ 'ezPay：B2C 雲端載具' ], $settings['checkout_defaults'] );
-			$this->assertSame( [], $settings['providers'] );
+			$this->assertSame( [ 'ezpay' ], \array_column( $settings['providers'], 'id' ) );
 
 			ProviderUtils::$container = $providers + ProviderUtils::$container;
 			$this->assertSame(
@@ -83,6 +85,75 @@ final class BlocksInvoiceIntegrationTest extends TestCase {
 		} finally {
 			ProviderUtils::$container = $original;
 		}
+	}
+
+	/**
+	 * 啟用的服務、順序與傳統結帳相同；沒啟用任何服務時不顯示表單
+	 *
+	 * @test
+	 * @group happy
+	 */
+	public function test_服務清單與傳統結帳相同(): void {
+		$original  = ProviderUtils::$container;
+		$providers = [
+			AmegoProvider::ID         => AmegoProvider::instance(),
+			EcpayInvoiceProvider::ID  => EcpayInvoiceProvider::instance(),
+			EzpayInvoiceProvider::ID  => EzpayInvoiceProvider::instance(),
+			PaynowInvoiceProvider::ID => PaynowInvoiceProvider::instance(),
+		];
+		$others    = \array_diff_key( $original, $providers );
+
+		try {
+			foreach ( [ [], [ 'ezpay' ], [ 'paynow_invoice' ], [ 'amego', 'ecpay' ], \array_keys( $providers ) ] as $ids ) {
+				ProviderUtils::$container = $others + \array_intersect_key( $providers, \array_flip( $ids ) );
+				$this->assertSame( $ids, \array_column( BlocksInvoiceIntegration::get_block_data()['providers'], 'id' ) );
+				$this->assertSame( $ids, \array_column( ProviderRegister::get_public_provider_data(), 'id' ) );
+			}
+		} finally {
+			ProviderUtils::$container = $original;
+		}
+	}
+
+	/**
+	 * @test
+	 * @group edge
+	 */
+	public function test_標題留空時顯示預設名稱_不改動已存設定(): void {
+		$original  = ProviderUtils::$container;
+		$option    = ProviderUtils::get_option_name( EzpayInvoiceProvider::ID );
+		$get_title = function ( string $title ) use ( $option ): string {
+			\update_option(
+				$option,
+				[
+					'enabled' => 'yes',
+					'title'   => $title,
+				]
+			);
+			$this->reset_ezpay_settings();
+			ProviderUtils::$container = [ EzpayInvoiceProvider::ID => EzpayInvoiceProvider::instance() ];
+			return BlocksInvoiceIntegration::get_block_data()['providers'][0]['title'];
+		};
+
+		try {
+			$this->assertSame( '我的發票', $get_title( '我的發票' ) );
+			foreach ( [ '', '  ' ] as $blank ) {
+				$title = $get_title( $blank );
+				$this->assertSame( EzpayInvoiceProvider::get_settings()['method_title'], $title );
+				$this->assertNotSame( '', \trim( $title ) );
+				$this->assertSame( $blank, \get_option( $option )['title'] );
+			}
+		} finally {
+			ProviderUtils::$container = $original;
+			\delete_option( $option );
+			$this->reset_ezpay_settings();
+		}
+	}
+
+	/** 設定是單例，改了 option 要重設才會重讀 */
+	private function reset_ezpay_settings(): void {
+		$prop = ( new \ReflectionClass( EzpaySettingsDTO::class ) )->getProperty( 'instance' );
+		$prop->setAccessible( true );
+		$prop->setValue( null, null );
 	}
 
 	// ========== handle_update_callback：個人 / 公司 / 捐贈 ==========

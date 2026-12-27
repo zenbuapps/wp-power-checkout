@@ -8,6 +8,7 @@ import { describe, it } from 'node:test'
 
 import {
 	getInvoiceFieldError,
+	getInvoiceFormError,
 	toInvoicePayload,
 	type TInvoiceField,
 	type TInvoiceFormValues,
@@ -203,4 +204,56 @@ describe('送出資料整理', () => {
 		assert.equal(payload.carrier, '')
 		assert.equal(payload.moica, 'AB12345678901234')
 	})
+})
+
+describe('整張表單的第一個錯誤（區塊結帳）', () => {
+	const error = (patch: Partial<TInvoiceFormValues>) =>
+		getInvoiceFormError(form(patch))
+
+	it('多家服務還沒選時先要求選服務', () => {
+		assert.equal(error({ provider: '', invoiceType: 'company' }), '請選擇發票服務')
+	})
+
+	it('沒有發票種類', () => {
+		assert.equal(error({}), '請選擇發票種類')
+	})
+
+	it('公司：依畫面順序先公司名稱、再統一編號', () => {
+		assert.equal(error({ invoiceType: 'company' }), '請填寫公司名稱')
+		assert.equal(
+			error({ invoiceType: 'company', companyName: '測試公司' }),
+			'請填寫統一編號',
+		)
+	})
+
+	for (const provider of ['amego', 'ecpay', 'ezpay', 'paynow_invoice']) {
+		it(`${provider}：填好時沒有錯誤，格式錯誤時回原因`, () => {
+			assert.equal(
+				error({ provider, invoiceType: 'individual', individual: 'cloud' }),
+				'',
+			)
+			assert.match(
+				error({
+					provider,
+					invoiceType: 'individual',
+					individual: 'barcode',
+					carrier: 'ABC',
+				}),
+				/手機條碼格式不正確/,
+			)
+			assert.match(
+				error({ provider, invoiceType: 'donate', donateCode: '1' }),
+				/捐贈碼需為/,
+			)
+			assert.equal(
+				error({
+					provider,
+					invoiceType: 'individual',
+					individual: 'moica',
+					moica: 'AB12345678901234',
+				}) === '',
+				provider !== 'amego',
+			)
+		})
+	}
 })
