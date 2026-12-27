@@ -6,31 +6,22 @@
  * 對應 classic 結帳發票表單（InvoiceApp/Steps）的語意：個人 / 公司統編 / 載具（手機條碼 /
  * 自然人憑證）/ 捐贈碼。
  *
- * cart/session 級串接（後端 BlocksInvoiceIntegration 已就緒）：block 結帳在「下單前」無正式訂單，
- * 故走 cart 級暫存：
- *   - 顧客填寫 → extensionCartUpdate({ namespace: 'pc_invoice', data })，後端
- *     handle_update_callback 以 InvoiceParamsValidator sanitize + validate 後暫存 WC session。
- *   - cart.extensions['pc_invoice'] 同步已填發票參數（後端 ExtendSchema 注入），刷新頁面 / 重整 cart
- *     仍保留已填值。
- *   - 下單時 woocommerce_store_api_checkout_order_processed 把 session 發票參數搬進 order meta
- *     （與 classic 同一個 `_pc_issue_invoice_params` key），下游開立發票邏輯零改動沿用。
- *
- * @see inc/classes/Domains/Invoice/Shared/Services/BlocksInvoiceIntegration.php（後端串接）
- * @see js/src/external/InvoiceApp/Steps/index.vue（classic 對照）
- * @see .claude/rules/react-blocks.rule.md（WP/WC window globals、不加 npm dep）
+ * 原則：下單時畫面上是什麼，訂單就用什麼。
+ *   - 每次變更都寫進結帳 store 的 extensionData['pc_invoice']，隨下單請求送出；後端
+ *     handle_checkout_request 驗證後寫進訂單，格式錯誤回 400 擋下。
+ *   - 格式錯誤同時登記到 wc/store/validation，按「下單」時 WooCommerce 會擋下並顯示原因。
+ *   - 重新整理後的還原靠瀏覽器分頁的 sessionStorage，下單完成就清除；顧客動過表單後，伺服器回應
+ *     不再蓋回畫面。編輯過程刻意不呼叫 extensionCartUpdate：每次回應都會讓 WooCommerce 在 1.5 秒後
+ *     補送地址，顧客這段時間按「下單」會沒有反應。
  */
 
-import {
-	ExperimentalOrderMeta,
-	extensionCartUpdate,
-} from '@woocommerce/blocks-checkout'
+import { ExperimentalOrderMeta } from '@woocommerce/blocks-checkout'
 import { getSetting } from '@woocommerce/settings'
-import { useSelect } from '@wordpress/data'
+import { useDispatch, useSelect } from '@wordpress/data'
 import {
 	createElement,
 	useState,
 	useEffect,
-	useCallback,
 	Fragment,
 } from '@wordpress/element'
 import { decodeEntities } from '@wordpress/html-entities'
@@ -39,6 +30,12 @@ import { registerPlugin } from '@wordpress/plugins'
 
 /** 本外掛發票在 WC Block / Store API 的 namespace（對齊後端 BlocksInvoiceIntegration::NAMESPACE） */
 const NAMESPACE = 'pc_invoice'
+
+/** 登記在 wc/store/validation 的錯誤 id */
+const ERROR_ID = 'pc-invoice-form'
+
+/** 表單草稿在 sessionStorage 的 key */
+const DRAFT_KEY = 'pc_invoice_draft'
 
 /** Blocks 表單支援選擇的發票服務（amego / ecpay） */
 type TProvider = { id: string; title: string }
@@ -153,42 +150,74 @@ const validateForm = (form: TInvoiceForm): string => {
 	return __('請選擇發票類型', 'power_checkout')
 }
 
+/** 後端暫存的資料 → 表單（只取已知欄位；服務商已停用時改用預設） */
+const toForm = (stored: Partial<TInvoiceForm>): TInvoiceForm => {
+	const form = { ...EMPTY_FORM }
+	;(Object.keys(EMPTY_FORM) as (keyof TInvoiceForm)[]).forEach((key) => {
+		const value = stored[key]
+		if (typeof value === 'string') {
+			;(form as Record<string, string>)[key] = value
+		}
+	})
+	if (!providers.some((p) => p.id === form.provider)) {
+		form.provider = EMPTY_FORM.provider
+	}
+	return form
+}
+
+type TDraft = { enabled: boolean; form: TInvoiceForm }
+
+/** 讀回這個分頁的草稿（瀏覽器停用儲存空間或內容損毀時當作沒有） */
+const readDraft = (): TDraft | null => {
+	try {
+		const draft = JSON.parse(window.sessionStorage.getItem(DRAFT_KEY) ?? 'null')
+		return draft && typeof draft === 'object'
+			? { enabled: draft.enabled === true, form: toForm(draft.form ?? {}) }
+			: null
+	} catch {
+		return null
+	}
+}
+
+/** 顧客動過的表單（模組層級：版面切換讓元件重新掛載時不會遺失）；null = 還沒動過 */
+let touched: TDraft | null = readDraft()
+
 /**
- * 把已驗證的發票參數推到 Store API（後端暫存 session）
+ * 記住顧客動過的表單
  *
- * @param form 表單值
+ * @param draft 目前的表單；null = 清除
  */
-const pushToCart = async (form: TInvoiceForm): Promise<void> => {
+const rememberDraft = (draft: TDraft | null): void => {
+	touched = draft
 	try {
-		await extensionCartUpdate({
-			namespace: NAMESPACE,
-			data: { ...form },
-		})
+		if (draft) {
+			window.sessionStorage.setItem(DRAFT_KEY, JSON.stringify(draft))
+		} else {
+			window.sessionStorage.removeItem(DRAFT_KEY)
+		}
 	} catch {
-		// 暫存失敗不阻塞結帳；下單前最後一次 onBlur / 再填寫會重試
+		// 無法使用 sessionStorage：只影響重新整理後的還原
 	}
 }
 
-/** 清除後端暫存（取消開立發票） */
-const clearCart = async (): Promise<void> => {
-	try {
-		await extensionCartUpdate({ namespace: NAMESPACE, data: { clear: '1' } })
-	} catch {
-		// 清除失敗不阻塞結帳
-	}
-}
-
-/** 小工具：產生受控 input */
+/**
+ * 小工具：產生受控 input
+ *
+ * 有錯的欄位一律加上 has-error：按「下單」被擋時，WooCommerce 會捲動並把焦點放到這個欄位；
+ * 紅框等 isErrorShown 才出現。
+ */
 const field = (
 	label: string,
 	value: string,
 	onChange: (v: string) => void,
-	placeholder = ''
+	placeholder = '',
+	hasError = false,
+	isErrorShown = false
 ): unknown =>
 	createElement(
 		'label',
 		{
-			className: 'pc-invoice-field',
+			className: hasError ? 'pc-invoice-field has-error' : 'pc-invoice-field',
 			style: { display: 'block', marginTop: '8px' },
 		},
 		createElement(
@@ -201,60 +230,120 @@ const field = (
 			className: 'wc-block-components-text-input',
 			value,
 			placeholder,
+			'aria-invalid': hasError && isErrorShown,
 			onChange: (e: { target: { value: string } }) => onChange(e.target.value),
 			style: {
 				width: '100%',
 				padding: '8px',
 				borderRadius: '6px',
-				border: '1px solid #ddd',
+				border: `1px solid ${hasError && isErrorShown ? '#cc1818' : '#ddd'}`,
 			},
 		})
 	)
 
 /** 發票表單主元件（render 進 ExperimentalOrderMeta slot） */
 const InvoiceForm = (): unknown => {
-	const [enabled, setEnabled] = useState(false)
-	const [form, setForm] = useState<TInvoiceForm>(EMPTY_FORM)
-	const [notice, setNotice] = useState('')
+	const [enabled, setEnabled] = useState(touched?.enabled ?? false)
+	const [form, setForm] = useState<TInvoiceForm>(touched?.form ?? EMPTY_FORM)
 
-	// 訂閱 cart extensions：恢復已暫存的發票參數（刷新 / 重整 cart）
+	// 離開欄位或按過下單才顯示錯誤，剛切換類型、還沒輸入時不顯示
+	const [isErrorShown, setIsErrorShown] = useState(false)
+
+	const checkoutActions = useDispatch('wc/store/checkout')
+	const validationActions = useDispatch('wc/store/validation')
+
 	const stored = useSelect((select) => {
-		const store = select('wc/store/cart')
-		const cartData = store?.getCartData?.() ?? {}
+		const cartData = select('wc/store/cart')?.getCartData?.() ?? {}
 		return readStoredForm(cartData.extensions)
 	}, [])
 
-	// 後端已有暫存（刷新 / 重整 cart）→ 恢復表單並打開開關。
-	// 依 stored 的關鍵欄位為 deps，cart extensions 更新後同步表單狀態。
+	const isComplete: boolean = useSelect(
+		(select) => select('wc/store/checkout')?.isComplete?.() ?? false,
+		[]
+	)
+
+	// 按「下單」時 WooCommerce 會把所有隱藏的錯誤改為顯示
+	const isBlocked: boolean = useSelect(
+		(select) =>
+			select('wc/store/validation')?.getValidationError?.(ERROR_ID)?.hidden ===
+			false,
+		[]
+	)
+
+	const isActive = enabled && providers.length > 0
+	const error = isActive ? validateForm(form) : ''
+
+	// 還原已暫存的內容；顧客動過表單後以畫面為準，不再被伺服器回應蓋掉
 	useEffect(() => {
-		if (stored) {
+		if (stored && !touched) {
 			setEnabled(true)
-			setForm((prev) => ({ ...prev, ...stored }))
+			setForm(toForm(stored))
 		}
-	}, [stored?.invoiceType, stored?.companyId, stored?.carrier])
+	}, [
+		stored?.provider,
+		stored?.invoiceType,
+		stored?.individual,
+		stored?.carrier,
+		stored?.moica,
+		stored?.companyId,
+		stored?.companyName,
+		stored?.donateCode,
+	])
 
-	const update = useCallback((patch: Partial<TInvoiceForm>) => {
-		setForm((prev) => ({ ...prev, ...patch }))
-	}, [])
-
-	/** 失焦 / 變更時：驗證通過才推到後端暫存 */
-	const commit = useCallback((next: TInvoiceForm) => {
-		const err = validateForm(next)
-		setNotice(err)
-		if (!err) {
-			void pushToCart(next)
+	// 畫面內容隨下單請求送出
+	useEffect(() => {
+		if (!providers.length) {
+			return
 		}
-	}, [])
+		const setExtensionData =
+			checkoutActions?.setExtensionData ??
+			checkoutActions?.__internalSetExtensionData
+		setExtensionData?.(NAMESPACE, { ...form, clear: enabled ? '' : '1' })
+	}, [enabled, form])
+
+	// 有錯誤就擋下單
+	useEffect(() => {
+		if (error) {
+			validationActions?.setValidationErrors?.({
+				[ERROR_ID]: { message: error, hidden: !isErrorShown },
+			})
+		} else {
+			validationActions?.clearValidationError?.(ERROR_ID)
+		}
+	}, [error, isErrorShown])
+	useEffect(() => () => validationActions?.clearValidationError?.(ERROR_ID), [])
+
+	// 按下單被擋：顯示原因
+	useEffect(() => {
+		if (isBlocked) {
+			setIsErrorShown(true)
+		}
+	}, [isBlocked])
+
+	// 訂單成立：清掉草稿，下一張訂單重新填
+	useEffect(() => {
+		if (isComplete) {
+			rememberDraft(null)
+		}
+	}, [isComplete])
+
+	const update = (patch: Partial<TInvoiceForm>): void => {
+		const next = { ...form, ...patch }
+		rememberDraft({ enabled, form: next })
+		setForm(next)
+	}
+
+	/** 切換類型 / 載具 / 服務商：新欄位還沒輸入，先不顯示錯誤 */
+	const change = (patch: Partial<TInvoiceForm>): void => {
+		setIsErrorShown(false)
+		update(patch)
+	}
 
 	/** 切換「開立電子發票」開關 */
 	const toggleEnabled = (checked: boolean): void => {
+		rememberDraft({ enabled: checked, form })
+		setIsErrorShown(false)
 		setEnabled(checked)
-		if (!checked) {
-			setNotice('')
-			void clearCart()
-		} else {
-			commit(form)
-		}
 	}
 
 	if (!providers.length && !checkoutDefaults.length) {
@@ -281,8 +370,8 @@ const InvoiceForm = (): unknown => {
 					onChange: (e: { target: { checked: boolean } }) =>
 						toggleEnabled(e.target.checked),
 				}),
-				__('開立電子發票', 'power_checkout'),
-			),
+				__('開立電子發票', 'power_checkout')
+			)
 		)
 	}
 
@@ -301,11 +390,11 @@ const InvoiceForm = (): unknown => {
 				},
 				__(
 					'若未填寫，符合商家的開立條件時，將依下列方式開立：',
-					'power_checkout',
+					'power_checkout'
 				),
 				checkoutDefaults.join('；'),
-				__('。', 'power_checkout'),
-			),
+				__('。', 'power_checkout')
+			)
 		)
 	}
 
@@ -335,9 +424,7 @@ const InvoiceForm = (): unknown => {
 						{
 							value: form.provider,
 							onChange: (e: { target: { value: string } }) => {
-								const next = { ...form, provider: e.target.value }
-								update({ provider: e.target.value })
-								commit(next)
+								change({ provider: e.target.value })
 							},
 							style: { width: '100%', padding: '8px', borderRadius: '6px' },
 						},
@@ -374,14 +461,9 @@ const InvoiceForm = (): unknown => {
 					{
 						value: form.invoiceType,
 						onChange: (e: { target: { value: string } }) => {
-							const next = {
-								...form,
-								invoiceType: e.target.value as TInvoiceForm['invoiceType'],
-							}
-							update({
+							change({
 								invoiceType: e.target.value as TInvoiceForm['invoiceType'],
 							})
-							commit(next)
 						},
 						style: { width: '100%', padding: '8px', borderRadius: '6px' },
 					},
@@ -426,14 +508,9 @@ const InvoiceForm = (): unknown => {
 						{
 							value: form.individual,
 							onChange: (e: { target: { value: string } }) => {
-								const next = {
-									...form,
-									individual: e.target.value as TInvoiceForm['individual'],
-								}
-								update({
+								change({
 									individual: e.target.value as TInvoiceForm['individual'],
 								})
-								commit(next)
 							},
 							style: { width: '100%', padding: '8px', borderRadius: '6px' },
 						},
@@ -465,7 +542,9 @@ const InvoiceForm = (): unknown => {
 							__('手機條碼載具', 'power_checkout'),
 							form.carrier,
 							(v) => update({ carrier: v }),
-							'/ABC+123'
+							'/ABC+123',
+							!!error,
+							isErrorShown
 						)
 					)
 				)
@@ -481,7 +560,9 @@ const InvoiceForm = (): unknown => {
 							(v) => update({ moica: v }),
 							form.provider === 'amego'
 								? 'TP12345678901234'
-								: 'AB12345678901234'
+								: 'AB12345678901234',
+							!!error,
+							isErrorShown
 						)
 					)
 				)
@@ -490,15 +571,26 @@ const InvoiceForm = (): unknown => {
 
 		// 公司：統編 + 公司名稱
 		if (form.invoiceType === 'company') {
+			const isCompanyIdValid = COMPANY_ID_PATTERN.test(form.companyId)
 			children.push(
 				createElement(
 					Fragment,
 					{ key: 'company' },
-					field(__('統一編號', 'power_checkout'), form.companyId, (v) =>
-						update({ companyId: v })
+					field(
+						__('統一編號', 'power_checkout'),
+						form.companyId,
+						(v) => update({ companyId: v }),
+						'',
+						!isCompanyIdValid,
+						isErrorShown
 					),
-					field(__('公司名稱', 'power_checkout'), form.companyName, (v) =>
-						update({ companyName: v })
+					field(
+						__('公司名稱', 'power_checkout'),
+						form.companyName,
+						(v) => update({ companyName: v }),
+						'',
+						isCompanyIdValid && !!error,
+						isErrorShown
 					)
 				)
 			)
@@ -510,34 +602,19 @@ const InvoiceForm = (): unknown => {
 				createElement(
 					Fragment,
 					{ key: 'donate' },
-					field(__('愛心碼 / 捐贈碼', 'power_checkout'), form.donateCode, (v) =>
-						update({ donateCode: v })
+					field(
+						__('愛心碼 / 捐贈碼', 'power_checkout'),
+						form.donateCode,
+						(v) => update({ donateCode: v }),
+						'',
+						!!error,
+						isErrorShown
 					)
 				)
 			)
 		}
 
-		// 套用按鈕（onBlur 之外的明確提交點）
-		children.push(
-			createElement(
-				'button',
-				{
-					key: 'apply',
-					type: 'button',
-					className: 'wc-block-components-button',
-					onClick: () => commit(form),
-					style: {
-						marginTop: '12px',
-						padding: '8px 16px',
-						borderRadius: '8px',
-						cursor: 'pointer',
-					},
-				},
-				__('套用發票資訊', 'power_checkout')
-			)
-		)
-
-		if (notice) {
+		if (error && isErrorShown) {
 			children.push(
 				createElement(
 					'div',
@@ -546,7 +623,7 @@ const InvoiceForm = (): unknown => {
 						role: 'alert',
 						style: { marginTop: '8px', fontSize: '13px', color: '#cc1818' },
 					},
-					notice
+					error
 				)
 			)
 		}
@@ -556,6 +633,13 @@ const InvoiceForm = (): unknown => {
 		'div',
 		{
 			className: 'pc-invoice-form',
+
+			// 離開文字欄位後才提示格式錯誤（React 的 onBlur 會冒泡）
+			onBlur: (e: { target: { type?: string } }) => {
+				if (e.target.type === 'text') {
+					setIsErrorShown(true)
+				}
+			},
 			style: {
 				marginTop: '16px',
 				padding: '16px',
