@@ -251,9 +251,8 @@ final class PayuniUppGateway extends AbstractPaymentGateway implements IGateway 
 
 		$meta_keys = new PayuniMetaKeys( $order );
 
-		$payment_info = $meta_keys->get_payment_info();
-		if ( $payment_info ) {
-			echo WP::array_to_html( $payment_info, [ 'title' => 'PAYUNi 繳費資訊' ] );
+		if ( $meta_keys->get_payment_info() ) {
+			echo PaymentInfoView::get_admin_html( $order, \__( 'PAYUNi 繳費資訊', 'power_checkout' ) ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- 內容已逐欄 escape
 		}
 
 		$payment_detail = $meta_keys->get_payment_detail();
