@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace J7\PowerCheckout\Domains\Payment\TcatPay\Shared\Helpers;
 
-use J7\PowerCheckout\Domains\Payment\TcatPay\Services\TcatPayGateway;
-
 /**
  * 黑貓PAY 訂單 meta（HPOS-aware：一律 $order->get_meta / update_meta_data）
  *
@@ -16,6 +14,7 @@ use J7\PowerCheckout\Domains\Payment\TcatPay\Services\TcatPayGateway;
  * | `_pc_tcat_pay_method` | 子方式 credit / cvs_ibon / atm |
  * | `_pc_tcat_pay_charge_amount` | 送平台的金額快照（元，整數）；金額守衛與退款 order_amount 依據 |
  * | `_pc_tcat_pay_payment_url` | COCS 刷卡短網址 |
+ * | `_pc_tcat_pay_payment_url_at` | 顧客前往刷卡頁的時間；改用別家付款最多等 30 分鐘，由此起算 |
  * | `_pc_tcat_pay_payment_info` | CVS / ATM 取號資訊（ibon_code / virtual_account / expire_date…） |
  * | `_pc_tcat_pay_payment_detail` | 平台查詢確認已付款時的查詢結果 |
  * | `_pc_tcat_pay_processed_status` | 冪等：已處理的 `"{cust_order_no}:{status}"` |
@@ -29,6 +28,7 @@ final class TcatPayMetaKeys {
 	public const METHOD_KEY             = '_pc_tcat_pay_method';
 	public const CHARGE_AMOUNT_KEY      = '_pc_tcat_pay_charge_amount';
 	public const PAYMENT_URL_KEY        = '_pc_tcat_pay_payment_url';
+	public const PAYMENT_URL_AT_KEY     = '_pc_tcat_pay_payment_url_at';
 	public const PAYMENT_INFO_KEY       = '_pc_tcat_pay_payment_info';
 	public const PAYMENT_DETAIL_KEY     = '_pc_tcat_pay_payment_detail';
 	public const PROCESSED_STATUS_KEY   = '_pc_tcat_pay_processed_status';
@@ -59,7 +59,22 @@ final class TcatPayMetaKeys {
 			$this->order->add_meta_data( self::TRADE_NO_HISTORY_KEY, $trade_no );
 		}
 		$this->order->update_meta_data( self::CHARGE_AMOUNT_KEY, (string) $amount );
+		$this->order->delete_meta_data( self::PAYMENT_URL_KEY ); // 上一次的刷卡頁；建單失敗時才不會誤以為這次已開啟刷卡頁
+		$this->order->delete_meta_data( self::PAYMENT_URL_AT_KEY );
 		$this->order->save();
+	}
+
+	/**
+	 * 實際收款的是先前的付款嘗試：把目前編號改成它，之後的查詢與退款才會對到
+	 *
+	 * @param string $trade_no 交易編號
+	 * @return void
+	 */
+	public function settle_trade_no( string $trade_no ): void {
+		if ( $trade_no !== $this->get_trade_no() && $this->owns_trade_no( $trade_no ) ) {
+			$this->order->update_meta_data( self::TRADE_NO_KEY, $trade_no );
+			$this->order->save();
+		}
 	}
 
 	/** @return string 目前交易編號 */
@@ -111,17 +126,37 @@ final class TcatPayMetaKeys {
 		return \is_numeric( $value ) ? (int) $value : (int) \round( (float) $this->order->get_total() );
 	}
 
+	/**
+	 * 改成平台上的實際金額（收款金額與訂單不符時）
+	 *
+	 * @param int $amount 金額（元）
+	 * @return void
+	 */
+	public function update_charge_amount( int $amount ): void {
+		$this->order->update_meta_data( self::CHARGE_AMOUNT_KEY, (string) $amount );
+		$this->order->save();
+	}
+
 	/** @return string COCS 刷卡短網址 */
 	public function get_payment_url(): string {
 		return self::to_string( $this->order->get_meta( self::PAYMENT_URL_KEY ) );
 	}
 
+	/** @return int 目前這筆前往刷卡頁的時間（0 = 舊版建立的訂單，沒有記錄） */
+	public function get_payment_url_at(): int {
+		$value = $this->order->get_meta( self::PAYMENT_URL_AT_KEY );
+		return \is_numeric( $value ) ? (int) $value : 0;
+	}
+
 	/**
+	 * 取得刷卡網址（隨即把顧客導向刷卡頁，因此同時記下時間）
+	 *
 	 * @param string $url 刷卡短網址
 	 * @return void
 	 */
 	public function update_payment_url( string $url ): void {
 		$this->order->update_meta_data( self::PAYMENT_URL_KEY, $url );
+		$this->order->update_meta_data( self::PAYMENT_URL_AT_KEY, (string) \time() );
 		$this->order->save();
 	}
 
@@ -242,11 +277,8 @@ final class TcatPayMetaKeys {
 			return null;
 		}
 
-		$order = \reset( $orders );
-		if ( TcatPayGateway::ID !== $order->get_payment_method() ) {
-			return null;
-		}
-		return $order;
+		// 不比對訂單目前的付款方式：顧客送出後可能又改選別家，款項仍要認得（編號由我方寫入，入帳前還會向平台查詢）
+		return \reset( $orders );
 	}
 
 	/**

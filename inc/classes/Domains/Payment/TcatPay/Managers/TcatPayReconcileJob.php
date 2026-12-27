@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace J7\PowerCheckout\Domains\Payment\TcatPay\Managers;
 
+use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentWindow;
 use J7\PowerCheckout\Domains\Payment\TcatPay\DTOs\TcatPaySettingsDTO;
 use J7\PowerCheckout\Domains\Payment\TcatPay\Http\TcatPayApiClient;
 use J7\PowerCheckout\Domains\Payment\TcatPay\Services\TcatPayGateway;
@@ -104,22 +105,32 @@ final class TcatPayReconcileJob {
 		$is_cvs   = null !== $method && $method->is_cvs();
 		$round    = $meta->get_reconcile_round();
 
+		// 先算一次失敗並排好下一次，再查詢與入帳：中途被中斷或入帳失敗時，仍有下一次會接手
+		$failures = $meta->get_reconcile_failures() + 1;
+		$meta->update_reconcile_state( $round, $failures );
+		if ( $failures < self::MAX_FAILURES ) {
+			self::enqueue( $order_id, self::RETRY_DELAY );
+		}
+
 		try {
-			$query = ( new TcatPayApiClient( TcatPaySettingsDTO::instance() ) )->collect(
+			$query   = ( new TcatPayApiClient( TcatPaySettingsDTO::instance() ) )->collect(
 				$is_cvs ? TcatPayApiClient::CMD_CVS_ORDER_QUERY : TcatPayApiClient::CMD_COCS_ORDER_QUERY,
 				[ 'cust_order_no' => $trade_no ]
 			);
+			$is_paid = StatusManager::is_platform_paid( $query, $is_cvs );
+			if ( $is_paid ) {
+				// 已收款：認列或金額不符（只留 note），兩者都不再排程
+				( new StatusManager( $order ) )->settle_paid( $query, $trade_no, "{$trade_no}:RECONCILE", null, \__( '自動補單', 'power_checkout' ) );
+			}
 		} catch ( \Throwable $e ) {
-			self::handle_failure( $order, $meta, $round, $e );
+			self::handle_failure( $order, $failures, $e );
 			return;
 		}
 
 		++$round;
 		$meta->update_reconcile_state( $round, 0 );
-
-		if ( StatusManager::is_platform_paid( $query, $is_cvs ) ) {
-			// 已收款：認列或金額不符（只留 note），兩者都不再排程
-			( new StatusManager( $order ) )->settle_paid( $query, $trade_no, "{$trade_no}:RECONCILE", null, \__( '自動補單', 'power_checkout' ) );
+		self::unschedule( $order_id );
+		if ( $is_paid ) {
 			return;
 		}
 
@@ -147,25 +158,21 @@ final class TcatPayReconcileJob {
 	 * @return bool
 	 */
 	public static function should_reconcile( \WC_Order $order ): bool {
-		return TcatPayGateway::ID === $order->get_payment_method()
+		return ( TcatPayGateway::ID === $order->get_payment_method() || [] !== PendingPaymentWindow::get_unresolved( $order, TcatPayGateway::ID ) )
 		&& ! $order->is_paid()
 		&& $order->has_status( [ 'pending', 'failed', 'on-hold' ] )
 		&& '' !== ( new TcatPayMetaKeys( $order ) )->get_trade_no();
 	}
 
 	/**
-	 * 查詢失敗：未達上限 → +RETRY_DELAY 重試（不消耗輪次）；達上限 → note 放棄
+	 * 查詢或入帳失敗：未達上限 → 由 run() 先排好的 +RETRY_DELAY 重試（不消耗輪次）；達上限 → note 放棄
 	 *
-	 * @param \WC_Order       $order 訂單
-	 * @param TcatPayMetaKeys $meta  meta
-	 * @param int             $round 目前輪次
-	 * @param \Throwable      $error 錯誤
+	 * @param \WC_Order  $order    訂單
+	 * @param int        $failures 連續失敗次數（含這次）
+	 * @param \Throwable $error    錯誤
 	 * @return void
 	 */
-	private static function handle_failure( \WC_Order $order, TcatPayMetaKeys $meta, int $round, \Throwable $error ): void {
-		$failures = $meta->get_reconcile_failures() + 1;
-		$meta->update_reconcile_state( $round, $failures );
-
+	private static function handle_failure( \WC_Order $order, int $failures, \Throwable $error ): void {
 		Plugin::logger(
 			'黑貓PAY 自動補單查詢失敗',
 			'warning',
@@ -177,7 +184,6 @@ final class TcatPayReconcileJob {
 		);
 
 		if ( $failures < self::MAX_FAILURES ) {
-			self::enqueue( $order->get_id(), self::RETRY_DELAY );
 			return;
 		}
 
@@ -245,9 +251,20 @@ final class TcatPayReconcileJob {
 		if ( ! \function_exists( 'as_schedule_single_action' ) || ! \function_exists( 'as_unschedule_all_actions' ) ) {
 			return;
 		}
-		$args = [ 'order_id' => $order_id ];
-		\as_unschedule_all_actions( self::HOOK, $args, self::GROUP );
-		\as_schedule_single_action( \time() + $delay, self::HOOK, $args, self::GROUP );
+		self::unschedule( $order_id );
+		\as_schedule_single_action( \time() + $delay, self::HOOK, [ 'order_id' => $order_id ], self::GROUP );
+	}
+
+	/**
+	 * 清掉這張訂單等待中的任務
+	 *
+	 * @param int $order_id 訂單 ID
+	 * @return void
+	 */
+	private static function unschedule( int $order_id ): void {
+		if ( \function_exists( 'as_unschedule_all_actions' ) ) {
+			\as_unschedule_all_actions( self::HOOK, [ 'order_id' => $order_id ], self::GROUP );
+		}
 	}
 
 	/**
