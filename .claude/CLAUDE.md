@@ -864,6 +864,19 @@ Citizen certificate (`moica`): MOF format is 2 uppercase letters + 14 digits; **
 - `pc_issued_data` of company invoices carries `api=b2c` + `tax_type`; void / allowance follow it. Company data without the mark (old versions) still uses the B2B endpoints. Mixed-tax (`9`) invoices cannot get an automatic allowance (`VALIDATION`)
 - `CustomerPhone` (all invoice types) accepts only 1–20 digits; `-` / `()` / full-width digits / extensions are rejected with `2001009` (spaces and `+` are ignored by ECPay). `IssueParams::normalize_phone()` cleans the value at send time only (order phone untouched, country code kept as digits, extension dropped); an unusable phone is sent as `''` so the invoice still goes out by Email; neither phone nor Email → `VALIDATION`, no API request
 
+### Phone rules differ per ECPay API (`Shared\Utils\PhoneNumber`)
+
+`PhoneNumber` only cleans strings (`strip()` keeps the country code, `to_local()` turns 886 into a leading 0, `to_tw_mobile()` = `09` + 8 digits or `''`); each caller validates its own field. Orders / settings are never modified, and values the API already accepts are sent unchanged:
+
+| Field | Rule (docs + stage) | Unusable value |
+|---|---|---|
+| Invoice `CustomerPhone` | 1–20 digits, country code kept | sent as `''` |
+| Charity receipt `CellPhone` (DonorType 1) | ≤ 10 digits; required | not sent to ECPay, reason in order note (`ReceiptIssueParams::check_phone()`) |
+| Charity receipt `Phone` (DonorType 2) | ≤ 15 characters, format not checked; required | same |
+| CVS return `SenderPhone` (setting `sender_phone`) | `09` + 8 digits; HILIFE required, FAMI / UNIMART optional | HILIFE → exception before the API call; others → field omitted + order note |
+
+`js/src/utils/tw-phone.ts` mirrors `to_tw_mobile()` for the non-blocking hint on the ECPay logistics settings page.
+
 ## Item Tax Type (`invoice_tax`, shared by all invoice providers)
 
 Virtual provider id `invoice_tax` (no provider class, not in the container): option `woocommerce_invoice_tax_settings`, `GET/POST /settings/invoice_tax` (special case in `SettingApiService`, per-key validation), Vue route `/invoices/tax`「商品課稅別」(entry on the invoice list). **Default `no` for both existing and new sites.**

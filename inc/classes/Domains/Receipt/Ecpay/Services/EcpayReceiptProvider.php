@@ -76,8 +76,8 @@ final class EcpayReceiptProvider extends BaseService implements IReceiptService 
 			$settings = EcpayReceiptSettingsDTO::instance();
 			$params   = ReceiptIssueParams::from_order( $order, $settings );
 
-			// 政治獻金金額上限防呆（送出前驗證，違規不靜默截斷）
-			$violation = $params->check_amount_limit();
+			// 政治獻金金額上限、公益收據電話（送出前驗證，違規不靜默截斷）
+			$violation = $params->check_amount_limit() ?? $params->check_phone();
 			if (null !== $violation) {
 				self::logger( "開立收據前驗證失敗 #{$order->get_id()}： {$violation}", 'error', [], 0, $order );
 				return [];

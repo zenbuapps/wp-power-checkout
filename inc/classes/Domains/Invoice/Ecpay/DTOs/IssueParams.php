@@ -32,6 +32,7 @@ use J7\PowerCheckout\Domains\Invoice\Shared\Enums\EIndividual;
 use J7\PowerCheckout\Domains\Invoice\Shared\Enums\EInvoiceType;
 use J7\PowerCheckout\Domains\Invoice\Shared\Helpers\MetaKeys;
 use J7\PowerCheckout\Shared\Utils\OrderUtils;
+use J7\PowerCheckout\Shared\Utils\PhoneNumber;
 use J7\PowerCheckout\Shared\Utils\StrHelper;
 use J7\WpUtils\Classes\DTO;
 
@@ -366,12 +367,7 @@ final class IssueParams extends DTO {
 	 * @return string
 	 */
 	private static function normalize_phone( string $phone ): string {
-		$phone = \str_replace( [ '０', '１', '２', '３', '４', '５', '６', '７', '８', '９' ], [ '0', '1', '2', '3', '4', '5', '6', '7', '8', '9' ], $phone );
-		// 分機不是電話號碼的一部分，併進去會變成另一個號碼
-		$phone = (string) \preg_replace( '/(?:[#＃*＊]|ext|x|分機|內線|轉)[\s:：.]*\d*\s*$/iu', '', $phone );
-		// +886 (0)912… 的 (0) 是「國內撥打才加」的提示
-		$phone = (string) \preg_replace( '/^(\s*[+＋][\d\s-]+)[(（]0[)）]/u', '$1', $phone );
-		$phone = (string) \preg_replace( '/[\s\p{Z}\p{Cf}\p{Pd}\x{2212}()（）.．+＋]/u', '', $phone );
+		$phone = PhoneNumber::strip( $phone );
 
 		return 1 === \preg_match( '/^\d{1,20}$/D', $phone ) ? $phone : '';
 	}

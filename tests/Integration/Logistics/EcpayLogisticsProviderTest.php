@@ -73,6 +73,7 @@ final class EcpayLogisticsProviderTest extends TestCase {
 					'c2c_hash_key'     => self::C2C_HASH_KEY,
 					'c2c_hash_iv'      => self::C2C_HASH_IV,
 					'enabled_methods'  => [ 'FAMI', 'UNIMART', 'HILIFE', 'HOME' ],
+					'sender_phone'     => '0912345678',
 					'server_reply_url' => 'https://example.com/wp-json/power-checkout/ecpay/logistics/status-callback',
 					'client_reply_url' => 'https://example.com/wp-json/power-checkout/ecpay/logistics/selection-callback',
 				],
