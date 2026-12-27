@@ -13,6 +13,7 @@ use J7\PowerCheckout\Plugin;
  *
  *  - 只掛 WooCommerce 自動取消前的 filter，且只會把「要取消」改成「先不取消」；手動取消、其他外掛的取消不經過這裡
  *  - WooCommerce 每一輪都會重新詢問，所以期限一過就回到原本的規則，訂單不會永久占住庫存
+ *  - 平台文件寫明「繳費到通知有延遲」的金流，期限過後再多留幾天（GRACE），等最後一刻繳費的通知到
  *  - 沒取號、沒有期限、期限格式無法確認 → 不干預
  *  - 以訂單上所有取號資訊判斷，不只看目前的付款方式：顧客取號後改選刷卡卻沒刷完，手上的號碼在期限前仍可繳
  */
@@ -41,6 +42,18 @@ final class UnexpiredCodeOrderKeeper {
 		],
 	];
 
+	/**
+	 * 期限過後再多留的秒數：meta key => 秒數（沒列出的為 0）
+	 *
+	 * 只有官方文件寫明延遲的才列入。綠界超商條碼「付款結果通知會延遲約 2 天」，多留 3 天；
+	 * AIO 與站內付共用同一個 meta key，所以兩者一致。
+	 *
+	 * @var array<string, int>
+	 */
+	private const GRACE = [
+		'_pc_ecpay_payment_info' => 3 * 86400,
+	];
+
 	/** Register hooks（無條件註冊，gateway 停用後已取號的訂單仍適用） @return void */
 	public static function register_hooks(): void {
 		\add_filter( 'woocommerce_cancel_unpaid_order', [ __CLASS__, 'maybe_keep' ], 20, 2 );
@@ -67,7 +80,7 @@ final class UnexpiredCodeOrderKeeper {
 	}
 
 	/**
-	 * 訂單上是否有還沒到期的繳費號碼
+	 * 訂單上是否有還沒到期（含寬限）的繳費號碼
 	 *
 	 * @param \WC_Order $order 訂單
 	 * @return bool
@@ -82,9 +95,10 @@ final class UnexpiredCodeOrderKeeper {
 			if ( ! \is_array( $info ) ) {
 				continue;
 			}
+			$grace = self::GRACE[ $meta_key ] ?? 0;
 			foreach ( $shapes as [ $group, $code_keys, $expire_keys ] ) {
 				$fields = '' === $group ? $info : ( $info[ $group ] ?? null );
-				if ( \is_array( $fields ) && '' !== self::join( $fields, $code_keys ) && self::is_future( self::parse_expire( self::join( $fields, $expire_keys ) ) ) ) {
+				if ( \is_array( $fields ) && '' !== self::join( $fields, $code_keys ) && self::is_future( self::parse_expire( self::join( $fields, $expire_keys ) ), $grace ) ) {
 					return true;
 				}
 			}
@@ -110,13 +124,14 @@ final class UnexpiredCodeOrderKeeper {
 	}
 
 	/**
-	 * 是否還沒到期
+	 * 是否還沒到期（含寬限）
 	 *
 	 * @param int|null $expire_at 期限 timestamp
+	 * @param int      $grace     寬限秒數
 	 * @return bool
 	 */
-	private static function is_future( ?int $expire_at ): bool {
-		return null !== $expire_at && $expire_at > \time();
+	private static function is_future( ?int $expire_at, int $grace = 0 ): bool {
+		return null !== $expire_at && $expire_at + $grace > \time();
 	}
 
 	/**

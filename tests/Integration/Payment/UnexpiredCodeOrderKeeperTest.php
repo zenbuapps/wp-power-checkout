@@ -278,13 +278,18 @@ final class UnexpiredCodeOrderKeeperTest extends TestCase {
 			$this->assertSame( 'pending', $this->run_auto_cancel( $order ), '未到期不可取消' );
 
 			$order = \wc_get_order( $order->get_id() );
-			self::issue_code( $order, $case, -2 * DAY_IN_SECONDS );
-			$this->assertSame( 'cancelled', $this->run_auto_cancel( $order ), '到期後照原規則取消' );
+			if ( \str_starts_with( $payment_method, 'ecpay_' ) ) {
+				self::issue_code( $order, $case, -2 * DAY_IN_SECONDS );
+				$this->assertSame( 'pending', $this->run_auto_cancel( $order ), '綠界：條碼繳費約兩天後才通知，期限過後 3 天內仍保留' );
+				$order = \wc_get_order( $order->get_id() );
+			}
+			self::issue_code( $order, $case, ( \str_starts_with( $payment_method, 'ecpay_' ) ? -5 : -2 ) * DAY_IN_SECONDS );
+			$this->assertSame( 'cancelled', $this->run_auto_cancel( $order ), '到期（綠界含寬限）後照原規則取消' );
 		}
 	}
 
 	/**
-	 * 只寫日期的期限到當天 23:59:59（台灣時間）為止，與網站時區無關
+	 * 只寫日期的期限到當天 23:59:59（台灣時間）為止，再加綠界 3 天寬限，與網站時區無關
 	 *
 	 * @group edge
 	 */
@@ -300,13 +305,18 @@ final class UnexpiredCodeOrderKeeperTest extends TestCase {
 				);
 			$this->assertSame( 'pending', $this->run_auto_cancel( $order ), $timezone );
 
-			( new EcpayMetaKeys( \wc_get_order( $order->get_id() ) ) )->update_payment_info(
-				[
-					'vAccount'   => '1',
-					'ExpireDate' => self::taipei( - DAY_IN_SECONDS, 'Y/m/d' ),
-				]
-				);
-			$this->assertSame( 'cancelled', $this->run_auto_cancel( $order ), $timezone );
+			foreach ( [
+				3 => 'pending',
+				4 => 'cancelled',
+			] as $days_ago => $expected ) {
+				( new EcpayMetaKeys( \wc_get_order( $order->get_id() ) ) )->update_payment_info(
+					[
+						'vAccount'   => '1',
+						'ExpireDate' => self::taipei( - $days_ago * DAY_IN_SECONDS, 'Y/m/d' ),
+					]
+					);
+				$this->assertSame( $expected, $this->run_auto_cancel( $order ), "{$timezone} 期限 {$days_ago} 天前" );
+			}
 		}
 	}
 
@@ -384,6 +394,8 @@ final class UnexpiredCodeOrderKeeperTest extends TestCase {
 		$order->save();
 		$this->assertSame( 'pending', $this->run_auto_cancel( $order ), '換別家' );
 		self::issue_code( \wc_get_order( $order->get_id() ), 'ecpay_aio_cvs', - DAY_IN_SECONDS );
+		$this->assertSame( 'pending', $this->run_auto_cancel( $order ), '換別家：綠界寬限內' );
+		self::issue_code( \wc_get_order( $order->get_id() ), 'ecpay_aio_cvs', -5 * DAY_IN_SECONDS );
 		$this->assertSame( 'cancelled', $this->run_auto_cancel( $order ), '到期後取消' );
 	}
 
