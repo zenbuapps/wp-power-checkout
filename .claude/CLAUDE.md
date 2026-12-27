@@ -624,6 +624,19 @@ Encryption: same **AES-256-GCM** as UPP (`PayuniCrypto` shared, no third copy); 
 6. All NotifyURL paths (including `\Throwable`) always return HTTP 200
 7. **Changing to another gateway** (`PaynowGateway::get_pending_message()` on filter `power_checkout_pending_payment_message`, blocked by `Payment/Shared/Services/PendingPaymentGuard`): the SDK submits straight to PayNow, so the intent is queried every time. `draft` / `canceled` / code issued but unpaid → allowed; `success` → settled; anything else or a query failure → blocked for at most 30 minutes (`PendingPaymentWindow`, starts when first seen) or until the merchant uses the order action `pc_pending_payment_release`. PayNow has no API to cancel an intent: an old tab can still pay after the switch → the webhook settles an unpaid order and puts the payment method back, or adds one「疑似重複付款」note when the order is already paid. **Paid but wrong amount** → `PendingPaymentWindow::hold()`: payment detail / method / number recorded, order `on-hold` with one note (no time limit, nothing can be paid until the merchant acts); the same payment arriving again changes nothing, unless the merchant made the order total equal → settled. If the merchant sets the order back to pending, the customer may pay again. While on hold, another successful payment only adds「疑似重複付款」 (a held intent is not reused: paying again with PayNow creates a new one)
 
+**Refund result** (`Managers/RefundManager`, `DTOs/RefundResult`, `Shared/Helpers/PaynowErrorMessage`):
+
+- Official response fields (docs `apidoc/payment-intent-refund`) are `result.uuid` / `result.status` / `result.rejectReason` / `createdAt`; the old code read `id` / `type` / `RejectReason`, so a real successful refund was treated as failed. Old names are still accepted (stored details, mocks). Envelope `type=success` alone never means refunded
+- Each WC refund keeps its own PayNow refund: refund meta `_pc_paynow_refund_state` (`sending` / `processing` / `unknown` / `success`), `_pc_paynow_refund_uuid`, `_intent_id`, `_sent_at`, `_previous_status`. `_pc_paynow_refund_detail` stays the latest response only
+- **Failed** only when PayNow says so (4xx, `failed` / `rejected` / validation error) or the request was never sent (cURL 5 / 6 / 7) → `fail_gateway_refund()` with the PayNow reason; `R0xx` codes get the official text. Reasons are stripped of HTML, the PrivateKey and 9+ digit numbers; a non-JSON body is never copied into notes
+- **Undecided** (`processing`, timeout, 5xx, unreadable body): the WC refund is kept, a fully refunded order goes to on-hold (a resent payment notice cannot move it back to processing), and the refund dialog shows the message. While one is `unknown` / `sending`, `process_refund()` refuses any new refund
+- `claim()` registers the refund under `OrderLock::PAYMENT` before the request (two admins clicking at once send only one); HTTP stays outside the lock
+- `R017` / `R037` (docs: the money will / may be refunded, no status given) are **undecided whatever the status or HTTP code says** (`PaynowErrorMessage::is_undecided()`): keep the WC refund, block another refund. In「退款查詢」only an explicit `success` confirms it; anything else stays blocked and tells the merchant to check the PayNow back office and delete the refund record if nothing was refunded
+- Orders with an old「PayNow 退款失敗」note (older versions recorded successful refunds as failed and deleted them): the first new refund checks `GET /refunds` for this order. A possibly successful refund the order does not have, a failed query or an incomplete list → not sent, the message lists time + amount. Order action `pc_paynow_refund_release`「已確認 PayNow 退款，允許再次退款」releases only the refund numbers **that user** was shown (new numbers block again); after a failed query / incomplete list it allows the next send only (consumed in `claim()`, void once a query finds a new refund). A complete list without unrecorded refunds (never a release) → `_pc_paynow_legacy_refund_checked`, not queried again; released orders are queried before every refund. Orders without the note make no extra request
+- `list_refunds()` is strict: `result` not a list, an item without refund number or `paymentIntentId`, or an empty list with `total_count` > 0 → exception = failed query, never「no refunds」(PayNow does not document the list format)
+- A failed WC refund is deleted **inside** the order lock: while a refund is being deleted, WooCommerce returns an empty refund list to other processes
+- 「退款查詢」 queries **every** refund by uuid; refunds without uuid are matched in `GET /refunds` by intent + amount + time (ambiguous → not guessed; not found → nothing changed, merchant checks the back office and may delete the refund record). Confirmed failure removes the WC refund and restores the order status; confirmed success of a held order → refunded. Refunds PayNow has but the order does not are listed with「不要再送一次退款」
+
 Refund support (determined by `PaymentType` in `_pc_paynow_payment_detail`, not frontend):
 
 | Payment Method | API Refund |
@@ -637,7 +650,8 @@ Admin order actions:
 | Action | API |
 |---|---|
 | 補查付款意圖 (`pc_paynow_query_trade`) | `GET /payment-intents/:id` — if status=success + not processing → `StatusManager`補單 (amount guard + idempotency); `pending_review` → stores the ATM / CVS code. The paid method is `payment.paymentMethod` and the number `payment.transactionNo` (the top level has neither); an unknown method is recorded as is, never as CreditCard, and cannot be refunded from the site (order note). Settled orders are not rewritten |
-| 退款查詢 (`pc_paynow_refund_query`) | `GET /payment-intents/:id/refunds/:uuid` — writes back `_pc_paynow_refund_detail` + order note |
+| 退款查詢 (`pc_paynow_refund_query`) | `GET /refunds/:uuid` for every refund (list `GET /refunds` for those without uuid) — see「Refund result」 |
+| 已確認 PayNow 退款，允許再次退款 (`pc_paynow_refund_release`) | none — shown only to a user whose refund was just blocked by an old failure note; see「Refund result」 |
 
 Encryption/auth: **HMAC-SHA256** only; `WebhookVerifier` is standalone (does not reuse `PayuniCrypto` — PayNow 體系 1 has no symmetric encryption); API auth is **Bearer PrivateKey** (not AES envelope). Environment: sandbox `https://sandboxapi.paynow.com.tw` / prod `https://api.paynow.com.tw`.
 
@@ -1069,6 +1083,10 @@ Existing TW display format (`DefaultSetting::modify_tw_address_formats`) stays a
 | `_pc_paynow_secret` | Component SDK secret (`pp_xxx_st_xxx`); stored for frontend SDK rendering; never card number or CVC |
 | `_pc_paynow_payment_detail` | Payment result detail from Webhook decrypted payload (includes `PaymentType` — used for refund routing) |
 | `_pc_paynow_payment_info` | Offline payment pending info (ATM vAccount / convenience store payment code / ExpireDate etc.); written on offline pending phase |
+| `_pc_paynow_refund_state` / `_uuid` / `_intent_id` / `_sent_at` / `_previous_status` | On the WC **refund** object: state and PayNow refund number of that refund (see PayNow「Refund result」) |
+| `_pc_paynow_failed_refund` | PayNow refund numbers confirmed failed (multi-row; their WC refunds are deleted), excluded when matching the refund list |
+| `_pc_paynow_legacy_refund_checked` | `yes`: old「PayNow 退款失敗」notes were checked against PayNow (or the order had none when this version sent its first refund) |
+| `_pc_paynow_legacy_refund_release` | Release of the old-note check: `shown` (per user: what the blocked refund listed), `uuids` (released refund numbers), `once` (one-time release after a failed query) |
 | `_pc_paynow_refund_detail` | Refund result detail; written on successful refund or refund query |
 | `_pc_paynow_logistics_provider_id` | `paynow_logistics`; written by create_shipment |
 | `_pc_paynow_logistics_service_id` | Logistic_serviceID (01=SEVEN/03=FAMI/05=HILIFE/06=TCAT); written at checkout |

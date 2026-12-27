@@ -144,6 +144,12 @@ final class StatusManager {
 			return;
 		}
 
+		// 全額退款結果未定時訂單是保留狀態：付款通知重送不可改回處理中
+		if ( null !== RefundManager::get_unsettled_full_refund( $this->order ) ) {
+			$this->note( 'PayNow 重送付款成功通知：訂單正在等退款結果，不變更狀態' );
+			return;
+		}
+
 		$intent_id  = $this->get_intent_id();
 		$meta_keys  = new PaynowMetaKeys( $this->order );
 		$is_matched = $this->is_amount_matched();
