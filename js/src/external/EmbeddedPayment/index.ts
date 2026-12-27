@@ -139,13 +139,17 @@ export class EmbeddedPaymentPanel {
 		this.showMessage(this.texts.waiting_title, this.texts.waiting)
 	}
 
-	/** 付款元件載入失敗：固定錯誤文字與「重新載入」，不留空的欄位 */
-	showLoadError(): void {
+	/**
+	 * 固定錯誤文字與「重新載入」，不留空的欄位（付款元件載入失敗，或這個付款畫面已不能再送出）
+	 *
+	 * @param text 要顯示的原因；省略時為付款畫面載入失敗
+	 */
+	showLoadError(text = this.texts.load_failed): void {
 		// 已送出或已顯示錯誤（body 已移除）時，SDK 晚到的錯誤不可蓋掉目前畫面
 		if (!this.body.isConnected) {
 			return
 		}
-		const message = this.showMessage(this.texts.title, this.texts.load_failed)
+		const message = this.showMessage(this.texts.title, text)
 		message.classList.add('is-error')
 		message.setAttribute('role', 'alert')
 		message.after(

@@ -40,6 +40,12 @@ const SUBMIT_BUTTON_ID = 'pc-payuni-uni-submit'
 /** 內嵌欄位容器外層包裝 id（本模組建立，承載三個 iframe 容器） */
 const WRAPPER_ID = 'pc-payuni-uni-wrapper'
 
+/** token 到期前幾秒就停止讓顧客送出，留給綁卡與授權的時間 */
+const EXPIRE_MARGIN = 20
+
+const EXPIRED_MESSAGE =
+	'付款畫面已逾時，還沒有付款。請重新載入本頁後再填寫一次信用卡資料。'
+
 /**
  * 確保 SDK 渲染所需的三個固定容器存在（put_card_no / put_card_exp / put_card_cvc）
  *
@@ -106,13 +112,22 @@ const submitPayment = async (
 
 				// V3：前端僅回報「已完成 SDK 綁定」；金額與授權一律後端 merchant_trade 處理
 				trade_result: 'bound',
+				token_id: data.token_id,
+				amount_id: data.amount_id,
 			}),
 		})
 
 		const result = (await resp.json()) as ICreatePaymentResponse
 
 		if (!resp.ok || result.code !== 'success') {
-			ElMessage.error(result.message || '建立付款失敗，請稍後再試或聯繫商家')
+			const message = result.message || '建立付款失敗，請稍後再試或聯繫商家'
+
+			// token 只能用一次：留在原畫面再按一次也付不了，改為提供重新載入
+			if (result.data?.reload) {
+				panel.showLoadError(message)
+				return
+			}
+			ElMessage.error(message)
 			panel.setLoading(false)
 			return
 		}
@@ -131,8 +146,10 @@ const submitPayment = async (
 		panel.showSent()
 	} catch (err) {
 		// 不外洩內部細節（後端已寫 order note / log）
-		ElMessage.error('建立付款時發生錯誤，請稍後再試')
-		panel.setLoading(false)
+		// 請求可能已送達並扣款，不可直接讓顧客再按一次
+		panel.showLoadError(
+			'沒有收到付款結果，請重新載入本頁查看訂單狀態，請勿重複付款。'
+		)
 		console.error('PAYUNi UNi Embed create-payment 失敗', err)
 	}
 }
@@ -144,7 +161,23 @@ const submitPayment = async (
  */
 const startPayuniUniEmbed = async (data: IPayuniUniData): Promise<void> => {
 	const panel = new EmbeddedPaymentPanel(data.panel)
+	if (data.state === 'waiting') {
+		panel.showWaiting()
+		return
+	}
+	if (!data.sdk_token) {
+		panel.showLoadError()
+		return
+	}
 	ensureContainers(data, panel)
+
+	// token 到期後送出一定失敗，提前換成提示，避免顧客填完才發現
+	const expireTimer = window.setTimeout(
+		() => {
+			panel.showLoadError(EXPIRED_MESSAGE)
+		},
+		Math.max(0, Number(data.expires_in) - EXPIRE_MARGIN) * 1000
+	)
 
 	try {
 		await loadScript(data.sdk_url)
@@ -214,6 +247,7 @@ const startPayuniUniEmbed = async (data: IPayuniUniData): Promise<void> => {
 		}
 
 		panel.setLoading(true)
+		window.clearTimeout(expireTimer)
 
 		// V3：getTradeResult 僅取得卡號綁定 TOKEN 結果（不授權）；授權由後端 merchant_trade 完成
 		sdk
@@ -240,8 +274,8 @@ const startPayuniUniEmbed = async (data: IPayuniUniData): Promise<void> => {
 const MountPayuniUniEmbed = (): void => {
 	const data = PAYUNI_UNI_DATA
 
-	// 無資料或無 SDK_TOKEN：非 UNi Embed order-received 頁，不啟動
-	if (!data || !data.sdk_token) {
+	// 無資料：非 UNi Embed order-received 頁，不啟動
+	if (!data) {
 		return
 	}
 	void startPayuniUniEmbed(data)

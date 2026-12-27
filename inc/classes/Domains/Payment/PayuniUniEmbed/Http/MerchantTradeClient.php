@@ -169,6 +169,7 @@ final class MerchantTradeClient {
 				'status'          => 'FAILED',
 				'message'         => self::GENERIC_FAIL_MESSAGE,
 				self::FAILED_FLAG => true,
+				'code'            => 1 === \preg_match( '/ Status=([A-Za-z0-9_]+)/', $e->getMessage(), $matches ) ? $matches[1] : '',
 			];
 		}
 	}
@@ -181,6 +182,21 @@ final class MerchantTradeClient {
 	 */
 	public static function is_failed( array $result ): bool {
 		return ! empty( $result[ self::FAILED_FLAG ] );
+	}
+
+	/**
+	 * PAYUNi 是否明確拒絕了這筆授權（連線逾時、回應無法解析、系統異常都不算，那些情況可能已經扣款）
+	 *
+	 * @param array<string, mixed> $result execute 回傳陣列
+	 * @return bool
+	 */
+	public static function is_rejected( array $result ): bool {
+		if ( ! self::is_failed( $result ) ) {
+			// 免 3D 直接授權的回應：2=付款失敗、3=付款取消
+			return \in_array( (string) ( $result['TradeStatus'] ?? '' ), [ '2', '3' ], true );
+		}
+		$code = (string) ( $result['code'] ?? '' );
+		return '' !== $code && 'UNKNOWN' !== $code && 1 !== \preg_match( '/(00000|04002)$/', $code );
 	}
 
 	/**
