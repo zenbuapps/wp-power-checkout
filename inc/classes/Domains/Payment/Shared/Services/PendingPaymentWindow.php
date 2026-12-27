@@ -32,8 +32,11 @@ final class PendingPaymentWindow {
 	/** @var string 還沒送出就改用別家付款，這個編號不能再送出 */
 	private const STATE_RETIRED = 'retired';
 
-	/** @var string OrderLock 用途；入帳與紀錄共用同一把鎖（舊版 MySQL 同一連線只能持有一把） */
-	public const LOCK_SCOPE = 'pending_payment';
+	/** @var string 平台確認已收款但金額不符，等商家處理；不再查詢，也不再擋 */
+	private const STATE_HELD = 'held';
+
+	/** @var string OrderLock 用途；各家金流、入帳與紀錄都共用同一把鎖 */
+	public const LOCK_SCOPE = OrderLock::PAYMENT;
 
 	/** @var int 每張訂單最多保留幾筆 */
 	private const MAX_RECORDS = 10;
@@ -51,10 +54,11 @@ final class PendingPaymentWindow {
 	 * @param \WC_Order $order   訂單
 	 * @param string    $gateway 金流 ID
 	 * @param string    $ref     付款編號
+	 * @param int       $since   從何時開始等（0 = 現在）
 	 * @return bool 這次才新記錄；false = 已送出過或已停用（要送出付款的呼叫端不可再送）
 	 */
-	public static function open( \WC_Order $order, string $gateway, string $ref ): bool {
-		return self::add( $order, $gateway, $ref, self::STATE_SENT );
+	public static function open( \WC_Order $order, string $gateway, string $ref, int $since = 0 ): bool {
+		return self::add( $order, $gateway, $ref, self::STATE_SENT, $since );
 	}
 
 	/**
@@ -119,6 +123,74 @@ final class PendingPaymentWindow {
 	}
 
 	/**
+	 * 平台確認已收款，但金額與訂單不符：訂單轉保留，等商家處理（請在 settle() 內呼叫）
+	 *
+	 * 保留的訂單不能再付款，所以沒有等待時間的問題。同一筆只處理一次：平台重送或再次查詢時不重複改狀態、寄信與留備註；
+	 * 商家之後把訂單改回等待付款，就由商家決定，顧客可以重新付款。
+	 *
+	 * @param \WC_Order $order          訂單
+	 * @param string    $gateway        金流 ID
+	 * @param string    $provider       金流名稱
+	 * @param string    $ref            付款編號
+	 * @param string    $paid           平台實收金額（空字串 = 平台沒有提供）
+	 * @param int       $expected       訂單應收金額
+	 * @param string    $transaction_id 交易編號（空字串 = 用付款編號）
+	 * @return void
+	 */
+	public static function hold( \WC_Order $order, string $gateway, string $provider, string $ref, string $paid, int $expected, string $transaction_id = '' ): void {
+		if ( self::is_held( $order, $ref ) ) {
+			return;
+		}
+		$transaction_id  = '' !== $transaction_id ? $transaction_id : $ref;
+		$records         = \array_diff_key( self::get_records( $order ), [ $ref => 0 ] );
+		$records[ $ref ] = [
+			'gateway' => $gateway,
+			'since'   => \time(),
+			'state'   => self::STATE_HELD,
+		];
+		self::save( $order, \array_slice( $records, -self::MAX_RECORDS, null, true ) );
+
+		// 商家自訂的狀態（例：出貨中）或已取消的訂單不動，只留備註
+		if ( $order->needs_payment() || $order->has_status( [ 'pending', 'failed', 'on-hold' ] ) ) {
+			$order->set_transaction_id( $transaction_id );
+			$order->update_status( 'on-hold' );
+		}
+		$order->add_order_note(
+			\sprintf(
+				/* translators: 1: 金流名稱 2: 平台實收 3: 訂單應收 4: 付款編號 5: 交易編號 */
+				\__( '⚠️ %1$s已收到款項，但金額不符：實收 %2$s 元，訂單應收 %3$d 元（付款編號 %4$s，交易編號 %5$s）。訂單先不出貨，顧客也不能再付款。請到%1$s後台確認，補收差額或退款後，再手動更改訂單狀態。', 'power_checkout' ),
+				$provider,
+				'' !== $paid ? $paid : \__( '（未提供）', 'power_checkout' ),
+				$expected,
+				$ref,
+				$transaction_id
+			)
+		);
+	}
+
+	/**
+	 * 這一筆是否已因金額不符轉保留過
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @param string    $ref   付款編號
+	 * @return bool
+	 */
+	public static function is_held( \WC_Order $order, string $ref ): bool {
+		return self::STATE_HELD === ( self::get_records( $order )[ $ref ]['state'] ?? '' );
+	}
+
+	/**
+	 * 保留中的訂單是否已收過另一筆款項（例：另一家金額不符）；是的話，後到的付款不可直接入帳
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @param string    $ref   這次的付款編號
+	 * @return bool
+	 */
+	public static function is_held_by_other( \WC_Order $order, string $ref ): bool {
+		return $order->has_status( 'on-hold' ) && '' !== (string) $order->get_transaction_id() && ! self::is_held( $order, $ref );
+	}
+
+	/**
 	 * 要向平台確認結果的付款編號（含已放行、已過等待時間的）
 	 *
 	 * @param \WC_Order $order   訂單
@@ -128,7 +200,7 @@ final class PendingPaymentWindow {
 	public static function get_unresolved( \WC_Order $order, string $gateway ): array {
 		$records = \array_filter(
 			self::get_records( $order ),
-			static fn( array $record ): bool => $gateway === $record['gateway'] && self::STATE_RETIRED !== $record['state']
+			static fn( array $record ): bool => $gateway === $record['gateway'] && \in_array( $record['state'], [ self::STATE_SENT, self::STATE_RELEASED ], true )
 		);
 		return \array_map( 'strval', \array_keys( $records ) );
 	}
@@ -264,23 +336,24 @@ final class PendingPaymentWindow {
 	 * @param string    $gateway 金流 ID
 	 * @param string    $ref     付款編號
 	 * @param string    $state   STATE_*
+	 * @param int       $since   從何時開始等（0 = 現在）
 	 * @return bool 是否新增
 	 */
-	private static function add( \WC_Order $order, string $gateway, string $ref, string $state ): bool {
+	private static function add( \WC_Order $order, string $gateway, string $ref, string $state, int $since = 0 ): bool {
 		if ( '' === $ref || isset( self::get_records( $order )[ $ref ] ) ) {
 			return false;
 		}
 		return OrderLock::run(
 			$order,
 			self::LOCK_SCOPE,
-			static function () use ( $order, $gateway, $ref, $state ): bool {
+			static function () use ( $order, $gateway, $ref, $state, $since ): bool {
 				$records = self::get_records( $order );
 				if ( isset( $records[ $ref ] ) ) {
 					return false;
 				}
 				$records[ $ref ] = [
 					'gateway' => $gateway,
-					'since'   => \time(),
+					'since'   => $since > 0 ? $since : \time(),
 					'state'   => $state,
 				];
 				self::save( $order, \array_slice( $records, -self::MAX_RECORDS, null, true ) );

@@ -489,7 +489,7 @@ final class EcpgOfflinePaymentTest extends TestCase {
 		$data                          = self::created_response( 'ATM', '2099/12/31', '1' );
 		$data['OrderInfo']['TradeAmt'] = 1;
 		$this->notify( $order, $data );
-		$this->assertTrue( $this->fresh( $order )->has_status( 'pending' ) );
+		$this->assertTrue( $this->fresh( $order )->has_status( 'on-hold' ) );
 	}
 
 	/** @group edge */

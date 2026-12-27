@@ -52,7 +52,7 @@ final class PendingManager {
 	}
 
 	/**
-	 * 向綠界查詢結果未定的付款，已付款就結算
+	 * 向綠界查詢結果未定的付款，已付款就結算（金額不符時由 StatusManager 轉保留）
 	 *
 	 * @param \WC_Order $order 訂單
 	 * @return void
@@ -73,10 +73,6 @@ final class PendingManager {
 			$refunded = (int) ( $order_info['RefundAmount'] ?? 0 );
 			if ( $refunded > 0 && $refunded >= (int) ( $order_info['TradeAmt'] ?? 0 ) ) {
 				PendingPaymentWindow::close( $order, $trade_no ); // 已在綠界後台全額退款，不能入帳
-				continue;
-			}
-			if ( (int) ( $order_info['TradeAmt'] ?? 0 ) !== (int) \ceil( (float) $order->get_total() ) ) {
-				Plugin::logger( "綠界站內付已付款但金額與訂單 #{$order->get_id()} 不符，未入帳", 'error', [ 'trade_no' => $trade_no ] );
 				continue;
 			}
 			PendingPaymentWindow::settle(

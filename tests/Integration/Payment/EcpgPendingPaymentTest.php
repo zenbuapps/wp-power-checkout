@@ -287,11 +287,70 @@ final class EcpgPendingPaymentTest extends TestCase {
 	}
 
 	/** @group security */
-	public function test_查到已付款但金額不符_不入帳也不放行(): void {
+	public function test_查到已付款但金額不符_轉保留且不放行(): void {
 		$order         = $this->create_sent_order();
-		$this->queried = $this->trade( '1', [ 'TradeAmt' => 1 ] );
-		$this->assert_blocked( $order );
-		$this->assertTrue( $this->reload( $order )->needs_payment() );
+		$this->queried = $this->trade( '1', [ 'TradeAmt' => 900 ] );
+		$this->assertStringContainsString( '已經收到付款', $this->store_api_pay( $order )->get_data()['message'] );
+		$fresh = $this->reload( $order );
+		$this->assertSame( 'on-hold', $fresh->get_status() );
+		$this->assertSame( '2612270000001', $fresh->get_transaction_id() );
+	}
+
+	/** @group security */
+	public function test_金額不符_轉保留一次_商家改回待付款後可改用別家(): void {
+		$order   = $this->create_sent_order();
+		$receive = fn() => $this->notify( $this->trade( '1', [ 'TradeAmt' => 900 ] ) );
+		$this->assert_held_once( $order, $receive );
+		$this->assertSame( 1, $this->count_notes( $order, '付款結果通知' ) );
+		$this->assert_reopened_by_merchant( $order, $receive );
+	}
+
+	/** @group happy */
+	public function test_金額不符_商家改成相同金額後可入帳(): void {
+		$order = $this->create_sent_order();
+		$this->notify( $this->trade( '1', [ 'TradeAmt' => 900 ] ) );
+		$fresh = $this->reload( $order );
+		$fresh->set_total( '900' );
+		$fresh->save();
+		$this->notify( $this->trade( '1', [ 'TradeAmt' => 900 ] ) );
+		$this->assertSame( 'processing', $this->reload( $order )->get_status() );
+	}
+
+	/**
+	 * @group security
+	 * @dataProvider provide_amounts
+	 */
+	public function test_另一家金額不符保留中_綠界才成功_不入帳並提醒一次( int $amount ): void {
+		$order = $this->create_sent_order();
+		$this->hold_by_other( $order );
+		$this->notify( $this->trade( '1', [ 'TradeAmt' => $amount ] ) );
+		$this->notify( $this->trade( '1', [ 'TradeAmt' => $amount ] ) );
+		$fresh = $this->reload( $order );
+		$this->assertSame( 'on-hold', $fresh->get_status() );
+		$this->assertSame( 'OTHER-TXN', $fresh->get_transaction_id() );
+		$this->assertSame( 1, $this->count_notes( $order, '疑似重複付款' ) );
+	}
+
+	/** @return array<string, array{int}> */
+	public static function provide_amounts(): array {
+		return [
+			'金額相符' => [ 1000 ],
+			'金額不符' => [ 900 ],
+		];
+	}
+
+	/** @group security */
+	public function test_金額不符保留中_又收到失敗通知_不改回待付款(): void {
+		$order = $this->create_sent_order();
+		$this->hold_by_other( $order );
+		$this->notify(
+			[
+				...$this->trade( '0' ),
+				'RtnCode' => 10100058,
+				'RtnMsg'  => '授權失敗',
+			]
+		);
+		$this->assertSame( 'on-hold', $this->reload( $order )->get_status() );
 	}
 
 	/** @group edge */

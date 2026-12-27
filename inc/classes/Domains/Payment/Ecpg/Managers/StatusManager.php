@@ -4,7 +4,7 @@
  *
  * 依 ReturnURL 幕後通知（已解密的 Data）的 RtnCode（整數）轉換訂單狀態：
  *  - 取號通知（RtnCode 2 / 10100073，或 RtnCode 1 但 TradeStatus 0 的 ATM / 超商）→ 只存繳費資訊，不改狀態
- *  - RtnCode === 1（付款成功）→ 處理中
+ *  - RtnCode === 1（付款成功）→ 處理中；金額與訂單不符 → 款項已收，轉保留請商家處理
  *  - 其他 RtnCode（付款失敗）→ 維持等待付款，記錄 RtnCode / RtnMsg
  *
  * ⚠️ 與 AIO StatusManager 的關鍵差異：AIO（CMV 類）RtnCode 為「字串」'1'；
@@ -54,8 +54,14 @@ final class StatusManager {
 		$rtn_code = (int) ( $this->_payload['RtnCode'] ?? 0 );
 		$rtn_msg  = (string) ( $this->_payload['RtnMsg'] ?? '' );
 
-		// 顧客已改選別家付款，先前的刷卡才失敗：只留備註，不動訂單目前的付款狀態
-		if ( 1 !== $rtn_code && EcpgGateway::ID !== $this->order->get_payment_method() ) {
+		$trade_no   = $this->get_trade_no();
+		$is_matched = $this->is_amount_matched();
+		if ( 1 === $rtn_code && ! $is_matched && PendingPaymentWindow::is_held( $this->order, $trade_no ) ) {
+			return; // 同一筆重送
+		}
+
+		// 顧客已改選別家付款，或訂單已因另一筆收款保留，先前的刷卡才失敗：只留備註，不動訂單目前的付款狀態
+		if ( 1 !== $rtn_code && ( EcpgGateway::ID !== $this->order->get_payment_method() || PendingPaymentWindow::is_held_by_other( $this->order, $trade_no ) ) ) {
 			$this->order->add_order_note( \sprintf( '綠界站內付先前的付款失敗，RtnCode：%d，RtnMsg：%s', $rtn_code, $rtn_msg ) );
 			PendingPaymentWindow::close( $this->order, $this->get_trade_no() );
 			return;
@@ -73,20 +79,6 @@ final class StatusManager {
 
 		$order_status = ( 1 === $rtn_code ) ? OrderStatus::PROCESSING : OrderStatus::PENDING;
 
-		// 安全：轉 processing 前比對綠界回傳金額（OrderInfo.TradeAmt）與訂單總額。
-		// 不符（疑似竄改）→ 維持 pending + 告警，絕不自動完成付款。
-		if ( OrderStatus::PROCESSING === $order_status && ! $this->is_amount_matched() ) {
-			$this->order->add_order_note(
-				\sprintf(
-					'綠界站內付付款通知金額不符，TradeAmt：%d，訂單應收：%d，維持等待付款（疑似竄改）',
-					$this->get_notified_amount(),
-					$this->get_order_amount()
-				)
-			);
-			$this->order->update_status( OrderStatus::PENDING->value );
-			return;
-		}
-
 		if ( OrderStatus::PENDING === $order_status ) {
 			$this->order->add_order_note(
 				\sprintf( '綠界站內付付款失敗，RtnCode：%d，RtnMsg：%s', $rtn_code, $rtn_msg )
@@ -96,10 +88,25 @@ final class StatusManager {
 		if ( OrderStatus::PROCESSING === $order_status ) {
 			PendingPaymentWindow::restore_payment_method( $this->order, EcpgGateway::ID, '綠界站內付' );
 			$this->record_paid_trade_no();
+
+			// 安全：綠界回傳金額（OrderInfo.TradeAmt）與訂單總額不符 → 絕不自動完成付款；款項已收，轉保留請商家處理
+			if ( ! $is_matched ) {
+				$order_info = $this->_payload['OrderInfo'] ?? [];
+				PendingPaymentWindow::hold(
+					$this->order,
+					EcpgGateway::ID,
+					'綠界站內付',
+					$trade_no,
+					(string) $this->get_notified_amount(),
+					$this->get_order_amount(),
+					\is_array( $order_info ) ? (string) ( $order_info['TradeNo'] ?? '' ) : ''
+				);
+				return;
+			}
 		}
 
 		$this->order->update_status( $order_status->value );
-		PendingPaymentWindow::close( $this->order, $this->get_trade_no() );
+		PendingPaymentWindow::close( $this->order, $trade_no );
 	}
 
 	/**

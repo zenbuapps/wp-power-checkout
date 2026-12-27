@@ -83,4 +83,62 @@ final class PendingPaymentWindowTest extends TestCase {
 		}
 		$this->assertSame( 1, $count );
 	}
+
+	private function create_order( string $status = 'pending' ): \WC_Order {
+		return $this->create_wc_order(
+			[
+				'status' => $status,
+				'total'  => 1000,
+			]
+		);
+	}
+
+	/** @group happy */
+	public function test_等待時間可由指定時間起算(): void {
+		$order = $this->create_order();
+		$this->assertTrue( PendingPaymentWindow::open( $order, 'g', 'A', \time() - PendingPaymentWindow::WAIT + 60 ) );
+		$this->assertTrue( PendingPaymentWindow::is_waiting( $order ) );
+		$this->assertTrue( PendingPaymentWindow::open( $order, 'h', 'B', \time() - PendingPaymentWindow::WAIT - 1 ) );
+		$this->assertFalse( PendingPaymentWindow::is_waiting( $order, 'h' ) );
+		$this->assertSame( [ 'B' ], PendingPaymentWindow::get_unresolved( $order, 'h' ), '到期後仍要繼續查詢' );
+	}
+
+	/** @group security */
+	public function test_金額不符轉保留_不再等待也不再查詢(): void {
+		$order = $this->create_order();
+		PendingPaymentWindow::open( $order, 'g', 'A' );
+		PendingPaymentWindow::hold( $order, 'g', '某家', 'A', '900', 1000, 'T1' );
+		$this->assertSame( 'on-hold', $order->get_status() );
+		$this->assertSame( 'T1', $order->get_transaction_id() );
+		$this->assertTrue( PendingPaymentWindow::is_held( $order, 'A' ) );
+		$this->assertFalse( PendingPaymentWindow::is_waiting( $order ) );
+		$this->assertSame( [], PendingPaymentWindow::get_unresolved( $order, 'g' ) );
+		$this->assertFalse( PendingPaymentWindow::is_held_by_other( $order, 'A' ) );
+		$this->assertTrue( PendingPaymentWindow::is_held_by_other( $order, 'B' ) );
+	}
+
+	/**
+	 * @group edge
+	 * @dataProvider provide_untouched_status
+	 */
+	public function test_不是等待付款的訂單_只留備註不改狀態( string $status ): void {
+		$order = $this->create_order( $status );
+		PendingPaymentWindow::hold( $order, 'g', '某家', 'A', '900', 1000 );
+		$this->assertSame( $status, $order->get_status() );
+		$this->assertSame( '', $order->get_transaction_id() );
+		$this->assertCount( 1, \array_filter( \wc_get_order_notes( [ 'order_id' => $order->get_id() ] ), static fn( $note ): bool => \str_contains( $note->content, '金額不符' ) ) );
+	}
+
+	/** @return array<string, array{string}> */
+	public static function provide_untouched_status(): array {
+		return [
+			'已取消' => [ 'cancelled' ],
+			'處理中' => [ 'processing' ],
+		];
+	}
+
+	/** @group edge */
+	public function test_一般保留訂單沒有收過款_不算另一筆收款(): void {
+		$this->assertFalse( PendingPaymentWindow::is_held_by_other( $this->create_order( 'on-hold' ), 'A' ) );
+	}
 }
