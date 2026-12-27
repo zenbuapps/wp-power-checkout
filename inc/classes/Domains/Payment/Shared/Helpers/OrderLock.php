@@ -46,7 +46,7 @@ final class OrderLock {
 
 		self::$held[ $key ] = true;
 		try {
-			self::refresh( $order );
+			self::reload( $order );
 			return $callback();
 		} finally {
 			unset( self::$held[ $key ] );
@@ -61,7 +61,7 @@ final class OrderLock {
 	 * @return void
 	 * @throws \RuntimeException 訂單沒有可用的 data store
 	 */
-	private static function refresh( \WC_Order $order ): void {
+	public static function reload( \WC_Order $order ): void {
 		$order_id = $order->get_id();
 		\wp_cache_delete( $order_id, 'posts' );
 		\wp_cache_delete( $order_id, 'post_meta' );

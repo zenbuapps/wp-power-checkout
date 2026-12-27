@@ -57,8 +57,8 @@ export interface IPayuniUniData {
 	/** SDK_TOKEN 的識別碼，送出時帶回讓後端確認付款畫面沒有過期 */
 	token_id: string
 
-	/** 付款畫面顯示的金額（整數字串），送出時帶回讓後端確認金額沒有變更 */
-	amount: string
+	/** 訂單金額的識別碼（不是金額），送出時帶回讓後端確認金額沒有變更 */
+	amount_id: string
 
 	/** SDK_TOKEN 剩餘有效秒數（整數字串） */
 	expires_in: string

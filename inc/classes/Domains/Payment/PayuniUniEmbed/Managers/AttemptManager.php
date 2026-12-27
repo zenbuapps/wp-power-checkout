@@ -15,6 +15,9 @@
  *  1. merchant_trade 只有後端會送，送之前（鎖內）一定先寫入 sent_at。沒有 sent_at 就是沒送過，不必查詢。
  *  2. 有送過但 PAYUNi 查無交易：PAYUNi 明確拒絕過，或 token 已過期一段時間（PAYUNi 不可能再受理）。
  *
+ * 每筆記錄都存下當時的商店代號與模式。商家換了商店或測試／正式模式後，用新設定查舊交易一定查不到，
+ * 不能當成沒付款，所以維持等待，換回原設定後才會繼續查詢；商家也可以手動放行。
+ *
  * 網路請求都在鎖外；判斷與寫入在鎖內重讀訂單後進行。
  */
 
@@ -34,7 +37,7 @@ use J7\PowerCheckout\Plugin;
 /**
  * PAYUNi 站內付付款記錄管理
  *
- * @phpstan-type TAttempt array{no: string, token_id: string, token_at: int, sent_at: int, amount: int, state: string}
+ * @phpstan-type TAttempt array{no: string, token_id: string, token_at: int, sent_at: int, amount: int, state: string, mer_id: string, mode: string, legacy: int}
  */
 final class AttemptManager {
 
@@ -80,6 +83,12 @@ final class AttemptManager {
 	/** @var int 判斷「交易早於本次送出」的時鐘誤差容忍秒數 */
 	private const CLOCK_TOLERANCE = 300;
 
+	/** @var int 每張訂單在 TOKEN_FETCH_WINDOW 秒內最多向 PAYUNi 取幾次 token（時間戳記額度是全站共用的） */
+	public const MAX_TOKEN_FETCHES = 10;
+
+	/** @var int 取 token 頻率限制的秒數 */
+	private const TOKEN_FETCH_WINDOW = 600;
+
 	/** @var string 查無交易 */
 	private const TRADE_NOT_FOUND = 'not_found';
 
@@ -103,7 +112,7 @@ final class AttemptManager {
 	 * @param callable $fetch_token 取得新 SDK_TOKEN（網路請求）
 	 * @return AttemptOutcome
 	 * @throws \Throwable 取得 token 失敗
-	 * @phpstan-param callable(): array{token: string, timestamp: int} $fetch_token
+	 * @phpstan-param callable(): array{token: string, issued_at: int} $fetch_token
 	 */
 	public function prepare( callable $fetch_token ): AttemptOutcome {
 		$needs_payment = OrderLock::run(
@@ -119,7 +128,7 @@ final class AttemptManager {
 		}
 
 		$current = $this->current();
-		if ( null !== $current && self::STATE_READY === $current['state'] && \time() - $current['token_at'] < self::TOKEN_REFRESH_AFTER ) {
+		if ( null !== $current && self::STATE_READY === $current['state'] && self::is_current_shop( $current ) && \time() - $current['token_at'] < self::TOKEN_REFRESH_AFTER ) {
 			return AttemptOutcome::READY;
 		}
 
@@ -142,16 +151,18 @@ final class AttemptManager {
 	 * @param callable $fetch_token 取得新 SDK_TOKEN
 	 * @return AttemptOutcome
 	 * @throws \Throwable 取得 token 失敗
-	 * @phpstan-param callable(): array{token: string, timestamp: int} $fetch_token
+	 * @phpstan-param callable(): array{token: string, issued_at: int} $fetch_token
 	 */
 	private function start_new( callable $fetch_token ): AttemptOutcome {
-		$before = $this->current();
-		$new    = $fetch_token();
+		$this->claim_token_fetch();
+		$before   = $this->current();
+		$settings = PayuniUniEmbedSettingsDTO::instance();
+		$new      = $fetch_token();
 
 		return OrderLock::run(
 			$this->order,
 			self::LOCK_SCOPE,
-			function () use ( $before, $new ): AttemptOutcome {
+			function () use ( $before, $new, $settings ): AttemptOutcome {
 				if ( ! $this->order->needs_payment() ) {
 					return AttemptOutcome::SETTLED;
 				}
@@ -176,10 +187,13 @@ final class AttemptManager {
 				$attempts[] = [
 					'no'       => $trade_no,
 					'token_id' => self::token_id( $new['token'] ),
-					'token_at' => $new['timestamp'],
+					'token_at' => $new['issued_at'],
 					'sent_at'  => 0,
 					'amount'   => 0,
 					'state'    => self::STATE_READY,
+					'mer_id'   => $settings->merchant_id,
+					'mode'     => $settings->mode,
+					'legacy'   => 0,
 				];
 				$this->meta_keys->start_attempt( $trade_no, $new['token'], $attempts );
 				return AttemptOutcome::READY;
@@ -188,17 +202,44 @@ final class AttemptManager {
 	}
 
 	/**
+	 * 占用一次取 token 的額度（鎖內記錄，同時重整多個分頁也算得準）
+	 *
+	 * 時間戳記額度是全站共用的，不能讓單一訂單用重新整理耗光。失敗的請求也要計入。
+	 *
+	 * @return void
+	 * @throws \RuntimeException 這張訂單短時間內取太多次
+	 */
+	private function claim_token_fetch(): void {
+		$claimed = OrderLock::run(
+			$this->order,
+			self::LOCK_SCOPE,
+			function (): bool {
+				$now    = \time();
+				$recent = \array_values( \array_filter( $this->meta_keys->get_token_fetches(), static fn( int $time ): bool => $time > $now - self::TOKEN_FETCH_WINDOW ) );
+				if ( \count( $recent ) >= self::MAX_TOKEN_FETCHES ) {
+					return false;
+				}
+				$this->meta_keys->update_token_fetches( [ ...$recent, $now ] );
+				return true;
+			}
+		);
+		if ( ! $claimed ) {
+			throw new \RuntimeException( "PAYUNi UNi Embed 訂單 #{$this->order->get_id()} 短時間內重新取得付款畫面太多次，請幾分鐘後再試" );
+		}
+	}
+
+	/**
 	 * 送出授權前的最後檢查，通過即記錄「已送出」（先寫入再打 API，逾時也知道送過）
 	 *
-	 * @param string   $token_id 前端付款畫面使用的 token 識別；空字串 = 舊版快取的 JS，不比對
-	 * @param int|null $amount   前端付款畫面顯示的金額；null = 舊版快取的 JS，不比對
+	 * @param string $token_id  前端付款畫面使用的 token 識別；空字串 = 舊版快取的 JS，不比對
+	 * @param string $amount_id 前端付款畫面當時的金額識別；空字串 = 舊版快取的 JS，不比對
 	 * @return string 不可送出的原因（給顧客看）；空字串 = 可以送出
 	 */
-	public function begin_send( string $token_id, ?int $amount ): string {
+	public function begin_send( string $token_id, string $amount_id ): string {
 		return OrderLock::run(
 			$this->order,
 			self::LOCK_SCOPE,
-			function () use ( $token_id, $amount ): string {
+			function () use ( $token_id, $amount_id ): string {
 				if ( ! $this->order->needs_payment() ) {
 					return \__( '這筆訂單目前不需要付款，請重新載入本頁查看訂單狀態。', 'power_checkout' );
 				}
@@ -206,22 +247,26 @@ final class AttemptManager {
 					return \__( '這筆訂單已改用其他付款方式，請重新載入本頁。', 'power_checkout' );
 				}
 
-				$this->adopt_legacy( self::STATE_READY );
-				$attempts = $this->meta_keys->get_attempts();
-				$last     = \array_key_last( $attempts );
-				if ( null === $last || self::STATE_READY !== $attempts[ $last ]['state'] ) {
+				// 升級前就開著的付款畫面：舊版沒記錄是否送出過，先補成「可能送出過」；同一個 token 與編號 PAYUNi 只受理一次，這次仍可送出
+				$is_legacy = $this->adopt_legacy();
+				$attempts  = $this->meta_keys->get_attempts();
+				$last      = \array_key_last( $attempts );
+				if ( null !== $last && self::STATE_CLOSED === $attempts[ $last ]['state'] && 0 === $attempts[ $last ]['sent_at'] ) {
+					return \__( '付款畫面已更新，請重新載入本頁再付款。這次沒有送出付款。', 'power_checkout' );
+				}
+				if ( null === $last || ( ! $is_legacy && self::STATE_READY !== $attempts[ $last ]['state'] ) ) {
 					return \__( '付款已送出過，請重新載入本頁查看付款結果，請勿重複付款。', 'power_checkout' );
 				}
 
 				$attempt = $attempts[ $last ];
-				if ( '' !== $token_id && ! \hash_equals( $attempt['token_id'], $token_id ) ) {
+				if ( ( '' !== $token_id && ! \hash_equals( $attempt['token_id'], $token_id ) ) || ! self::is_current_shop( $attempt ) ) {
 					return \__( '付款畫面已更新，請重新載入本頁再付款。這次沒有送出付款。', 'power_checkout' );
 				}
 				if ( \time() - $attempt['token_at'] >= self::TOKEN_TTL ) {
 					return \__( '付款畫面已逾時，請重新載入本頁再付款。這次沒有送出付款。', 'power_checkout' );
 				}
 				$total = self::order_amount( $this->order );
-				if ( null !== $amount && $amount !== $total ) {
+				if ( '' !== $amount_id && ! \hash_equals( self::amount_id( $this->order ), $amount_id ) ) {
 					return \__( '訂單金額已變更，請重新載入本頁確認金額後再付款。這次沒有送出付款。', 'power_checkout' );
 				}
 
@@ -259,6 +304,48 @@ final class AttemptManager {
 		return $released;
 	}
 
+	/**
+	 * 顧客改用別的付款方式：還沒送出的付款畫面作廢，之後在舊分頁按付款也不會送出
+	 *
+	 * @return bool false = 有已送出、結果未定的付款，不可改用別的付款方式
+	 */
+	public function retire_unsent(): bool {
+		return OrderLock::run(
+			$this->order,
+			self::LOCK_SCOPE,
+			function (): bool {
+				if ( $this->is_blocked() ) {
+					return false;
+				}
+				$current = $this->current();
+				if ( null !== $current ) {
+					$this->transition( $current['no'], [ self::STATE_READY ], self::STATE_CLOSED );
+				}
+				return true;
+			}
+		);
+	}
+
+	/** @return bool 這張訂單是否用過 PAYUNi 站內付（升級前的訂單會先補記錄） */
+	public function has_records(): bool {
+		if ( null === $this->current() && '' !== $this->meta_keys->get_sdk_token() ) {
+			OrderLock::run( $this->order, self::LOCK_SCOPE, fn(): bool => $this->adopt_legacy() );
+		}
+		return null !== $this->current();
+	}
+
+	/**
+	 * 給顧客看的等待原因
+	 *
+	 * @return string
+	 */
+	public function get_waiting_message(): string {
+		if ( self::STATE_REJECTED === ( $this->current()['state'] ?? '' ) ) {
+			return \__( '上一次刷卡沒有成功，正在向 PAYUNi 確認，請約 30 秒後重新整理本頁，即可再次付款。', 'power_checkout' );
+		}
+		return \__( '正在向 PAYUNi 確認上一次付款的結果，請勿重複付款，請稍候幾分鐘後重新整理本頁。若您剛才沒有完成銀行驗證，約 30 分鐘後重新整理本頁即可再次付款。', 'power_checkout' );
+	}
+
 	/** @return bool 是否還有結果未定的付款（含已放行但仍需追蹤的） */
 	public function has_unresolved(): bool {
 		return [] !== $this->filter( [ self::STATE_SENT, self::STATE_REJECTED, self::STATE_RELEASED ] );
@@ -285,7 +372,9 @@ final class AttemptManager {
 				$this->order,
 				self::LOCK_SCOPE,
 				function () use ( $force ): bool {
-					if ( ! $force && \time() - $this->meta_keys->get_checked_at() < self::QUERY_INTERVAL ) {
+					$checked_at = $this->meta_keys->get_checked_at();
+					$is_unasked = ( $this->current()['sent_at'] ?? 0 ) > $checked_at; // 上次查詢之後才送出的，還沒查過
+					if ( ! $force && ! $is_unasked && \time() - $checked_at < self::QUERY_INTERVAL ) {
 						return false;
 					}
 					$this->meta_keys->update_checked_at( \time() );
@@ -302,6 +391,7 @@ final class AttemptManager {
 			}
 		} catch ( \Throwable $e ) {
 			$this->log( '查詢上一次付款失敗', $e );
+			OrderLock::reload( $this->order ); // 結算途中出錯時，丟掉沒寫進資料庫的變更
 		}
 	}
 
@@ -313,6 +403,9 @@ final class AttemptManager {
 	 * @phpstan-param TAttempt $attempt
 	 */
 	private function check_attempt( array $attempt ): void {
+		if ( ! self::is_current_shop( $attempt ) ) {
+			return; // 商店代號或模式換過，用現在的設定查不到這筆，查了也不能算數
+		}
 		try {
 			$trade = ( new UniQueryTradeClient( $this->order ) )->find( $attempt['no'], self::QUERY_TIMEOUT );
 		} catch ( \Throwable $e ) {
@@ -391,8 +484,8 @@ final class AttemptManager {
 		if ( false === $created ) {
 			return false;
 		}
-		// 升級前的訂單沒有送出時間，以訂單建立時間為下限
-		$since = $attempt['amount'] > 0 ? $attempt['sent_at'] : (int) $this->order->get_date_created()?->getTimestamp();
+		// 升級前的訂單不知道真正的送出時間，以訂單建立時間為下限
+		$since = 0 === $attempt['legacy'] ? $attempt['sent_at'] : (int) $this->order->get_date_created()?->getTimestamp();
 		return $created->getTimestamp() < $since - self::CLOCK_TOLERANCE;
 	}
 
@@ -433,13 +526,31 @@ final class AttemptManager {
 	}
 
 	/**
-	 * 結算後標記該筆為最終結果
+	 * 這筆付款是否屬於目前設定的商店與模式
+	 *
+	 * @param array<string, mixed> $attempt 付款記錄
+	 * @return bool 沒有記錄商店代號時（升級前的訂單）視為相同
+	 * @phpstan-param TAttempt $attempt
+	 */
+	public static function is_current_shop( array $attempt ): bool {
+		$settings = PayuniUniEmbedSettingsDTO::instance();
+		return '' === $attempt['mer_id'] || ( $attempt['mer_id'] === $settings->merchant_id && $attempt['mode'] === $settings->mode );
+	}
+
+	/**
+	 * 結算後標記該筆為最終結果（只能在付款結果已寫入訂單後呼叫）
 	 *
 	 * @param string $trade_no MerTradeNo
 	 * @return void
 	 */
 	public function close( string $trade_no ): void {
 		$this->transition( $trade_no, [ self::STATE_READY, self::STATE_SENT, self::STATE_REJECTED, self::STATE_RELEASED ], self::STATE_CLOSED );
+	}
+
+	/** @return array<int, TAttempt> 結果未定、但用另一組商店設定送出的付款 */
+	public function get_other_shop_attempts(): array {
+		$unresolved = $this->filter( [ self::STATE_SENT, self::STATE_REJECTED, self::STATE_RELEASED ] );
+		return \array_values( \array_filter( $unresolved, static fn( array $attempt ): bool => ! self::is_current_shop( $attempt ) ) );
 	}
 
 	/** @return TAttempt|null 最近一次付款 */
@@ -501,13 +612,12 @@ final class AttemptManager {
 	 * 舊版不記錄是否送出過，所以一律當作可能送出過（查詢確認後才放行）。舊版每次付款都會先寫一則訂單備註再取 token，
 	 * 因此「最後一則備註」的時間就是 token 時間的上限；排除一分鐘內的備註，那是這次重新付款剛寫的。
 	 *
-	 * @param string $state 補記錄的狀態
-	 * @return void
+	 * @return bool 這次是否補了記錄
 	 */
-	private function adopt_legacy( string $state = self::STATE_SENT ): void {
+	private function adopt_legacy(): bool {
 		$token = $this->meta_keys->get_sdk_token();
 		if ( [] !== $this->meta_keys->get_attempts() || '' === $token ) {
-			return;
+			return false;
 		}
 
 		$now   = \time();
@@ -529,12 +639,16 @@ final class AttemptManager {
 					'no'       => $trade_no,
 					'token_id' => self::token_id( $token ),
 					'token_at' => $token_at,
-					'sent_at'  => self::STATE_READY === $state ? 0 : $token_at,
+					'sent_at'  => $token_at,
 					'amount'   => 0,
-					'state'    => $state,
+					'state'    => self::STATE_SENT,
+					'mer_id'   => '',
+					'mode'     => '',
+					'legacy'   => 1,
 				],
 			]
 		);
+		return true;
 	}
 
 	/**
@@ -545,6 +659,18 @@ final class AttemptManager {
 	 */
 	public static function token_id( string $token ): string {
 		return \substr( \hash( 'sha256', $token ), 0, 16 );
+	}
+
+	/**
+	 * 訂單金額的識別碼：前端送出時帶回，用來確認金額沒有變更
+	 *
+	 * 不直接給金額，因為訪客還沒登入或驗證 Email 時，頁面上不可出現訂單金額。
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @return string
+	 */
+	public static function amount_id( \WC_Order $order ): string {
+		return \substr( \wp_hash( 'payuni_uni_amount|' . $order->get_id() . '|' . self::order_amount( $order ) ), 0, 16 );
 	}
 
 	/**

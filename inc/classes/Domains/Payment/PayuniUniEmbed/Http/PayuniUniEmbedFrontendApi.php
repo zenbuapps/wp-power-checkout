@@ -66,14 +66,14 @@ final class PayuniUniEmbedFrontendApi extends ApiBase {
 	/**
 	 * 建立付款（前端內嵌元件取得綁定結果後觸發 merchant_trade 幕後授權）
 	 *
-	 * 接收 { order_id, order_key, trade_result, token_id?, amount? }：
+	 * 接收 { order_id, order_key, trade_result, token_id?, amount_id? }：
 	 *  1. 以 order_id 取訂單；不存在 → 404。
 	 *  2. 比對 order_key 與 $order->get_order_key()（hash_equals，timing-safe）；不符 → 403。
 	 *  3. 驗證訂單付款方式為 payuni_uni_embed；否則 → 400。
 	 *  4. 驗證 trade_result 非空（前端 SDK 綁卡結果）；空 → 400。
 	 *  5. 驗證訂單有 _pc_payuni_uni_sdk_token（未走過 token_get → 流程異常）；缺 → 400。
 	 *  6. AttemptManager::begin_send()：訂單仍需付款、這個 token 沒送出過且未過期、金額沒變，才記錄「已送出」；
-	 *     否則 409（沒有送出授權）。token_id / amount 為付款畫面當時的內容，舊版快取的 JS 不會帶。
+	 *     否則 409（沒有送出授權）。token_id / amount_id 為付款畫面當時的內容，舊版快取的 JS 不會帶。
 	 *  7. 呼叫 MerchantTradeClient::execute( $order )（TradeAmt 後端算，原 SDK_TOKEN 授權），並排入背景對帳。
 	 *  8. 解析回應 URL → 回 { code:'success', message, data:{ three_d_url?, need_3ds } }。
 	 *
@@ -114,13 +114,13 @@ final class PayuniUniEmbedFrontendApi extends ApiBase {
 		}
 
 		$token_id = $request->get_param( 'token_id' );
-		$amount   = $request->get_param( 'amount' );
+		$amount   = $request->get_param( 'amount_id' );
 
 		try {
 			$attempts = new AttemptManager( $order );
 			$refusal  = $attempts->begin_send(
 				\is_string( $token_id ) ? $token_id : '',
-				\is_numeric( $amount ) ? (int) $amount : null
+				\is_scalar( $amount ) ? (string) $amount : ''
 			);
 			if ( '' !== $refusal ) {
 				return self::error_response( $refusal, 409, true );

@@ -57,6 +57,9 @@ final class PayuniUniEmbedMetaKeys {
 	/** @var string 已留過「重複付款 / 金額不符」備註的 TradeNo，同一筆只留一次 */
 	public const NOTED_TRADES = '_pc_payuni_uni_noted_trades';
 
+	/** @var string 最近幾次向 PAYUNi 取 token 的時間（每張訂單的頻率限制） */
+	public const TOKEN_FETCHES = '_pc_payuni_uni_token_fetches';
+
 	/** Constructor */
 	public function __construct(
 		private readonly \WC_Order $order,
@@ -163,7 +166,7 @@ final class PayuniUniEmbedMetaKeys {
 		$this->order->save_meta_data();
 	}
 
-	/** @return array<int, array{no: string, token_id: string, token_at: int, sent_at: int, amount: int, state: string}> 每次付款的記錄（由舊到新） */
+	/** @return array<int, array{no: string, token_id: string, token_at: int, sent_at: int, amount: int, state: string, mer_id: string, mode: string, legacy: int}> 每次付款的記錄（由舊到新） */
 	public function get_attempts(): array {
 		$value    = $this->order->get_meta( self::ATTEMPTS );
 		$attempts = [];
@@ -178,6 +181,9 @@ final class PayuniUniEmbedMetaKeys {
 				'sent_at'  => (int) ( $attempt['sent_at'] ?? 0 ),
 				'amount'   => (int) ( $attempt['amount'] ?? 0 ),
 				'state'    => (string) ( $attempt['state'] ?? '' ),
+				'mer_id'   => (string) ( $attempt['mer_id'] ?? '' ),
+				'mode'     => (string) ( $attempt['mode'] ?? '' ),
+				'legacy'   => (int) ( $attempt['legacy'] ?? 0 ),
 			];
 		}
 		return $attempts;
@@ -232,6 +238,33 @@ final class PayuniUniEmbedMetaKeys {
 	public function update_reconcile_round( int $value ): void {
 		$this->order->update_meta_data( self::RECONCILE_ROUND, (string) $value );
 		$this->order->save_meta_data();
+	}
+
+	/** @return array<int, int> 最近幾次向 PAYUNi 取 token 的時間（頻率限制） */
+	public function get_token_fetches(): array {
+		$value = $this->order->get_meta( self::TOKEN_FETCHES );
+		return \array_map(
+			static fn( mixed $time ): int => \is_numeric( $time ) ? (int) $time : 0,
+			\is_array( $value ) ? \array_values( $value ) : []
+		);
+	}
+
+	/**
+	 * @param array<int, int> $times 時間
+	 * @return void
+	 */
+	public function update_token_fetches( array $times ): void {
+		$this->order->update_meta_data( self::TOKEN_FETCHES, $times );
+		$this->order->save_meta_data();
+	}
+
+	/**
+	 * @param string $trade_no TradeNo（UNi 序號）
+	 * @return bool 這筆交易是否已留過備註
+	 */
+	public function is_trade_noted( string $trade_no ): bool {
+		$value = $this->order->get_meta( self::NOTED_TRADES );
+		return \is_array( $value ) && \in_array( $trade_no, $value, true );
 	}
 
 	/**

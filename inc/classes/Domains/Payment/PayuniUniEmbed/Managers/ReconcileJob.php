@@ -44,6 +44,18 @@ final class ReconcileJob {
 	}
 
 	/**
+	 * 確保有排程會接手（已經有就不動，不重置輪次）
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @return void
+	 */
+	public static function ensure_scheduled( \WC_Order $order ): void {
+		if ( \function_exists( 'as_has_scheduled_action' ) && ! \as_has_scheduled_action( self::HOOK, [ 'order_id' => $order->get_id() ], self::GROUP ) ) {
+			self::schedule( $order );
+		}
+	}
+
+	/**
 	 * 執行一次對帳（永不拋例外）
 	 *
 	 * @param mixed $order_id 訂單 ID
@@ -57,19 +69,25 @@ final class ReconcileJob {
 
 		try {
 			$attempts = new AttemptManager( $order );
-			$attempts->check( true );
 			if ( ! $attempts->has_unresolved() ) {
 				return;
 			}
 
+			// 先排下一次再查詢：查詢或結算途中行程被強制結束，下一次仍會接手
 			$meta_keys = new PayuniUniEmbedMetaKeys( $order );
 			$round     = $meta_keys->get_reconcile_round() + 1;
+			$is_last   = $round >= \count( self::DELAYS );
 			$meta_keys->update_reconcile_round( $round );
-			if ( $round < \count( self::DELAYS ) ) {
+			if ( ! $is_last ) {
 				self::enqueue( $order->get_id(), $round );
+			}
+
+			$attempts->check( true );
+			if ( ! $attempts->has_unresolved() ) {
+				self::cancel( $order->get_id() );
 				return;
 			}
-			if ( $attempts->is_blocked() ) {
+			if ( $is_last && $attempts->is_blocked() ) {
 				$order->add_order_note( \__( '⚠️ PAYUNi 站內付：多次查詢後仍無法確認上一次付款的結果，顧客暫時不能用 PAYUNi 重新付款。請到 PAYUNi 後台查詢這筆交易；確認沒有扣款後，可在「訂單動作」選擇「PAYUNi UNi Embed 允許重新付款」。', 'power_checkout' ) );
 			}
 		} catch ( \Throwable $e ) {
@@ -92,7 +110,7 @@ final class ReconcileJob {
 	 * @return void
 	 */
 	private static function enqueue( int $order_id, int $round ): void {
-		if ( ! \function_exists( 'as_schedule_single_action' ) || ! \function_exists( 'as_unschedule_all_actions' ) ) {
+		if ( ! \function_exists( 'as_schedule_single_action' ) ) {
 			return;
 		}
 
@@ -106,8 +124,17 @@ final class ReconcileJob {
 		$delay = \apply_filters( 'power_checkout_payuni_uni_reconcile_delay', self::DELAYS[ $round ], $order_id, $round );
 		$delay = \max( self::MIN_DELAY, \is_numeric( $delay ) ? (int) $delay : self::DELAYS[ $round ] );
 
-		$args = [ 'order_id' => $order_id ];
-		\as_unschedule_all_actions( self::HOOK, $args, self::GROUP );
-		\as_schedule_single_action( \time() + $delay, self::HOOK, $args, self::GROUP );
+		self::cancel( $order_id );
+		\as_schedule_single_action( \time() + $delay, self::HOOK, [ 'order_id' => $order_id ], self::GROUP );
+	}
+
+	/**
+	 * @param int $order_id 訂單 ID
+	 * @return void
+	 */
+	private static function cancel( int $order_id ): void {
+		if ( \function_exists( 'as_unschedule_all_actions' ) ) {
+			\as_unschedule_all_actions( self::HOOK, [ 'order_id' => $order_id ], self::GROUP );
+		}
 	}
 }

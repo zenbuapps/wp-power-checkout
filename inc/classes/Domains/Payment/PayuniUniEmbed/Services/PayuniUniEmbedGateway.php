@@ -139,7 +139,7 @@ final class PayuniUniEmbedGateway extends AbstractPaymentGateway implements IPay
 	 * 呼叫 token_get 取得新的 SDK_TOKEN
 	 *
 	 * @param int $timeout HTTP 逾時秒數
-	 * @return array{token: string, timestamp: int}
+	 * @return array{token: string, issued_at: int}
 	 * @throws \Exception IFrameDomain 不合法 / token_get 失敗
 	 */
 	private function fetch_token( int $timeout ): array {
@@ -152,9 +152,11 @@ final class PayuniUniEmbedGateway extends AbstractPaymentGateway implements IPay
 
 		// V3：內層只送 MerID + Timestamp + IFrameDomain
 		$payload = $this->build_token_get_payload();
+		// token 的 10 分鐘由取得當下起算，和配發的 Timestamp 無關（沙盒實測）；取請求前的時間，寧可早不可晚
+		$issued_at = \time();
 		return [
 			'token'     => ( new TokenGetClient( $timeout ) )->get_sdk_token( $payload ),
-			'timestamp' => $payload['Timestamp'],
+			'issued_at' => $issued_at,
 		];
 	}
 
@@ -298,7 +300,7 @@ final class PayuniUniEmbedGateway extends AbstractPaymentGateway implements IPay
 		$token_at = $attempts->current()['token_at'] ?? 0;
 		$panel    = EmbeddedPaymentPanel::get_texts( $order );
 		if ( AttemptOutcome::WAITING === $state ) {
-			$panel['waiting'] = \__( '正在向 PAYUNi 確認上一次付款的結果，請勿重複付款，請稍候幾分鐘後重新整理本頁。若您剛才沒有完成銀行驗證，約 30 分鐘後重新整理本頁即可再次付款。', 'power_checkout' );
+			$panel['waiting'] = $attempts->get_waiting_message();
 		}
 
 		// 確保前端 bundle 已註冊 / enqueue（與退款、發票表單、ECPG 共用同一 handle）
@@ -321,7 +323,7 @@ final class PayuniUniEmbedGateway extends AbstractPaymentGateway implements IPay
 					},
 					// 送出時帶回：付款畫面過期或金額已變更時，後端不會送出授權
 					'token_id'   => $is_ready ? AttemptManager::token_id( $meta_keys->get_sdk_token() ) : '',
-					'amount'     => (string) AttemptManager::order_amount( $order ),
+					'amount_id'  => AttemptManager::amount_id( $order ),
 					'expires_in' => (string) \max( 0, $token_at + AttemptManager::TOKEN_TTL - \time() ),
 				]
 			)
@@ -584,19 +586,23 @@ final class PayuniUniEmbedGateway extends AbstractPaymentGateway implements IPay
 		if ( ! $order instanceof \WC_Order ) {
 			return $actions;
 		}
-		if ( $order->get_payment_method() !== self::ID ) {
+		$is_payuni = $order->get_payment_method() === self::ID;
+		$attempts  = new AttemptManager( $order );
+		if ( ! $is_payuni && ! $attempts->has_unresolved() ) {
 			return $actions;
 		}
 
-		// 查詢補單：所有 UNi Embed 訂單皆顯示
+		// 查詢補單：所有 UNi Embed 訂單，以及改用別家但 PAYUNi 還有付款結果未定的訂單
 		$actions[ self::ACTION_QUERY ] = \__( 'PAYUNi UNi Embed 重新查詢付款狀態（補單）', 'power_checkout' );
 
 		// 請款 / 取消授權：UNi Embed 僅信用卡，皆顯示
-		$actions[ self::ACTION_CAPTURE ]     = \__( 'PAYUNi UNi Embed 信用卡請款（關帳）', 'power_checkout' );
-		$actions[ self::ACTION_CANCEL_AUTH ] = \__( 'PAYUNi UNi Embed 信用卡取消授權', 'power_checkout' );
+		if ( $is_payuni ) {
+			$actions[ self::ACTION_CAPTURE ]     = \__( 'PAYUNi UNi Embed 信用卡請款（關帳）', 'power_checkout' );
+			$actions[ self::ACTION_CANCEL_AUTH ] = \__( 'PAYUNi UNi Embed 信用卡取消授權', 'power_checkout' );
+		}
 
 		// 允許重新付款：只有上一筆結果未定、顧客被擋住時才顯示
-		if ( $order->needs_payment() && ( new AttemptManager( $order ) )->is_blocked() ) {
+		if ( $order->needs_payment() && $attempts->is_blocked() ) {
 			$actions[ self::ACTION_RELEASE ] = \__( 'PAYUNi UNi Embed 允許重新付款（已確認上一筆沒有扣款）', 'power_checkout' );
 		}
 
@@ -612,12 +618,11 @@ final class PayuniUniEmbedGateway extends AbstractPaymentGateway implements IPay
 	 * @return void
 	 */
 	public static function handle_release_action( \WC_Order $order ): void {
-		if ( $order->get_payment_method() !== self::ID ) {
-			return;
-		}
-
 		try {
 			$attempts = new AttemptManager( $order );
+			if ( ! $attempts->is_blocked() ) {
+				return;
+			}
 			$attempts->check( true );
 			if ( $order->needs_payment() && $attempts->release() ) {
 				ReconcileJob::schedule( $order ); // 放行後上一筆仍可能成功，重新追蹤
@@ -633,24 +638,29 @@ final class PayuniUniEmbedGateway extends AbstractPaymentGateway implements IPay
 	}
 
 	/**
-	 * 顧客在「付款」頁送出重新付款前，先確認上一筆 PAYUNi 是否已經付款（改選其他付款方式時也要，避免重複扣款）
+	 * 顧客要改用別的付款方式前，先確認上一筆 PAYUNi 付款（見 PendingPaymentGuard）
 	 *
-	 * @param mixed $order 訂單
-	 * @return void
+	 * 已付款會直接結算；已送出但結果未定時擋下，否則 PAYUNi 之後成功就會重複扣款。
+	 * 只開過付款畫面、沒有送出的不擋，但該畫面會作廢。
+	 *
+	 * @param string    $message 其他付款方式的攔截原因
+	 * @param \WC_Order $order   訂單
+	 * @param string    $chosen  顧客這次選的付款方式
+	 * @return string 攔截原因（給顧客看）；空字串 = 放行
 	 */
-	public static function redirect_paid_order( mixed $order ): void {
-		if ( ! $order instanceof \WC_Order ) {
-			return;
+	public static function get_pending_message( string $message, \WC_Order $order, string $chosen ): string {
+		if ( '' !== $message || self::ID === $chosen ) {
+			return $message; // 選 PAYUNi 時由 AttemptManager::prepare() 判定，並在完成頁顯示付款確認中
 		}
+
 		$attempts = new AttemptManager( $order );
-		if ( ! $attempts->has_unresolved() ) {
-			return;
+		if ( ! $attempts->has_records() ) {
+			return $message; // 沒用過 PAYUNi 站內付
 		}
-		$attempts->check();
-		if ( ! $order->needs_payment() ) {
-			\wp_safe_redirect( $order->get_checkout_order_received_url() );
-			exit;
+		if ( $attempts->has_unresolved() ) {
+			$attempts->check();
 		}
+		return ! $order->needs_payment() || $attempts->retire_unsent() ? $message : $attempts->get_waiting_message();
 	}
 
 	/**
@@ -664,12 +674,39 @@ final class PayuniUniEmbedGateway extends AbstractPaymentGateway implements IPay
 	 * @return void
 	 */
 	public static function handle_query_action( \WC_Order $order ): void {
-		if ( $order->get_payment_method() !== self::ID ) {
+		$attempts = new AttemptManager( $order );
+		if ( $order->get_payment_method() === self::ID ) {
+			self::query_current_trade( $order );
+		} elseif ( ! $attempts->has_unresolved() ) {
 			return;
 		}
 
+		// 其餘結果未定的付款（含重新付款前的舊編號）一併查詢；目前編號查不到時更要查
+		$attempts->check( true );
+
+		foreach ( $attempts->get_other_shop_attempts() as $attempt ) {
+			$order->add_order_note(
+				\sprintf(
+					/* translators: 1: 商店訂單編號 2: 商店代號 3: 測試或正式 */
+					\__( '⚠️ PAYUNi 站內付：編號 %1$s 是用另一組設定送出的（商店代號 %2$s，%3$s模式），用目前的設定查不到結果。請換回原設定再查詢，或到該商店的 PAYUNi 後台確認。', 'power_checkout' ),
+					$attempt['no'],
+					$attempt['mer_id'],
+					'test' === $attempt['mode'] ? \__( '測試', 'power_checkout' ) : \__( '正式', 'power_checkout' )
+				)
+			);
+		}
+	}
+
+	/**
+	 * 查詢目前編號並留備註；查不到或查詢失敗也要讓商家知道，不可沒有反應
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @return void
+	 */
+	private static function query_current_trade( \WC_Order $order ): void {
+		$trade_no = ( new PayuniUniEmbedMetaKeys( $order ) )->get_trade_no();
 		try {
-			$result = ( new UniQueryTradeClient( $order ) )->query();
+			$result = ( new UniQueryTradeClient( $order ) )->query( false );
 
 			$order->add_order_note(
 				\sprintf(
@@ -701,10 +738,17 @@ final class PayuniUniEmbedGateway extends AbstractPaymentGateway implements IPay
 				}
 				( new StatusManager( $result, $order ) )->update_order_status();
 			}
-
-			// 其餘結果未定的付款（含舊編號）一併查詢
-			( new AttemptManager( $order ) )->check( true );
 		} catch ( \Throwable $e ) {
+			if ( '' !== $trade_no ) {
+				$order->add_order_note(
+					\sprintf(
+						/* translators: 1: 商店訂單編號 2: 原因 */
+						\__( 'PAYUNi UNi Embed 交易查詢：編號 %1$s 查不到付款結果（%2$s）', 'power_checkout' ),
+						$trade_no,
+						$e->getMessage()
+					)
+				);
+			}
 			Plugin::logger(
 				"PAYUNi UNi Embed 交易查詢失敗 #{$order->get_id()}",
 				'error',

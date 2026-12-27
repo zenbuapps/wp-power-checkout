@@ -33,6 +33,7 @@ namespace J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\Http;
 
 use J7\PowerCheckout\Domains\Payment\Payuni\Shared\Helpers\PayuniCrypto;
 use J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\DTOs\PayuniUniEmbedSettingsDTO;
+use J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\Managers\AttemptManager;
 use J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\Managers\ReconcileJob;
 use J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\Managers\StatusManager;
 use J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\Shared\Helpers\PayuniUniEmbedMetaKeys;
@@ -179,6 +180,9 @@ final class PayuniUniEmbedCallback extends ApiBase {
 		}
 
 		// 8. 委派 StatusManager：在訂單鎖內重讀訂單後判斷冪等 / 終態 / 重複付款，再檢查 Gateway=9 / 金額 / Status / MerID
+		if ( ( new AttemptManager( $order ) )->has_unresolved() ) {
+			ReconcileJob::ensure_scheduled( $order ); // 結算途中行程被強制結束時，由背景對帳接手
+		}
 		try {
 			( new StatusManager( $inner, $order ) )->update_order_status();
 		} catch ( \Throwable $e ) {

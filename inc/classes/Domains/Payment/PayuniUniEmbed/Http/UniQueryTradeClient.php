@@ -73,12 +73,13 @@ final class UniQueryTradeClient {
 	/**
 	 * 依訂單 MerTradeNo 查詢 PAYUNi 交易資訊
 	 *
+	 * @param bool $note_failure 連線失敗是否寫訂單備註
 	 * @return array<string, mixed> 查詢結果內層（含 TradeStatus / PaymentType / MerTradeNo / DataSource 等）
 	 * @throws \Exception 缺 MerTradeNo / 連線失敗 / Status 非 SUCCESS / 驗章失敗
 	 */
-	public function query(): array {
+	public function query( bool $note_failure = true ): array {
 		$mer_trade_no = $this->get_mer_trade_no();
-		$outer        = $this->fetch( $mer_trade_no, self::TIMEOUT, true );
+		$outer        = $this->fetch( $mer_trade_no, self::TIMEOUT, $note_failure );
 
 		// 外層 Status 非 SUCCESS → throw（含 Status 字串）
 		if ( ! $this->is_mocked ) {

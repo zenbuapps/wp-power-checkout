@@ -54,9 +54,10 @@ final class ProviderRegister {
 			2
 		);
 
-		// PAYUNi UNi Embed 背景對帳 + 改用其他方式付款前先確認上一筆 —— 無條件註冊，金流停用後在途付款仍要能確認
+		// 改用其他付款方式前，先確認上一筆付款；PAYUNi UNi Embed 背景對帳 —— 無條件註冊，金流停用後在途付款仍要能確認
+		Shared\Services\PendingPaymentGuard::register_hooks();
+		\add_filter( Shared\Services\PendingPaymentGuard::FILTER, [ PayuniUniEmbed\Services\PayuniUniEmbedGateway::class, 'get_pending_message' ], 10, 3 );
 		PayuniUniEmbed\Managers\ReconcileJob::register_hooks();
-		\add_action( 'woocommerce_before_pay_action', [ PayuniUniEmbed\Services\PayuniUniEmbedGateway::class, 'redirect_paid_order' ] );
 
 		// PayNow Webhook（payment_result）NotifyURL + block 結帳整合 —— 無條件註冊（不依賴 gateway 啟用）。
 		// 理由：PayNow 為 server-to-server Webhook（source of truth），端點須恆常可達並 always 回 200

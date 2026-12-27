@@ -39,6 +39,9 @@ final class StatusManager {
 	/** @var string UNi Embed 交易標記 Gateway 固定值（9=IFrame，與 UPP 的 2 區隔，防 UPP 回調混入 UNi Embed 路徑） */
 	private const GATEWAY_VALUE = '9';
 
+	/** @var string 貨到付款：訂單成立時還沒收到錢 */
+	private const COD = 'cod';
+
 	/**
 	 * Constructor
 	 *
@@ -60,17 +63,20 @@ final class StatusManager {
 		OrderLock::run( $this->order, AttemptManager::LOCK_SCOPE, fn() => $this->apply() );
 	}
 
-	/** 鎖內依最新的訂單內容套用付款結果 @return void */
+	/**
+	 * 鎖內依最新的訂單內容套用付款結果
+	 *
+	 * @return void
+	 * @throws \RuntimeException 付款結果沒有寫入訂單（背景對帳會再查一次）
+	 */
 	private function apply(): void {
 		$trade_no = (string) ( $this->inner_payload['TradeNo'] ?? '' );
-		if ( '' !== $trade_no && $trade_no === (string) $this->order->get_transaction_id() ) {
+		if ( $this->is_own_payment( $trade_no ) ) {
+			$this->finish( $trade_no ); // 已入帳；上次若在標記完成前中斷，在這裡補上
 			return;
 		}
-		// 保留中且已有交易編號 = 錢已收、等商家處理（例：金額變更），再收到另一筆也算重複付款
-		$is_held = $this->order->has_status( OrderStatus::ON_HOLD->value ) && '' !== (string) $this->order->get_transaction_id();
-		if ( $is_held || $this->order->is_paid()
-			|| $this->order->has_status( [ OrderStatus::COMPLETED->value, OrderStatus::REFUNDED->value, OrderStatus::CANCELLED->value ] ) ) {
-			$this->note_extra_payment( $trade_no );
+		if ( ! $this->can_settle() ) {
+			$this->handle_unexpected_payment( $trade_no );
 			return;
 		}
 
@@ -126,6 +132,25 @@ final class StatusManager {
 			return;
 		}
 
+		// 已在 PAYUNi 後台全額退款：錢不在商家手上，不可當成已付款
+		if ( $this->is_refund_pending() ) {
+			return;
+		}
+		if ( $this->is_fully_refunded() ) {
+			if ( ( new PayuniUniEmbedMetaKeys( $this->order ) )->mark_trade_noted( (string) ( $this->inner_payload['TradeNo'] ?? '' ) ) ) {
+				$this->order->add_order_note(
+					\sprintf(
+						/* translators: 1: 金額 2: PAYUNi TradeNo */
+						\__( 'PAYUNi 站內付收到的付款 %1$s 元已在 PAYUNi 後台全額退款（TradeNo：%2$s），不列為已付款，訂單狀態沒有變更。', 'power_checkout' ),
+						(string) ( $this->inner_payload['TradeAmt'] ?? '' ),
+						(string) ( $this->inner_payload['TradeNo'] ?? '' )
+					)
+				);
+			}
+			( new AttemptManager( $this->order ) )->close( (string) ( $this->inner_payload['MerTradeNo'] ?? '' ) );
+			return;
+		}
+
 		// 金額防竄改：TradeAmt 不符 → 維持 pending + 告警 note
 		if ( ! $this->is_amount_matched() ) {
 			if ( $this->is_sent_amount() ) {
@@ -146,19 +171,102 @@ final class StatusManager {
 			return;
 		}
 
+		$trade_no = (string) ( $this->inner_payload['TradeNo'] ?? '' );
+		if ( $this->is_partially_refunded() ) {
+			$this->hold(
+				\sprintf(
+					/* translators: 1: 付款金額 2: 已退款金額 3: PAYUNi TradeNo */
+					\__( '⚠️ PAYUNi 站內付已收款 %1$s 元，但其中 %2$s 元已在 PAYUNi 後台退款（TradeNo：%3$s）。訂單先保留，請確認後再手動更新訂單狀態。', 'power_checkout' ),
+					(string) ( $this->inner_payload['TradeAmt'] ?? '' ),
+					(string) ( $this->inner_payload['RefundAmt'] ?? '' ),
+					$trade_no
+				)
+			);
+			return;
+		}
+
 		$this->record_payment();
+		$this->order->payment_complete( $trade_no );
+		$this->order->update_status( OrderStatus::PROCESSING->value );
+		$this->finish( $trade_no );
 
 		$this->order->add_order_note(
 			WP::array_to_html( $this->inner_payload, [ 'title' => 'PAYUNi UNi Embed 付款成功通知' ] )
 		);
-
-		$trade_no = (string) ( $this->inner_payload['TradeNo'] ?? '' );
-		$this->order->payment_complete( $trade_no );
-		$this->order->update_status( OrderStatus::PROCESSING->value );
 	}
 
 	/**
-	 * 記錄實際收款的這一筆：付款明細、交易編號、付款方式，之後的查詢與退款才會對到它
+	 * 確認付款結果真的寫進資料庫，才把這筆付款標成有最終結果
+	 *
+	 * 順序不可顛倒：先標記再入帳的話，中間被中斷會變成「錢已收、訂單仍待付款、對帳不再查詢」，顧客還能再付一次。
+	 *
+	 * @param string $trade_no TradeNo（UNi 序號）
+	 * @return void
+	 * @throws \RuntimeException 訂單仍是未付款（維持未定，留給背景對帳）
+	 */
+	private function finish( string $trade_no ): void {
+		OrderLock::reload( $this->order );
+		if ( ! $this->is_own_payment( $trade_no ) ) {
+			throw new \RuntimeException( "PAYUNi UNi Embed 付款結果沒有寫入訂單 #{$this->order->get_id()}，稍後由背景對帳重試" );
+		}
+		if ( $trade_no !== (string) $this->order->get_transaction_id() ) {
+			// payment_complete() 途中有例外時，WooCommerce 會吞掉例外而沒寫交易編號
+			$this->order->set_transaction_id( $trade_no );
+			$this->order->save();
+		}
+		( new AttemptManager( $this->order ) )->close( (string) ( $this->inner_payload['MerTradeNo'] ?? '' ) );
+	}
+
+	/**
+	 * 訂單上記錄的收款是不是這一筆
+	 *
+	 * @param string $trade_no TradeNo（UNi 序號）
+	 * @return bool
+	 */
+	private function is_own_payment( string $trade_no ): bool {
+		if ( '' === $trade_no ) {
+			return false;
+		}
+		$recorded = (string) $this->order->get_transaction_id();
+		if ( '' !== $recorded ) {
+			return $trade_no === $recorded;
+		}
+		// 付款明細比訂單狀態先寫入，所以要連狀態一起看才算入帳
+		return PayuniUniEmbedGateway::ID === $this->order->get_payment_method()
+		&& ! $this->is_awaiting_payment()
+		&& $trade_no === (string) ( ( new PayuniUniEmbedMetaKeys( $this->order ) )->get_payment_detail()['TradeNo'] ?? '' );
+	}
+
+	/** @return bool 訂單是否在等顧客付款（顧客現在就能付款的狀態） */
+	private function is_awaiting_payment(): bool {
+		$statuses = \apply_filters( 'woocommerce_valid_order_statuses_for_payment', [ OrderStatus::PENDING->value, OrderStatus::FAILED->value ], $this->order );
+		return $this->order->has_status( [ ...\array_values( (array) $statuses ), 'checkout-draft' ] );
+	}
+
+	/** @return bool 訂單是否已有收款紀錄 */
+	private function has_collected(): bool {
+		return null !== $this->order->get_date_paid() || '' !== (string) $this->order->get_transaction_id();
+	}
+
+	/**
+	 * 這筆成功付款能不能拿來結算訂單
+	 *
+	 * 顧客現在就能付款的狀態一律可以。保留或自訂狀態（例：出貨中）要看有沒有收過款：收過就是另一筆付款。
+	 *
+	 * @return bool
+	 */
+	private function can_settle(): bool {
+		if ( $this->order->is_paid() || $this->order->has_status( [ OrderStatus::COMPLETED->value, OrderStatus::REFUNDED->value, OrderStatus::CANCELLED->value ] ) ) {
+			return false;
+		}
+		if ( $this->is_awaiting_payment() ) {
+			return true;
+		}
+		return ! $this->has_collected() && ( $this->order->has_status( OrderStatus::ON_HOLD->value ) || self::COD !== $this->order->get_payment_method() );
+	}
+
+	/**
+	 * 記錄實際收款的這一筆：付款明細、交易編號、付款方式，之後的查詢與退款才會對到它（標記完成在 finish()）
 	 *
 	 * @return void
 	 */
@@ -171,7 +279,6 @@ final class StatusManager {
 
 		$mer_trade_no = (string) ( $this->inner_payload['MerTradeNo'] ?? '' );
 		if ( '' !== $mer_trade_no && $attempts->owns( $mer_trade_no ) ) {
-			$attempts->close( $mer_trade_no );
 			$meta_keys->update_trade_no( $mer_trade_no );
 		}
 
@@ -197,10 +304,7 @@ final class StatusManager {
 	 * @return void
 	 */
 	private function hold_for_changed_total(): void {
-		$this->record_payment();
-		$this->order->set_transaction_id( (string) ( $this->inner_payload['TradeNo'] ?? '' ) );
-		$this->order->update_status(
-			OrderStatus::ON_HOLD->value,
+		$this->hold(
 			\sprintf(
 				/* translators: 1: 實收金額 2: 訂單目前金額 3: PAYUNi TradeNo */
 				\__( '⚠️ PAYUNi 站內付已收款 %1$s 元，但訂單金額在付款期間改成 %2$d 元（TradeNo：%3$s）。訂單先保留，請確認後補收或退還差額，再手動更新訂單狀態。', 'power_checkout' ),
@@ -212,34 +316,99 @@ final class StatusManager {
 	}
 
 	/**
-	 * 訂單已付款 / 已取消 / 已退款，又收到另一筆成功的付款：不改訂單，留備註請商家確認
+	 * 錢已收但不能直接出貨：訂單轉保留，等商家處理
+	 *
+	 * @param string $note 訂單備註
+	 * @return void
+	 */
+	private function hold( string $note ): void {
+		$trade_no = (string) ( $this->inner_payload['TradeNo'] ?? '' );
+		$this->record_payment();
+		$this->order->set_transaction_id( $trade_no );
+		$this->order->update_status( OrderStatus::ON_HOLD->value );
+		$this->finish( $trade_no );
+		$this->order->add_order_note( $note ); // 訂單原本就是保留時，update_status() 不會寫備註
+	}
+
+	/**
+	 * 訂單不是等待付款的狀態，卻收到一筆成功的付款：不改訂單狀態，留備註請商家處理
 	 *
 	 * @param string $trade_no TradeNo（UNi 序號）
 	 * @return void
 	 */
-	private function note_extra_payment( string $trade_no ): void {
+	private function handle_unexpected_payment( string $trade_no ): void {
 		if ( '' === $trade_no || self::STATUS_SUCCESS !== ( $this->inner_payload['Status'] ?? '' )
 			|| PayuniUniEmbedTradeStatus::Paid->value !== (int) ( $this->inner_payload['TradeStatus'] ?? -1 )
-			|| ! $this->is_merchant_matched() || ! $this->is_gateway_matched() ) {
+			|| ! $this->is_merchant_matched() || ! $this->is_gateway_matched() || $this->is_refund_pending() ) {
 			return;
 		}
 
+		$meta_keys    = new PayuniUniEmbedMetaKeys( $this->order );
 		$mer_trade_no = (string) ( $this->inner_payload['MerTradeNo'] ?? '' );
-		( new AttemptManager( $this->order ) )->close( $mer_trade_no );
-		if ( ! ( new PayuniUniEmbedMetaKeys( $this->order ) )->mark_trade_noted( $trade_no ) ) {
-			return;
+		if ( ! $this->is_fully_refunded() && ! $meta_keys->is_trade_noted( $trade_no ) ) {
+			$is_first = ! $this->has_collected();
+			if ( $is_first && $this->order->has_status( OrderStatus::CANCELLED->value ) ) {
+				// 這張訂單唯一的一筆收款：存下明細與交易編號，商家才能在後台直接退款
+				$this->record_payment();
+				$this->order->set_transaction_id( $trade_no );
+				$this->order->save();
+			}
+			$this->order->add_order_note( $this->get_unexpected_note( $trade_no, $mer_trade_no, $is_first ) );
+			$meta_keys->mark_trade_noted( $trade_no );
 		}
+		( new AttemptManager( $this->order ) )->close( $mer_trade_no );
+	}
 
-		$this->order->add_order_note(
-			\sprintf(
-				/* translators: 1: 情況 2: 金額 3: PAYUNi TradeNo 4: 商店訂單編號 */
-				\__( '⚠️ PAYUNi 站內付疑似重複付款：%1$s，又收到一筆付款 %2$s 元（TradeNo：%3$s，商店訂單編號：%4$s）。訂單狀態沒有變更，請到 PAYUNi 後台確認是否需要退款。', 'power_checkout' ),
-				$this->order->has_status( [ OrderStatus::REFUNDED->value, OrderStatus::CANCELLED->value ] ) ? \__( '訂單已取消或已退款', 'power_checkout' ) : \__( '訂單已收過款項', 'power_checkout' ),
-				(string) ( $this->inner_payload['TradeAmt'] ?? '' ),
-				$trade_no,
-				$mer_trade_no
-			)
-		);
+	/**
+	 * @param string $trade_no     TradeNo（UNi 序號）
+	 * @param string $mer_trade_no 商店訂單編號
+	 * @param bool   $is_first     訂單先前沒有收款紀錄
+	 * @return string 備註文字
+	 */
+	private function get_unexpected_note( string $trade_no, string $mer_trade_no, bool $is_first ): string {
+		if ( ! $is_first ) {
+			/* translators: 1: 金額 2: PAYUNi TradeNo 3: 商店訂單編號 */
+			$text = \__( '⚠️ PAYUNi 站內付疑似重複付款：訂單已收過款項，又收到一筆付款 %1$s 元（TradeNo：%2$s，商店訂單編號：%3$s）。訂單狀態沒有變更，請到 PAYUNi 後台確認是否需要退款。', 'power_checkout' );
+		} elseif ( $this->order->has_status( OrderStatus::CANCELLED->value ) ) {
+			/* translators: 1: 金額 2: PAYUNi TradeNo 3: 商店訂單編號 */
+			$text = \__( '⚠️ 訂單取消後，PAYUNi 站內付才收到顧客付款 %1$s 元（TradeNo：%2$s，商店訂單編號：%3$s）。訂單維持取消，已記錄付款資料：不出貨請在本頁退款；要出貨請手動改為處理中。', 'power_checkout' );
+		} elseif ( $this->order->has_status( OrderStatus::REFUNDED->value ) ) {
+			/* translators: 1: 金額 2: PAYUNi TradeNo 3: 商店訂單編號 */
+			$text = \__( '⚠️ 訂單改為已退款後，PAYUNi 站內付才收到顧客付款 %1$s 元（TradeNo：%2$s，商店訂單編號：%3$s）。訂單狀態沒有變更，請到 PAYUNi 後台退款。', 'power_checkout' );
+		} else {
+			/* translators: 1: 金額 2: PAYUNi TradeNo 3: 商店訂單編號 4: 訂單目前的付款方式 */
+			$text = \__( '⚠️ PAYUNi 站內付已收到顧客付款 %1$s 元（TradeNo：%2$s，商店訂單編號：%3$s），但訂單目前的付款方式是「%4$s」，而且還沒有收款紀錄。請不要再向顧客收款；若已經收了，請到 PAYUNi 後台退款。', 'power_checkout' );
+		}
+		return \sprintf( $text, (string) ( $this->inner_payload['TradeAmt'] ?? '' ), $trade_no, $mer_trade_no, $this->order->get_payment_method_title() );
+	}
+
+	/** @return bool 是否已在 PAYUNi 後台退款或退款中（只有交易查詢會帶 RefundStatus：1=申請中、2=成功、3=取消、8=處理中） */
+	private function has_refund(): bool {
+		return \in_array( (string) ( $this->inner_payload['RefundStatus'] ?? '' ), [ '1', '2', '8' ], true );
+	}
+
+	/** @return bool 退款是否涵蓋全部金額（含還沒完成的退款） */
+	private function is_whole_refund(): bool {
+		$remain = (string) ( $this->inner_payload['RemainAmt'] ?? '' );
+		if ( \ctype_digit( $remain ) ) {
+			return 0 === (int) $remain;
+		}
+		return (int) ( $this->inner_payload['RefundAmt'] ?? 0 ) >= (int) ( $this->inner_payload['TradeAmt'] ?? 0 );
+	}
+
+	/** @return bool 全額退款已完成：錢已退回，不能入帳 */
+	private function is_fully_refunded(): bool {
+		return '2' === (string) ( $this->inner_payload['RefundStatus'] ?? '' ) && $this->is_whole_refund();
+	}
+
+	/** @return bool 全額退款還在處理：結果未定，先不入帳也不放行重新付款 */
+	private function is_refund_pending(): bool {
+		return $this->has_refund() && $this->is_whole_refund() && ! $this->is_fully_refunded();
+	}
+
+	/** @return bool 只退了一部分 */
+	private function is_partially_refunded(): bool {
+		return $this->has_refund() && ! $this->is_whole_refund();
 	}
 
 	/** @return bool 通知金額是否等於這筆付款當時實際送出的金額 */

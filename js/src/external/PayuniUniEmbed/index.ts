@@ -113,7 +113,7 @@ const submitPayment = async (
 				// V3：前端僅回報「已完成 SDK 綁定」；金額與授權一律後端 merchant_trade 處理
 				trade_result: 'bound',
 				token_id: data.token_id,
-				amount: data.amount,
+				amount_id: data.amount_id,
 			}),
 		})
 
