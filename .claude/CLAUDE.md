@@ -12,7 +12,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - **Shopline Payment (SLP)** — Redirect-based payment (credit card, ATM, Apple Pay, LINE Pay, JKOPay, ZingalaCard)
 - **SLP Embedded** (`shopline_payment_embedded`) — Embedded payment (JS SDK + `trade/payment/create`, credit card + installment only); credentials shared with SLP redirect (`RedirectSettingsDTO`); two-phase via `/pay/{order_id}/dispatch` (init → confirm); each attempt uses a unique `referenceOrderId`; results via shared SLP webhook or order-received active query; [GAP: SLP sandbox PCI API returns `1005 No interface access permission` — end-to-end payment/refund unverified until SHOPLINE enables SDK permission on the sandbox merchant]
 - **ECPay AIO** (`ecpay_aio`) — Redirect-based payment via ECPay Cashier V5; CheckMacValue SHA256; supports credit card (one-time/installment/period), ATM, WebATM, CVS, BARCODE, ApplePay
-- **ECPay ECPG** (`ecpay_ecpg`) — Embedded payment (站內付 2.0); frontend JS SDK, AES-128-CBC, 3DS ThreeDURL; credit card only
+- **ECPay ECPG** (`ecpay_ecpg`) — Embedded payment (站內付 2.0); frontend JS SDK, AES-128-CBC, 3DS ThreeDURL; credit card, plus optional ATM / CVS code / CVS barcode (`offlinePayments`, default off for every site)
 - **ECPay Logistics** (`ecpay_logistics`) — ECPay AllInOne Logistics v2; convenience store (FAMI/UNIMART/HILIFE) + home delivery (HOME, with temperature); B2C (2000132) + C2C (2000933) account types; COD (IsCollection) + online payment; two-phase store selection (TempTrade → CreateByTempTrade); AES-JSON callback
 - **Amego** — Taiwan e-invoice issuance/void
 - **ECPay Invoice** (`ecpay`) — Taiwan e-invoice via ECPay; AES-128-CBC; company (UBN) invoices use the **B2C** API with `CustomerIdentifier` (see ECPay Company Invoice); parallel with Amego, switchable from admin
@@ -496,6 +496,17 @@ ECPay callbacks use `permission_callback: __return_true`; auth is verified insid
 4. Backend calls `EcpgApiClient::create_payment()` → if `ThreeDInfo.ThreeDURL` non-empty, returns `three_d_url` → frontend redirects to 3DS; otherwise waits for ReturnURL
 5. ECPay sends JSON POST to `/wp-json/power-checkout/ecpay/ecpg/return` — AES-128-CBC decrypted, TransCode + RtnCode double-checked; order lookup matches current trade no **and** history; already-paid/refunded orders are not re-settled (a different paid number only adds a「疑似重複付款」note); success writes the **settled** MerchantTradeNo back to `_pc_ecpay_trade_no` (refund DoAction pairs it with the detail's TradeNo)
 6. Refund: credit card only → DoAction via ecpayment domain, **smart refund** (same router as AIO); non-credit returns `WP_Error('refund_unsupported')`; on failure: `fail_gateway_refund()`
+
+#### ATM / CVS code / CVS barcode inside ECPG (`Managers/OfflinePaymentManager`)
+
+- Setting `offlinePayments` (`ATM` / `CVS` / `BARCODE`), **default empty for new and existing sites**. Not `allowedPayments`: its default and already-stored values contain ATM / CVS / BARCODE, so reading it would switch the methods on after an update. Empty → the GetTokenbyTrade request is the same as before
+- PayToken must come from the SDK `getPayToken()` for **every** method. Sending the GetTokenbyTrade `Token` as `PayToken` always answers `5100058` (no matching token data); `EcpgApiClient::get_code()` did that and is `@deprecated`
+- `ChoosePaymentList` = credit card + enabled methods. ECPay hides a method whose amount limit is exceeded, as long as another method is in the list
+- create-payment response with a code → saved to `_pc_ecpay_payment_info`, order stays `pending`, response carries `code_url` (order-received), email `pc_payment_info` sent (enabled by default, only ever sent for this feature)
+- ReturnURL: a code-issued notice (`RtnCode` 2 / 10100073, or `RtnCode` 1 with `TradeStatus` 0 on a code method) is never treated as paid; paid notices go through `StatusManager` as usual. `EcpgCallback` and `OfflinePaymentManager` are registered even when the gateway is disabled, so issued codes can still settle
+- Overdue: the order-received page says the deadline has passed; WooCommerce hold-stock does not cancel the order before deadline + 3 days (barcode payments are reported about 2 days later), afterwards the normal WooCommerce rule applies
+- Refund: not supported by API, handled manually in the ECPay back office
+- **Changing to another gateway** (`Ecpg/Managers/PendingManager` on filter `power_checkout_pending_payment_message`, blocked by `Payment/Shared/Services/PendingPaymentGuard`): `EcpgFrontendApi` records the MerchantTradeNo with `PendingPaymentWindow::open()` **before** CreatePayment; a number can be sent once (409 afterwards). Cleared by a code issued, an explicit rejection (`EcpgRejectedException`), or ReturnURL; a timeout keeps it. While recorded, another gateway is blocked for at most 30 minutes or until the order action `pc_pending_payment_release`; each attempt asks `Cashier/QueryTrade` (paid + same amount → settled; `TradeStatus` 0 also covers an unfinished 3DS, so it never means failed). A payment screen that was only opened is retired instead: the token is deleted and an old tab cannot submit. Paying again with ECPG itself is not blocked. **Paid but wrong amount** → `PendingPaymentWindow::hold()`: payment detail / method / number recorded, order `on-hold` with one note (no time limit, nothing can be paid until the merchant acts); the same payment arriving again changes nothing, unless the merchant made the order total equal → settled. If the merchant sets the order back to pending, the customer may pay again. While on hold, another successful payment only adds「疑似重複付款」
 
 ### Smart Refund Routing (ecpay_aio + ecpay_ecpg)
 
@@ -1028,7 +1039,8 @@ Existing TW display format (`DefaultSetting::modify_tw_address_formats`) stays a
 | `_pc_ecpay_redirect_pending` | AIO: `process_payment` ran and the order-received page should auto-redirect to ECPay once |
 | `_pc_ecpay_payment_detail` | ECPay payment result detail (ReturnURL / CreatePayment response) |
 | `_pc_ecpay_payment_info` | ATM/CVS/BARCODE payment info (BankCode, vAccount, PaymentNo, Barcode, ExpireDate) |
-| `_pc_ecpay_ecpg_token` | ECPG GetTokenbyTrade token (stored for frontend SDK) |
+| `_pc_ecpay_ecpg_token` | ECPG GetTokenbyTrade token (stored for frontend SDK; deleted once an ATM / CVS code is issued) |
+| `_pc_ecpay_ecpg_payment_chosen` | ECPG: `yes` = the method in `_pc_ecpay_ecpg_payment` was picked by the customer inside the SDK (a retry lists every method again), not preset by custom code |
 | `_pc_ecpay_credit_variant` | Credit card variant: `''` / `'installment'` / `'period'` |
 | `_pc_ecpay_installment` | Credit card installment count (e.g. `'6'`) |
 | `_pc_logistics_provider_id` | Which logistics provider was used (e.g. `ecpay_logistics`) |
@@ -1061,6 +1073,7 @@ Existing TW display format (`DefaultSetting::modify_tw_address_formats`) stays a
 | `_pc_payuni_uni_capture_status` | Credit card capture/void status (`''` / `'captured'` / `'voided'`) — UNi Embed |
 | `_pc_payuni_uni_credit_hash` | Buyer token (buyer credit card hash); **not** card number or CVC |
 | `_pc_payuni_uni_credit_life` | Buyer credit card expiry (MMYY format) |
+| `_pc_pending_payments` | Payments sent but not decided, per gateway-side number (`gateway`, `since`, `state` sent / released / retired / held); managed only by `PendingPaymentWindow`, blocks changing to another gateway. `held` = the platform confirmed the payment but the amount differs (order put on hold once, see `PendingPaymentWindow::hold()`) |
 | `_pc_paynow_trade_no` | MerTradeNo idempotency key (format `PCN{order_id}`); written by `before_process_payment`; auxiliary for reconciliation (not Webhook lookup key) |
 | `_pc_paynow_payment_intent_id` | PaymentIntentId (`pp_xxx`); written by `before_process_payment`; **primary key for Webhook order lookup** (`get_order_by_payment_intent_id`) |
 | `_pc_paynow_payment_intent_history` | PayNow: replaced PaymentIntentIds (multi-row); webhook lookup fallback so an earlier ATM / CVS code still settles |

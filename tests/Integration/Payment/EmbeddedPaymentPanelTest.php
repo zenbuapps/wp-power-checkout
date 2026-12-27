@@ -152,6 +152,7 @@ final class EmbeddedPaymentPanelTest extends TestCase {
 					],
 				]
 			);
+			EcpgGateway::delete_ecpg_token( $order ); // 取號成功時會清掉 Token
 		} else {
 			$this->mock_paynow_intent( 'pending_review', self::provide_paynow_codes()['ATM'][0] );
 		}
@@ -212,7 +213,7 @@ final class EmbeddedPaymentPanelTest extends TestCase {
 	/** @return array<string, array{class-string<AbstractPaymentGateway>, string}> */
 	public static function provide_gateways(): array {
 		return [
-			'綠界站內付'   => [ EcpgGateway::class, 'power_checkout_ecpg_data' ],
+			'綠界站內付'    => [ EcpgGateway::class, 'power_checkout_ecpg_data' ],
 			'PAYUNi'   => [ PayuniUniEmbedGateway::class, 'power_checkout_payuni_uni_data' ],
 			'PayNow'   => [ PaynowGateway::class, 'power_checkout_paynow_data' ],
 			'SHOPLINE' => [ EmbeddedGateway::class, 'power_checkout_slp_embedded_data' ],
@@ -220,24 +221,29 @@ final class EmbeddedPaymentPanelTest extends TestCase {
 	}
 
 	/**
-	 * 綠界：最後一次選 ATM / 超商時不顯示刷卡區（即使還留著舊 Token），改列繳費資訊；改回信用卡再顯示刷卡區
+	 * 綠界：有 Token 就顯示付款區（指定 ATM 時由付款區取號）；取號後 Token 已清除，改列繳費資訊
 	 *
 	 * @group edge
 	 */
-	public function test_綠界取號後不顯示刷卡區_改回信用卡再顯示(): void {
+	public function test_綠界取號前顯示付款區_取號後列繳費資訊(): void {
 		$order = $this->create_embedded_order( EcpgGateway::ID );
-		$order->update_meta_data( '_pc_ecpay_ecpg_token', 'token' );
-		$order->save();
-		$meta = new EcpgMetaKeys( $order );
+		( new EcpgMetaKeys( $order ) )->update_payment( EcpayPaymentMethod::ATM );
 
-		// 取號失敗：沒有號碼可列，只提供「前往付款」
-		$meta->update_payment( EcpayPaymentMethod::ATM );
+		// 取 Token 失敗：沒有號碼可列，只提供「前往付款」
 		$this->assertNull( $this->render_order_received( new EcpgGateway(), $order, 'power_checkout_ecpg_data' ) );
 		$html = $this->render_notice( EcpgGateway::class, $order );
 		$this->assertStringNotContainsString( '繳費資訊', $html );
 		$this->assertStringContainsString( '前往付款', $html );
 
+		$order->update_meta_data( '_pc_ecpay_ecpg_token', 'token' );
+		$order->save();
+		$data = $this->render_order_received( new EcpgGateway(), $order, 'power_checkout_ecpg_data' );
+		$this->assertNotNull( $data );
+		$this->assertStringNotContainsString( '信用卡', $data['panel']['hint'] );
+		$this->assertSame( '', $this->render_notice( EcpgGateway::class, $order ) );
+
 		// 已取號
+		EcpgGateway::delete_ecpg_token( $order );
 		( new EcpayMetaKeys( $order ) )->update_payment_info(
 			[
 				'ATMInfo' => [
@@ -247,13 +253,7 @@ final class EmbeddedPaymentPanelTest extends TestCase {
 				],
 			]
 		);
-		$this->assertNull( $this->render_order_received( new EcpgGateway(), $order, 'power_checkout_ecpg_data' ) );
 		$this->assertStringContainsString( '9103522175887271', $this->render_notice( EcpgGateway::class, $order ) );
-
-		// 改回信用卡
-		$meta->update_payment( EcpayPaymentMethod::CREDIT );
-		$this->assertNotNull( $this->render_order_received( new EcpgGateway(), $order, 'power_checkout_ecpg_data' ) );
-		$this->assertSame( '', $this->render_notice( EcpgGateway::class, $order ) );
 	}
 
 	/**
@@ -314,7 +314,12 @@ final class EmbeddedPaymentPanelTest extends TestCase {
 	 */
 	public function test_PayNow依付款意圖狀態顯示付款元件或確認中(): void {
 		$order = $this->create_embedded_order( PaynowGateway::ID );
-		foreach ( [ 'draft' => 'no', 'canceled' => 'no', 'pending_review' => 'yes', 'success' => 'yes' ] as $status => $awaiting ) {
+		foreach ( [
+			'draft'          => 'no',
+			'canceled'       => 'no',
+			'pending_review' => 'yes',
+			'success'        => 'yes',
+		] as $status => $awaiting ) {
 			$this->mock_paynow_intent( $status, [ 'atmInfo' => null ] );
 			$data = $this->render_order_received( new PaynowGateway(), $order, 'power_checkout_paynow_data' );
 			$this->assertSame( $awaiting, $data['awaiting_confirmation'] ?? null, $status );

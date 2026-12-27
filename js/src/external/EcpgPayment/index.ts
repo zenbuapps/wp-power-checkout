@@ -8,10 +8,11 @@
  *   2. 依序載入綠界 SDK 三依賴：jQuery（WP bundle 已帶）→ node-forge → /Scripts/sdk-1.0.0.js
  *   3. ECPay.initialize('Stage'|'Prod', 1, cb) → ECPay.createPayment(token, 'zh-TW', cb, 'V2')
  *      在固定容器 #ECPayPayment（container_id）渲染收單 UI
- *   4. 顧客輸入卡片 → 點「確認付款」→ ECPay.getPayToken(cb) 取 PayToken（cb 第一參數為物件，取 .PayToken）
+ *   4. 顧客輸入卡片，或選 ATM / 超商（店家開啟時）→ 點「確認付款」→ ECPay.getPayToken(cb) 取 PayToken（cb 第一參數為物件，取 .PayToken）
  *   5. POST create_payment_url { order_id, order_key, pay_token } 觸發後端 CreatePayment
  *   6. 依回應 data.three_d_url（後端已把巢狀 ThreeDInfo.ThreeDURL 攤平）：
- *        非空 → window.location = three_d_url 完成 3DS；空 → 付款區換成固定的「付款已送出」
+ *        非空 → window.location = three_d_url 完成 3DS；data.code_url 非空（ATM / 超商已取號）→ 回完成頁看繳費資訊；
+ *        都沒有 → 付款區換成固定的「付款已送出」
  *
  * SDK 方法簽章與依賴順序唯一來源：ECPay-API-Skill guides/02-payment-ecpg.md（禁猜）。
  * create-payment 端點以 order_key 授權（非 nonce），故用 fetch 直接 POST，不帶 X-WP-Nonce。
@@ -123,6 +124,13 @@ const submitPayment = async (
 			return
 		}
 
+		// ATM / 超商已取號：回完成頁看繳費資訊
+		const codeUrl = result.data?.code_url
+		if (codeUrl) {
+			window.location.assign(codeUrl)
+			return
+		}
+
 		// 不需 3DS：付款已建立，最終結果由 ReturnURL 幕後通知；換成固定文字，避免顧客再送一次
 		panel.showSent()
 	} catch (err) {
@@ -178,7 +186,7 @@ const startEcpgPayment = async (data: IEcpgData): Promise<void> => {
 					panel.setLoading(true)
 					sdk.getPayToken((paymentInfo: IEcpayPaymentInfo | null, payErr) => {
 						if (payErr != null) {
-							ElMessage.error('取得付款資訊失敗，請確認卡片資訊')
+							ElMessage.error('付款資料不完整，請依畫面提示填寫或選擇')
 							panel.setLoading(false)
 							console.error('ECPay.getPayToken 失敗', payErr)
 							return
@@ -187,7 +195,7 @@ const startEcpgPayment = async (data: IEcpgData): Promise<void> => {
 						// paymentInfo.PayToken 才是字串，不可送整個物件
 						const payToken = paymentInfo?.PayToken
 						if (!payToken || typeof payToken !== 'string') {
-							ElMessage.error('PayToken 無效，請重新輸入卡片資訊')
+							ElMessage.error('付款資料已失效，請重新填寫')
 							panel.setLoading(false)
 							return
 						}

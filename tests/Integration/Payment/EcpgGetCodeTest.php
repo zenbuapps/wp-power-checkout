@@ -6,7 +6,7 @@
  *  - allowedPayments 預設含 ATM/CVS/BARCODE
  *  - GetTokenParams 接受 ATMInfo / CVSInfo / BarcodeInfo（依 ChoosePaymentList）
  *  - EcpgApiClient::get_code() 取號（GetToken → CreatePayment 直接用 Token）→ 回各自取號資訊
- *  - EcpgGateway::before_process_payment 非信用卡分支 → 寫 _pc_ecpay_payment_info + order note，訂單維持 pending
+ *  - 下單後由 SDK 付款畫面取號的流程見 EcpgOfflinePaymentTest（get_code() 只為既有客製程式保留）
  *  - 取號 ≠ 付款：訂單維持待付款，付款完成由 ReturnURL（RtnCode=1）流轉 processing（沿用 StatusManager）
  *
  * 真 API 呼叫以 API_MODE=mock 攔截（不打綠界）；取號資訊解析以 parse_response()
@@ -258,54 +258,6 @@ final class EcpgGetCodeTest extends TestCase {
 	}
 
 	// ========== before_process_payment 非信用卡分支 ==========
-
-	/**
-	 * @test
-	 * @group happy
-	 */
-	public function test_下單時ATM取號寫入payment_info並維持pending(): void {
-		// Given: ATM 訂單（MOCK）
-		$order   = $this->create_ecpg_order( EcpayPaymentMethod::ATM->value );
-		$gateway = new EcpgGateway();
-
-		// When: 走 process_payment（內部呼叫 before_process_payment 非信用卡分支）
-		$result = $gateway->process_payment( $order->get_id() );
-
-		// Then: process_payment 成功
-		$this->assertSame( 'success', $result['result'] );
-
-		$fresh = wc_get_order( $order->get_id() );
-		// 取號資訊寫入 _pc_ecpay_payment_info
-		$info = ( new EcpayMetaKeys( $fresh ) )->get_payment_info();
-		$this->assertNotEmpty( $info );
-		$this->assertArrayHasKey( 'ATMInfo', $info );
-		$this->assertNotSame( '', (string) ( $info['ATMInfo']['vAccount'] ?? '' ) );
-
-		// 取號 ≠ 付款：訂單維持待付款（pending）
-		$this->assert_order_status( $fresh, 'pending' );
-		// order note 記錄取號資訊
-		$this->assert_order_note_contains( $fresh, '取號' );
-	}
-
-	/**
-	 * @test
-	 * @group happy
-	 */
-	public function test_下單時CVS取號寫入payment_info(): void {
-		// Given: CVS 訂單（MOCK）
-		$order   = $this->create_ecpg_order( EcpayPaymentMethod::CVS->value );
-		$gateway = new EcpgGateway();
-
-		// When
-		$gateway->process_payment( $order->get_id() );
-
-		// Then
-		$fresh = wc_get_order( $order->get_id() );
-		$info  = ( new EcpayMetaKeys( $fresh ) )->get_payment_info();
-		$this->assertArrayHasKey( 'CVSInfo', $info );
-		$this->assertNotSame( '', (string) ( $info['CVSInfo']['PaymentNo'] ?? '' ) );
-		$this->assert_order_status( $fresh, 'pending' );
-	}
 
 	/**
 	 * 信用卡訂單仍走 token 流程（不取號、不寫 payment_info）
