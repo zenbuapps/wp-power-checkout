@@ -7,7 +7,7 @@
  *   ⚠️ 解析時「不對 Version 分支」——僅依 Status / TradeStatus / URL 判定授權結果與是否 3D。
  *
  * 內層 payload（本階段才送訂單欄位，與 V3 token_get「不送訂單」相對）：
- *   MerID + MerTradeNo + Token(原 SDK_TOKEN) + TradeAmt + Timestamp + ProdDesc + NotifyURL（+ UsrMail）。
+ *   MerID + MerTradeNo + Token(原 SDK_TOKEN) + TradeAmt + Timestamp + ProdDesc + NotifyURL + ReturnURL（+ UsrMail）。
  *   ⚠️ 硬約束：TradeAmt 一律後端從 $order->get_total() 計算（ceil 整數），絕不信任前端傳入金額
  *      （防 SDK 等候期竄改，對齊 SKILL §V3 核心改變 + §注意事項 12）。
  *
@@ -170,6 +170,7 @@ final class MerchantTradeClient {
 				'message'         => self::GENERIC_FAIL_MESSAGE,
 				self::FAILED_FLAG => true,
 				'code'            => 1 === \preg_match( '/ Status=([A-Za-z0-9_]+)/', $e->getMessage(), $matches ) ? $matches[1] : '',
+				'reason'          => 1 === \preg_match( '/ Status=[A-Za-z0-9_]+：(.+)$/su', $e->getMessage(), $matches ) ? $matches[1] : '',
 			];
 		}
 	}
@@ -200,6 +201,34 @@ final class MerchantTradeClient {
 	}
 
 	/**
+	 * 是否已回覆授權成功（最終仍以查詢 / NotifyURL 為準）
+	 *
+	 * @param array<string, mixed> $result execute 回傳陣列
+	 * @return bool
+	 */
+	public static function is_paid( array $result ): bool {
+		return ! self::is_failed( $result ) && '1' === (string) ( $result['TradeStatus'] ?? '' );
+	}
+
+	/**
+	 * PAYUNi 拒絕的原因（給顧客看：去除標籤、遮掉像卡號的長數字）
+	 *
+	 * @param array<string, mixed> $result execute 回傳陣列（is_rejected() 為 true）
+	 * @return string 沒有原因時為空字串
+	 */
+	public static function get_reject_reason( array $result ): string {
+		foreach ( [ 'reason', 'ResCodeMsg', 'Message' ] as $key ) {
+			$reason = $result[ $key ] ?? '';
+			$reason = \is_scalar( $reason ) ? \trim( \wp_strip_all_tags( (string) $reason, true ) ) : '';
+			$reason = (string) \preg_replace( [ '/\d(?:[ -]?\d){8,}/', '/[。.\s]+$/u' ], [ '***', '' ], $reason );
+			if ( ! \in_array( $reason, [ '', '-', 'unknown', '授權失敗' ], true ) ) {
+				return \mb_substr( $reason, 0, 100 );
+			}
+		}
+		return '';
+	}
+
+	/**
 	 * 組裝 merchant_trade 內層 payload
 	 *
 	 * ⚠️ TradeAmt 一律後端從 order total 計算（ceil 整數），不接受外部傳入金額（防竄改）。
@@ -222,6 +251,7 @@ final class MerchantTradeClient {
 			'Timestamp'  => \time(),
 			'ProdDesc'   => ItemName::get( $order ),
 			'NotifyURL'  => self::get_notify_url(),
+			'ReturnURL'  => PayuniUniEmbedReturn::get_return_url( $order ), // 沒帶的話 3D 驗證後會停在 PAYUNi 的結果頁
 			'UsrMail'    => $order->get_billing_email(),
 		];
 
@@ -267,6 +297,12 @@ final class MerchantTradeClient {
 
 		if ( \is_wp_error( $response ) ) {
 			throw new \Exception( "PAYUNi UNi Embed merchant_trade 連線失敗：{$response->get_error_message()}" );
+		}
+
+		// 5xx 的內容可能是主機或 CDN 產生的，不能當成 PAYUNi 的拒絕；這時可能已經扣款
+		$http_code = (int) \wp_remote_retrieve_response_code( $response );
+		if ( $http_code >= 500 ) {
+			throw new \Exception( "PAYUNi UNi Embed merchant_trade 連線失敗：HTTP {$http_code}" );
 		}
 
 		$decoded = \json_decode( \wp_remote_retrieve_body( $response ), true );

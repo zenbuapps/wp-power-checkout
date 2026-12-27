@@ -70,7 +70,10 @@ export interface IPayuniUniData {
 	order_key: string
 
 	/** 付款區文字（EmbeddedPaymentPanel::get_texts） */
-	panel: IEmbeddedPaymentTexts
+	panel: IEmbeddedPaymentTexts & {
+		/** 瀏覽器沒收到商店回應時的說明 */
+		unconfirmed: string
+	}
 }
 
 /** create-payment 端點回應的 data 內容（{ code, message, data } 的 data） */
@@ -83,6 +86,9 @@ export interface ICreatePaymentData {
 
 	/** 失敗時：這個付款畫面已不能再用，要重新載入才能再付款 */
 	reload?: boolean
+
+	/** 已送出、結果未定（code 為 pending） */
+	waiting?: boolean
 }
 
 /** create-payment 端點回應（後端統一 { code, message, data } 格式） */

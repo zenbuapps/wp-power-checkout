@@ -335,7 +335,7 @@ final class PayuniUniEmbedRepayTest extends TestCase {
 		$order     = $this->checkout();
 		$exception = static fn(): \Exception => new \Exception( 'PAYUNi UNi Embed merchant_trade 連線失敗：cURL error 28' );
 		\add_filter( MerchantTradeClient::FILTER_MOCK_EXCEPTION, $exception );
-		$this->assertSame( 400, $this->submit( $order )->get_status() );
+		$this->assertSame( 202, $this->submit( $order )->get_status() );
 		\remove_filter( MerchantTradeClient::FILTER_MOCK_EXCEPTION, $exception );
 
 		$this->assertSame( AttemptManager::STATE_SENT, $this->attempts( $order )[0]['state'] );

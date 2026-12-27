@@ -90,6 +90,9 @@ final class AttemptManager {
 	/** @var int 同一訂單在完成頁 / 重新付款時，幾秒內不重複查詢 */
 	private const QUERY_INTERVAL = 30;
 
+	/** @var int 顧客從 PAYUNi 回來時，最多花幾秒等查詢結果更新 */
+	private const RETURN_WAIT = 5;
+
 	/** @var int 前台查詢逾時秒數 */
 	private const QUERY_TIMEOUT = 8;
 
@@ -540,6 +543,43 @@ final class AttemptManager {
 			$this->log( '查詢上一次付款失敗', $e );
 			OrderLock::reload( $this->order ); // 結算途中出錯時，丟掉沒寫進資料庫的變更
 		}
+	}
+
+	/**
+	 * 顧客剛從 PAYUNi 回來：向 PAYUNi 查詢，等到這筆有最終結果（查不到就留給完成頁與背景對帳）
+	 *
+	 * PAYUNi 送瀏覽器回來的當下，查詢仍會回「未付款」，約 1 秒後才更新（沙盒實測），所以先等再查。
+	 *
+	 * @param string $trade_no 回來的這筆 MerTradeNo；不屬於本訂單或已有最終結果時不處理
+	 * @return void
+	 */
+	public function await_result( string $trade_no ): void {
+		$deadline = \time() + self::RETURN_WAIT;
+		while ( $this->is_unresolved( $trade_no ) && \time() < $deadline ) {
+			\sleep( 1 );
+			OrderLock::reload( $this->order ); // 等待期間可能已由 NotifyURL 入帳
+			if ( $this->is_unresolved( $trade_no ) ) {
+				$this->check( true );
+			}
+		}
+	}
+
+	/**
+	 * @param string $trade_no MerTradeNo
+	 * @return bool 這筆是本訂單已送出、還沒有最終結果的付款
+	 * @phpstan-impure
+	 */
+	private function is_unresolved( string $trade_no ): bool {
+		$attempt = $this->find( $trade_no );
+		return null !== $attempt && \in_array( $attempt['state'], [ self::STATE_SENT, self::STATE_REJECTED, self::STATE_RELEASED ], true );
+	}
+
+	/** @return bool 上一次送出的付款是否確定沒有成功（付款畫面要告訴顧客） */
+	public function has_failed_before(): bool {
+		$sent = \array_filter( $this->meta_keys->get_attempts(), static fn( array $attempt ): bool => $attempt['sent_at'] > 0 );
+		$last = \end( $sent );
+		return false !== $last && self::STATE_CLOSED === $last['state']
+		&& ( \in_array( $last['last_status'], [ '2', '3', '4' ], true ) || ( self::TRADE_NOT_FOUND === $last['last_status'] && 0 === $last['legacy'] ) );
 	}
 
 	/**

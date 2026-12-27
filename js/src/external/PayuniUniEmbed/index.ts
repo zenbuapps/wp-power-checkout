@@ -12,7 +12,7 @@
  *   5. POST create_payment_url { order_id, order_key, trade_result } 觸發後端 merchant_trade 幕後授權
  *   6. 依回應 data.need_3ds：
  *        true  → window.location = data.three_d_url 完成 3D 驗證
- *        false → 付款區換成固定的「付款已送出」（最終結果以 NotifyURL 為準）
+ *        false → 付款區換成固定的「付款已送出」，再重新載入，由後端向 PAYUNi 查詢後顯示結果
  *
  * SDK 方法簽章與行為唯一來源：payuni-uni-embed-v3 SKILL.md §SDK 整合 / §SDK API 完整索引（禁猜）。
  * create-payment 端點以 order_key 授權（非 nonce，支援訪客結帳），故用 fetch 直接 POST，不帶 X-WP-Nonce。
@@ -42,6 +42,9 @@ const WRAPPER_ID = 'pc-payuni-uni-wrapper'
 
 /** token 到期前幾秒就停止讓顧客送出，留給綁卡與授權的時間 */
 const EXPIRE_MARGIN = 20
+
+/** 「付款已送出」顯示多久後重新載入，查看付款結果（毫秒） */
+const RESULT_DELAY = 2000
 
 const EXPIRED_MESSAGE =
 	'付款畫面已逾時，還沒有付款。請重新載入本頁後再填寫一次信用卡資料。'
@@ -117,7 +120,18 @@ const submitPayment = async (
 			}),
 		})
 
+		// 5xx 可能發生在授權送出之後，不能當成失敗
+		if (resp.status >= 500) {
+			throw new Error(`HTTP ${resp.status}`)
+		}
+
 		const result = (await resp.json()) as ICreatePaymentResponse
+
+		// 已送出、結果未定（可能已經扣款）：與重新載入後相同的畫面
+		if (result.code === 'pending') {
+			panel.showUnconfirmed(result.message)
+			return
+		}
 
 		if (!resp.ok || result.code !== 'success') {
 			const message = result.message || '建立付款失敗，請稍後再試或聯繫商家'
@@ -135,21 +149,20 @@ const submitPayment = async (
 		const need3ds = result.data?.need_3ds ?? false
 		const threeDUrl = result.data?.three_d_url ?? ''
 
-		// 需 3D：導向銀行 3D 驗證頁（銀行驗證後 PAYUNi Form POST 至 NotifyURL）
+		// 需 3D：導向銀行 3D 驗證頁（銀行驗證後 PAYUNi 通知 NotifyURL，並把瀏覽器送回 ReturnURL → 完成頁）
 		if (need3ds && threeDUrl) {
 			ElMessage.info('導向 3D 驗證頁面…')
 			window.location.assign(threeDUrl)
 			return
 		}
 
-		// 非 3D：授權已建立，最終結果由 NotifyURL 幕後通知；換成固定文字，避免顧客再送一次
+		// 非 3D：授權已建立；換成固定文字，避免顧客再送一次，再重新載入由後端查詢並顯示結果
 		panel.showSent()
+		window.setTimeout(() => window.location.reload(), RESULT_DELAY)
 	} catch (err) {
 		// 不外洩內部細節（後端已寫 order note / log）
 		// 請求可能已送達並扣款，不可直接讓顧客再按一次
-		panel.showLoadError(
-			'沒有收到付款結果，請重新載入本頁查看訂單狀態，請勿重複付款。'
-		)
+		panel.showUnconfirmed(data.panel.unconfirmed, true)
 		console.error('PAYUNi UNi Embed create-payment 失敗', err)
 	}
 }
