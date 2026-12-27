@@ -137,6 +137,28 @@ final class PendingPaymentWindowTest extends TestCase {
 		];
 	}
 
+	/** @group error */
+	public function test_轉保留途中被中斷_再收到同一筆會接著處理(): void {
+		$order = $this->create_order();
+		$break = static function (): void {
+			throw new \Error( 'boom' );
+		};
+		\add_action( 'woocommerce_order_status_on-hold', $break );
+		try {
+			PendingPaymentWindow::hold( $order, 'g', '某家', 'A', '900', 1000, 'T1' );
+			$this->fail( '應丟出例外' );
+		} catch ( \Error $e ) {
+			$this->assertSame( 'boom', $e->getMessage() );
+		} finally {
+			\remove_action( 'woocommerce_order_status_on-hold', $break );
+		}
+		$this->assertFalse( PendingPaymentWindow::is_held( $order, 'A' ) );
+
+		PendingPaymentWindow::hold( $order, 'g', '某家', 'A', '900', 1000, 'T1' );
+		$this->assertSame( 'on-hold', $order->get_status() );
+		$this->assertTrue( PendingPaymentWindow::is_held( $order, 'A' ) );
+	}
+
 	/** @group edge */
 	public function test_一般保留訂單沒有收過款_不算另一筆收款(): void {
 		$this->assertFalse( PendingPaymentWindow::is_held_by_other( $this->create_order( 'on-hold' ), 'A' ) );
