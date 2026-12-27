@@ -192,9 +192,8 @@ final class MpgRedirectGateway extends AbstractPaymentGateway implements IGatewa
 
 		$meta_keys = new MpgMetaKeys( $order );
 
-		$payment_info = $meta_keys->get_payment_info();
-		if ( $payment_info ) {
-			echo WP::array_to_html( $payment_info, [ 'title' => '藍新金流繳費資訊' ] );
+		if ( $meta_keys->get_payment_info() ) {
+			echo PaymentInfoView::get_admin_html( $order, \__( '藍新金流繳費資訊', 'power_checkout' ) ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- 內容已逐欄 escape
 		}
 
 		$payment_detail = $meta_keys->get_payment_detail();
