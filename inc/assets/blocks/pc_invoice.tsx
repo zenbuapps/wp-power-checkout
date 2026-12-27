@@ -3,8 +3,8 @@
  *
  * 與付款方式 block（ecpay_aio / ecpay_ecpg）不同：發票資訊非付款方式，故改用官方 slot fill
  * `ExperimentalOrderMeta`（scope: woocommerce-checkout）把發票欄位插入結帳頁「訂單摘要」區。
- * 對應 classic 結帳發票表單（InvoiceApp/Steps）的語意：個人 / 公司統編 / 載具（手機條碼 /
- * 自然人憑證）/ 捐贈碼。
+ * 服務清單、選項、欄位與檢查規則和 classic 結帳（InvoiceApp/Steps）共用同一份來源：
+ * 啟用中的發票服務、Shared/constants.ts、utils/invoice-form.ts。
  *
  * 原則：下單時畫面上是什麼，訂單就用什麼。
  *   - 每次變更都寫進結帳 store 的 extensionData['pc_invoice']，隨下單請求送出；後端
@@ -28,6 +28,18 @@ import { decodeEntities } from '@wordpress/html-entities'
 import { __ } from '@wordpress/i18n'
 import { registerPlugin } from '@wordpress/plugins'
 
+import {
+	individuals,
+	invoiceTypes,
+} from '@/external/InvoiceApp/Shared/constants'
+import {
+	getInvoiceFieldError,
+	getInvoiceFormError,
+	isInvoiceFieldActive,
+	toInvoicePayload,
+	type TInvoiceField,
+} from '@/utils/invoice-form'
+
 /** 本外掛發票在 WC Block / Store API 的 namespace（對齊後端 BlocksInvoiceIntegration::NAMESPACE） */
 const NAMESPACE = 'pc_invoice'
 
@@ -37,8 +49,12 @@ const ERROR_ID = 'pc-invoice-form'
 /** 表單草稿在 sessionStorage 的 key */
 const DRAFT_KEY = 'pc_invoice_draft'
 
-/** Blocks 表單支援選擇的發票服務（amego / ecpay） */
+/** 發票服務（title 已由後端處理好留空時的預設名稱） */
 type TProvider = { id: string; title: string }
+
+/** 財政部捐贈碼查詢（與 classic 相同） */
+const DONATE_CODE_SEARCH_URL =
+	'https://www.einvoice.nat.gov.tw/portal/btc/btc603w/search'
 
 /** 後端 BlocksInvoiceIntegration::get_block_data() 提供的靜態設定 */
 type TInvoiceBlockSettings = {
@@ -59,8 +75,8 @@ const checkoutDefaults = settings.checkout_defaults ?? []
 /** 表單欄位（對齊 classic TFormData） */
 type TInvoiceForm = {
 	provider: string
-	invoiceType: '' | 'individual' | 'company' | 'donate'
-	individual: '' | 'cloud' | 'barcode' | 'moica' | 'paper'
+	invoiceType: 'individual' | 'company' | 'donate'
+	individual: 'cloud' | 'barcode' | 'moica'
 	carrier: string
 	moica: string
 	companyName: string
@@ -69,7 +85,8 @@ type TInvoiceForm = {
 }
 
 const EMPTY_FORM: TInvoiceForm = {
-	provider: providers[0]?.id ?? '',
+	// 只有一家時自動帶入；多家時由顧客選擇（與 classic 相同）
+	provider: providers.length === 1 ? providers[0].id : '',
 	invoiceType: 'individual',
 	individual: 'cloud',
 	carrier: '',
@@ -92,65 +109,7 @@ const readStoredForm = (
 	return ext
 }
 
-const CARRIER_PATTERN = /^\/[0-9A-Z+\-.]{7}$/
-const MOICA_PATTERN = /^[A-Z]{2}[0-9]{14}$/
-
-/** 光貿只接受 TP 開頭：https://invoice.amego.tw/info_detail?mid=74 */
-const AMEGO_MOICA_PATTERN = /^TP[0-9]{14}$/
-const COMPANY_ID_PATTERN = /^[0-9]{8}$/
-const DONATE_CODE_PATTERN = /^[0-9]{3,7}$/
-
-/**
- * 前端驗證（與後端 InvoiceParamsValidator 同規則；後端為第二道防線）
- *
- * @param form 表單值
- * @return 錯誤訊息（空字串表示通過）
- */
-const validateForm = (form: TInvoiceForm): string => {
-	if (!form.provider) {
-		return __('請選擇發票服務', 'power_checkout')
-	}
-	if (form.invoiceType === 'individual') {
-		if (form.individual === 'barcode' && !CARRIER_PATTERN.test(form.carrier)) {
-			return __('手機條碼載具格式不正確（/開頭共 8 碼）', 'power_checkout')
-		}
-		if (form.individual === 'moica') {
-			if (form.provider === 'amego') {
-				return AMEGO_MOICA_PATTERN.test(form.moica)
-					? ''
-					: __(
-							'自然人憑證格式不正確，需為 TP 開頭加 14 碼數字',
-							'power_checkout'
-						)
-			}
-			return MOICA_PATTERN.test(form.moica)
-				? ''
-				: __(
-						'自然人憑證格式不正確，需為 2 碼大寫英文加 14 碼數字',
-						'power_checkout'
-					)
-		}
-		return ''
-	}
-	if (form.invoiceType === 'company') {
-		if (!COMPANY_ID_PATTERN.test(form.companyId)) {
-			return __('統一編號需為 8 碼數字', 'power_checkout')
-		}
-		if (!form.companyName.trim()) {
-			return __('請填寫公司名稱', 'power_checkout')
-		}
-		return ''
-	}
-	if (form.invoiceType === 'donate') {
-		if (!DONATE_CODE_PATTERN.test(form.donateCode)) {
-			return __('捐贈碼需為 3~7 碼數字', 'power_checkout')
-		}
-		return ''
-	}
-	return __('請選擇發票類型', 'power_checkout')
-}
-
-/** 後端暫存的資料 → 表單（只取已知欄位；服務商已停用時改用預設） */
+/** 暫存的資料 → 表單（只取已知欄位；服務已停用或選項不存在時改用預設） */
 const toForm = (stored: Partial<TInvoiceForm>): TInvoiceForm => {
 	const form = { ...EMPTY_FORM }
 	;(Object.keys(EMPTY_FORM) as (keyof TInvoiceForm)[]).forEach((key) => {
@@ -161,6 +120,12 @@ const toForm = (stored: Partial<TInvoiceForm>): TInvoiceForm => {
 	})
 	if (!providers.some((p) => p.id === form.provider)) {
 		form.provider = EMPTY_FORM.provider
+	}
+	if (!invoiceTypes.some((item) => item.value === form.invoiceType)) {
+		form.invoiceType = EMPTY_FORM.invoiceType
+	}
+	if (!individuals.some((item) => item.value === form.individual)) {
+		form.individual = EMPTY_FORM.individual
 	}
 	return form
 }
@@ -200,53 +165,109 @@ const rememberDraft = (draft: TDraft | null): void => {
 	}
 }
 
+type TOption = { readonly value: string; readonly label: string }
+
 /**
- * 小工具：產生受控 input
+ * 選項卡片：原生 radio 視覺隱藏，Tab / 方向鍵 / 空白鍵照常可用
  *
- * 有錯的欄位一律加上 has-error：按「下單」被擋時，WooCommerce 會捲動並把焦點放到這個欄位；
- * 紅框等 isErrorShown 才出現。
+ * 有錯的群組加上 has-error：按「下單」被擋時，WooCommerce 會把焦點放到這裡；
+ * 錯誤文字（shownError）等該顯示時才出現。
  */
-const field = (
-	label: string,
+const renderOptions = (
+	name: string,
+	legend: string,
+	options: readonly TOption[],
 	value: string,
-	onChange: (v: string) => void,
-	placeholder = '',
-	hasError = false,
-	isErrorShown = false
+	onChange: (value: string) => void,
+	error = '',
+	shownError = ''
 ): unknown =>
 	createElement(
-		'label',
+		'fieldset',
 		{
-			className: hasError ? 'pc-invoice-field has-error' : 'pc-invoice-field',
-			style: { display: 'block', marginTop: '8px' },
+			key: name,
+			className: `pc-invoice-group${error ? ' has-error' : ''}`,
+			'aria-describedby': shownError ? `pc-invoice-${name}-error` : undefined,
 		},
+		createElement('legend', { className: 'pc-invoice-label' }, legend),
 		createElement(
-			'span',
-			{ style: { display: 'block', fontSize: '13px', marginBottom: '4px' } },
-			label
+			'div',
+			{ className: `pc-invoice-options pc-invoice-options--${name}` },
+			options.map((option) =>
+				createElement(
+					'label',
+					{ key: option.value, className: 'pc-invoice-option' },
+					createElement('input', {
+						type: 'radio',
+						name: `pc-invoice-${name}`,
+						value: option.value,
+						checked: option.value === value,
+						onChange: () => onChange(option.value),
+					}),
+					createElement('span', null, option.label)
+				)
+			)
 		),
-		createElement('input', {
-			type: 'text',
-			className: 'wc-block-components-text-input',
-			value,
-			placeholder,
-			'aria-invalid': hasError && isErrorShown,
-			onChange: (e: { target: { value: string } }) => onChange(e.target.value),
-			style: {
-				width: '100%',
-				padding: '8px',
-				borderRadius: '6px',
-				border: `1px solid ${hasError && isErrorShown ? '#cc1818' : '#ddd'}`,
-			},
-		})
+		renderError(name, shownError)
 	)
+
+/** 欄位下方的錯誤文字 */
+const renderError = (name: string, message: string): unknown =>
+	message
+		? createElement(
+				'p',
+				{
+					id: `pc-invoice-${name}-error`,
+					className: 'pc-invoice-error',
+					role: 'alert',
+				},
+				message
+			)
+		: null
+
+/** 文字欄位的設定；名稱與 classic 相同 */
+const TEXT_FIELDS: {
+	name: Exclude<TInvoiceField, 'individual'>
+	label: string
+	placeholder?: (provider: string) => string
+	inputMode?: string
+	autoComplete?: string
+}[] = [
+	{
+		name: 'carrier',
+		label: __('載具', 'power_checkout'),
+		placeholder: () => '/ABC+123',
+	},
+	{
+		name: 'moica',
+		label: __('自然人憑證', 'power_checkout'),
+		placeholder: (provider) =>
+			provider === 'amego' ? 'TP12345678901234' : 'AB12345678901234',
+	},
+	{
+		name: 'companyName',
+		label: __('公司名稱', 'power_checkout'),
+		autoComplete: 'organization',
+	},
+	{
+		name: 'companyId',
+		label: __('統一編號', 'power_checkout'),
+		inputMode: 'numeric',
+	},
+	{
+		name: 'donateCode',
+		label: __('捐贈碼', 'power_checkout'),
+		inputMode: 'numeric',
+	},
+]
 
 /** 發票表單主元件（render 進 ExperimentalOrderMeta slot） */
 const InvoiceForm = (): unknown => {
 	const [enabled, setEnabled] = useState(touched?.enabled ?? false)
 	const [form, setForm] = useState<TInvoiceForm>(touched?.form ?? EMPTY_FORM)
 
-	// 離開欄位或按過下單才顯示錯誤，剛切換類型、還沒輸入時不顯示
+	// 離開過的欄位、或按過下單才顯示錯誤，剛切換類型、還沒輸入時不顯示
+	const [leftFields, setLeftFields] = useState<string[]>([])
 	const [isErrorShown, setIsErrorShown] = useState(false)
 
 	const checkoutActions = useDispatch('wc/store/checkout')
@@ -271,7 +292,7 @@ const InvoiceForm = (): unknown => {
 	)
 
 	const isActive = enabled && providers.length > 0
-	const error = isActive ? validateForm(form) : ''
+	const error = isActive ? getInvoiceFormError(form) : ''
 
 	// 還原已暫存的內容；顧客動過表單後以畫面為準，不再被伺服器回應蓋掉
 	useEffect(() => {
@@ -298,7 +319,10 @@ const InvoiceForm = (): unknown => {
 		const setExtensionData =
 			checkoutActions?.setExtensionData ??
 			checkoutActions?.__internalSetExtensionData
-		setExtensionData?.(NAMESPACE, { ...form, clear: enabled ? '' : '1' })
+		setExtensionData?.(NAMESPACE, {
+			...toInvoicePayload(form),
+			clear: enabled ? '' : '1',
+		})
 	}, [enabled, form])
 
 	// 有錯誤就擋下單
@@ -333,16 +357,21 @@ const InvoiceForm = (): unknown => {
 		setForm(next)
 	}
 
+	const hideErrors = (): void => {
+		setLeftFields([])
+		setIsErrorShown(false)
+	}
+
 	/** 切換類型 / 載具 / 服務商：新欄位還沒輸入，先不顯示錯誤 */
 	const change = (patch: Partial<TInvoiceForm>): void => {
-		setIsErrorShown(false)
+		hideErrors()
 		update(patch)
 	}
 
 	/** 切換「開立電子發票」開關 */
 	const toggleEnabled = (checked: boolean): void => {
 		rememberDraft({ enabled: checked, form })
-		setIsErrorShown(false)
+		hideErrors()
 		setEnabled(checked)
 	}
 
@@ -355,22 +384,14 @@ const InvoiceForm = (): unknown => {
 		children.push(
 			createElement(
 				'label',
-				{
-					key: 'toggle',
-					style: {
-						display: 'flex',
-						gap: '8px',
-						alignItems: 'center',
-						fontWeight: 600,
-					},
-				},
+				{ key: 'toggle', className: 'pc-invoice-toggle' },
 				createElement('input', {
 					type: 'checkbox',
 					checked: enabled,
 					onChange: (e: { target: { checked: boolean } }) =>
 						toggleEnabled(e.target.checked),
 				}),
-				__('開立電子發票', 'power_checkout')
+				createElement('span', null, __('開立電子發票', 'power_checkout'))
 			)
 		)
 	}
@@ -379,15 +400,7 @@ const InvoiceForm = (): unknown => {
 		children.push(
 			createElement(
 				'p',
-				{
-					key: 'defaults',
-					className: 'pc-invoice-defaults',
-					style: {
-						margin: providers.length ? '8px 0 0' : 0,
-						fontSize: '13px',
-						lineHeight: 1.55,
-					},
-				},
+				{ key: 'defaults', className: 'pc-invoice-defaults' },
 				__(
 					'若未填寫，符合商家的開立條件時，將依下列方式開立：',
 					'power_checkout'
@@ -398,257 +411,103 @@ const InvoiceForm = (): unknown => {
 		)
 	}
 
-	if (enabled && providers.length) {
+	if (isActive) {
 		// 發票服務（多家才顯示）
 		if (providers.length > 1) {
+			const providerError = form.provider ? '' : error
 			children.push(
-				createElement(
-					'label',
-					{
-						key: 'provider',
-						style: { display: 'block', marginTop: '8px' },
-					},
-					createElement(
-						'span',
-						{
-							style: {
-								display: 'block',
-								fontSize: '13px',
-								marginBottom: '4px',
-							},
-						},
-						__('發票服務', 'power_checkout')
-					),
-					createElement(
-						'select',
-						{
-							value: form.provider,
-							onChange: (e: { target: { value: string } }) => {
-								change({ provider: e.target.value })
-							},
-							style: { width: '100%', padding: '8px', borderRadius: '6px' },
-						},
-						providers.map((p) =>
-							createElement(
-								'option',
-								{ key: p.id, value: p.id },
-								decodeEntities(p.title)
-							)
-						)
-					)
+				renderOptions(
+					'provider',
+					__('發票服務', 'power_checkout'),
+					providers.map((p) => ({
+						value: p.id,
+						label: decodeEntities(p.title),
+					})),
+					form.provider,
+					(value) => change({ provider: value }),
+					providerError,
+					isErrorShown ? providerError : ''
 				)
 			)
 		}
 
-		// 發票類型
 		children.push(
-			createElement(
-				'label',
-				{ key: 'type', style: { display: 'block', marginTop: '8px' } },
-				createElement(
-					'span',
-					{
-						style: {
-							display: 'block',
-							fontSize: '13px',
-							marginBottom: '4px',
-						},
-					},
-					__('發票類型', 'power_checkout')
-				),
-				createElement(
-					'select',
-					{
-						value: form.invoiceType,
-						onChange: (e: { target: { value: string } }) => {
-							change({
-								invoiceType: e.target.value as TInvoiceForm['invoiceType'],
-							})
-						},
-						style: { width: '100%', padding: '8px', borderRadius: '6px' },
-					},
-					createElement(
-						'option',
-						{ value: 'individual' },
-						__('個人', 'power_checkout')
-					),
-					createElement(
-						'option',
-						{ value: 'company' },
-						__('公司', 'power_checkout')
-					),
-					createElement(
-						'option',
-						{ value: 'donate' },
-						__('捐贈', 'power_checkout')
-					)
-				)
+			renderOptions(
+				'type',
+				__('發票種類', 'power_checkout'),
+				invoiceTypes,
+				form.invoiceType,
+				(value) => change({ invoiceType: value as TInvoiceForm['invoiceType'] })
 			)
 		)
 
-		// 個人：載具種類
 		if (form.invoiceType === 'individual') {
 			children.push(
-				createElement(
-					'label',
-					{ key: 'individual', style: { display: 'block', marginTop: '8px' } },
-					createElement(
-						'span',
-						{
-							style: {
-								display: 'block',
-								fontSize: '13px',
-								marginBottom: '4px',
-							},
-						},
-						__('載具種類', 'power_checkout')
-					),
-					createElement(
-						'select',
-						{
-							value: form.individual,
-							onChange: (e: { target: { value: string } }) => {
-								change({
-									individual: e.target.value as TInvoiceForm['individual'],
-								})
-							},
-							style: { width: '100%', padding: '8px', borderRadius: '6px' },
-						},
-						createElement(
-							'option',
-							{ value: 'cloud' },
-							__('雲端發票', 'power_checkout')
-						),
-						createElement(
-							'option',
-							{ value: 'barcode' },
-							__('手機條碼', 'power_checkout')
-						),
-						createElement(
-							'option',
-							{ value: 'moica' },
-							__('自然人憑證', 'power_checkout')
-						)
-					)
+				renderOptions(
+					'individual',
+					__('個人發票類型', 'power_checkout'),
+					individuals,
+					form.individual,
+					(value) => change({ individual: value as TInvoiceForm['individual'] })
 				)
 			)
+		}
 
-			if (form.individual === 'barcode') {
+		TEXT_FIELDS.filter(({ name }) => isInvoiceFieldActive(name, form)).forEach(
+			(field) => {
+				const { name } = field
+				const id = `pc-invoice-${name}`
+				const fieldError = getInvoiceFieldError(name, form)
+				const shownError =
+					isErrorShown || leftFields.includes(name) ? fieldError : ''
 				children.push(
 					createElement(
-						Fragment,
-						{ key: 'carrier' },
-						field(
-							__('手機條碼載具', 'power_checkout'),
-							form.carrier,
-							(v) => update({ carrier: v }),
-							'/ABC+123',
-							!!error,
-							isErrorShown
-						)
+						'div',
+						{
+							key: name,
+
+							// 有錯就加 has-error：按「下單」被擋時，WooCommerce 會捲動並把焦點放到這個欄位
+							className: `pc-invoice-group${fieldError ? ' has-error' : ''}`,
+						},
+						createElement(
+							'div',
+							{ className: 'pc-invoice-label' },
+							createElement('label', { htmlFor: id }, field.label),
+							name === 'donateCode' &&
+								createElement(
+									'a',
+									{
+										href: DONATE_CODE_SEARCH_URL,
+										target: '_blank',
+										rel: 'noopener noreferrer',
+									},
+									__('查詢捐贈碼', 'power_checkout')
+								)
+						),
+						createElement('input', {
+							id,
+							type: 'text',
+							className: 'pc-invoice-input',
+							value: form[name],
+							placeholder: field.placeholder?.(form.provider),
+							inputMode: field.inputMode,
+							autoComplete: field.autoComplete ?? 'off',
+							'aria-required': true,
+							'aria-invalid': !!shownError,
+							'aria-describedby': shownError ? `${id}-error` : undefined,
+							onChange: (e: { target: { value: string } }) =>
+								update({ [name]: e.target.value }),
+							onBlur: () =>
+								setLeftFields((fields: string[]) => [...fields, name]),
+						}),
+						renderError(name, shownError)
 					)
 				)
 			}
-			if (form.individual === 'moica') {
-				children.push(
-					createElement(
-						Fragment,
-						{ key: 'moica' },
-						field(
-							__('自然人憑證', 'power_checkout'),
-							form.moica,
-							(v) => update({ moica: v }),
-							form.provider === 'amego'
-								? 'TP12345678901234'
-								: 'AB12345678901234',
-							!!error,
-							isErrorShown
-						)
-					)
-				)
-			}
-		}
-
-		// 公司：統編 + 公司名稱
-		if (form.invoiceType === 'company') {
-			const isCompanyIdValid = COMPANY_ID_PATTERN.test(form.companyId)
-			children.push(
-				createElement(
-					Fragment,
-					{ key: 'company' },
-					field(
-						__('統一編號', 'power_checkout'),
-						form.companyId,
-						(v) => update({ companyId: v }),
-						'',
-						!isCompanyIdValid,
-						isErrorShown
-					),
-					field(
-						__('公司名稱', 'power_checkout'),
-						form.companyName,
-						(v) => update({ companyName: v }),
-						'',
-						isCompanyIdValid && !!error,
-						isErrorShown
-					)
-				)
-			)
-		}
-
-		// 捐贈：捐贈碼
-		if (form.invoiceType === 'donate') {
-			children.push(
-				createElement(
-					Fragment,
-					{ key: 'donate' },
-					field(
-						__('愛心碼 / 捐贈碼', 'power_checkout'),
-						form.donateCode,
-						(v) => update({ donateCode: v }),
-						'',
-						!!error,
-						isErrorShown
-					)
-				)
-			)
-		}
-
-		if (error && isErrorShown) {
-			children.push(
-				createElement(
-					'div',
-					{
-						key: 'notice',
-						role: 'alert',
-						style: { marginTop: '8px', fontSize: '13px', color: '#cc1818' },
-					},
-					error
-				)
-			)
-		}
+		)
 	}
 
-	return createElement(
-		'div',
-		{
-			className: 'pc-invoice-form',
-
-			// 離開文字欄位後才提示格式錯誤（React 的 onBlur 會冒泡）
-			onBlur: (e: { target: { type?: string } }) => {
-				if (e.target.type === 'text') {
-					setIsErrorShown(true)
-				}
-			},
-			style: {
-				marginTop: '16px',
-				padding: '16px',
-				border: '1px solid #e5e7eb',
-				borderRadius: '12px',
-			},
-		},
-		...children
-	)
+	return createElement('div', { className: 'pc-invoice-form' }, ...children)
 }
 
 /** Slot fill render：把 InvoiceForm 包進 ExperimentalOrderMeta */

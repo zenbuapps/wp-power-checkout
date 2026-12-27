@@ -35,6 +35,7 @@ use J7\PowerCheckout\Domains\Invoice\Amego\DTOs\AllowanceParamsDTO;
 use J7\PowerCheckout\Domains\Invoice\Amego\DTOs\AmegoSettingsDTO;
 use J7\PowerCheckout\Domains\Invoice\Amego\DTOs\CancelAllowanceParamsDTO;
 use J7\PowerCheckout\Domains\Invoice\Amego\DTOs\InvoiceQueryParamsDTO;
+use J7\PowerCheckout\Domains\Invoice\Amego\DTOs\IssueInvoiceParamsDTO;
 use J7\PowerCheckout\Domains\Invoice\Amego\DTOs\IssueInvoiceResponseDTO;
 use J7\PowerCheckout\Domains\Invoice\Amego\Http\AmegoApiException;
 use J7\PowerCheckout\Domains\Invoice\Amego\Http\ApiClient;
@@ -123,6 +124,13 @@ final class AmegoProvider extends BaseService implements IInvoiceService, ISuppo
 		// endregion 統一驗證層.
 
 		try {
+			// 雲端發票沒有載具編號不符合光貿規定，先擋下並說明要補什麼，不打 API.
+			if ( IssueInvoiceParamsDTO::is_cloud_without_carrier_id( $order ) ) {
+				$message = \__( '光貿雲端發票需要買受人的 Email 或手機號碼，這張訂單沒有可用的資料。請先在訂單的帳單資料補上 Email 或 09 開頭的手機號碼再開立，或改用手機條碼等其他方式開立。', 'power_checkout' );
+				self::logger( "開立發票失敗 #{$order->get_id()}：{$message}", 'warning', [], 0, $order );
+				return NormalizedError::from( ErrorCode::VALIDATION, $message, [ 'provider' => self::ID ] );
+			}
+
 			$requester = new Requester( $order );
 			$client    = new ApiClient( $order, $requester );
 			$result    = $client->issue( self::ID );

@@ -1,0 +1,710 @@
+{
+    "雲端載具／只傳必要欄位 no": {
+        "OrderId": "*",
+        "BuyerIdentifier": "0000000000",
+        "BuyerName": "消費者",
+        "BuyerAddress": "測試路 1 號",
+        "BuyerTelephoneNumber": "0912345678",
+        "BuyerEmailAddress": "buyer+tw@example.com",
+        "CarrierType": "amego",
+        "CarrierId1": "buyer+tw@example.com",
+        "CarrierId2": "buyer+tw@example.com",
+        "PrintMark": "N",
+        "ProductItem": [
+            {
+                "Description": "測試商品",
+                "Quantity": 3,
+                "UnitPrice": 333.3333333,
+                "Amount": 1000,
+                "Remark": "",
+                "TaxType": 1
+            },
+            {
+                "Description": "宅配",
+                "Quantity": 1,
+                "UnitPrice": 60,
+                "Amount": 60,
+                "Remark": "",
+                "TaxType": 1
+            },
+            {
+                "Description": "折價券sale",
+                "Quantity": 1,
+                "UnitPrice": -100,
+                "Amount": -100,
+                "Remark": "",
+                "TaxType": 1
+            }
+        ],
+        "SalesAmount": 960,
+        "FreeTaxSalesAmount": 0,
+        "ZeroTaxSalesAmount": 0,
+        "TaxType": 1,
+        "TaxRate": "0.05",
+        "TaxAmount": 0,
+        "TotalAmount": 960,
+        "DetailAmountRound": 1
+    },
+    "未填／只傳必要欄位 no": {
+        "OrderId": "*",
+        "BuyerIdentifier": "0000000000",
+        "BuyerName": "消費者",
+        "BuyerAddress": "測試路 1 號",
+        "BuyerTelephoneNumber": "0912345678",
+        "BuyerEmailAddress": "buyer+tw@example.com",
+        "PrintMark": "N",
+        "ProductItem": [
+            {
+                "Description": "測試商品",
+                "Quantity": 3,
+                "UnitPrice": 333.3333333,
+                "Amount": 1000,
+                "Remark": "",
+                "TaxType": 1
+            },
+            {
+                "Description": "宅配",
+                "Quantity": 1,
+                "UnitPrice": 60,
+                "Amount": 60,
+                "Remark": "",
+                "TaxType": 1
+            },
+            {
+                "Description": "折價券sale",
+                "Quantity": 1,
+                "UnitPrice": -100,
+                "Amount": -100,
+                "Remark": "",
+                "TaxType": 1
+            }
+        ],
+        "SalesAmount": 960,
+        "FreeTaxSalesAmount": 0,
+        "ZeroTaxSalesAmount": 0,
+        "TaxType": 1,
+        "TaxRate": "0.05",
+        "TaxAmount": 0,
+        "TotalAmount": 960,
+        "DetailAmountRound": 1
+    },
+    "個人未選載具／只傳必要欄位 no": {
+        "OrderId": "*",
+        "BuyerIdentifier": "0000000000",
+        "BuyerName": "消費者",
+        "BuyerAddress": "測試路 1 號",
+        "BuyerTelephoneNumber": "0912345678",
+        "BuyerEmailAddress": "buyer+tw@example.com",
+        "PrintMark": "N",
+        "ProductItem": [
+            {
+                "Description": "測試商品",
+                "Quantity": 3,
+                "UnitPrice": 333.3333333,
+                "Amount": 1000,
+                "Remark": "",
+                "TaxType": 1
+            },
+            {
+                "Description": "宅配",
+                "Quantity": 1,
+                "UnitPrice": 60,
+                "Amount": 60,
+                "Remark": "",
+                "TaxType": 1
+            },
+            {
+                "Description": "折價券sale",
+                "Quantity": 1,
+                "UnitPrice": -100,
+                "Amount": -100,
+                "Remark": "",
+                "TaxType": 1
+            }
+        ],
+        "SalesAmount": 960,
+        "FreeTaxSalesAmount": 0,
+        "ZeroTaxSalesAmount": 0,
+        "TaxType": 1,
+        "TaxRate": "0.05",
+        "TaxAmount": 0,
+        "TotalAmount": 960,
+        "DetailAmountRound": 1
+    },
+    "手機條碼／只傳必要欄位 no": {
+        "OrderId": "*",
+        "BuyerIdentifier": "0000000000",
+        "BuyerName": "消費者",
+        "BuyerAddress": "測試路 1 號",
+        "BuyerTelephoneNumber": "0912345678",
+        "BuyerEmailAddress": "buyer+tw@example.com",
+        "CarrierType": "3J0002",
+        "CarrierId1": "/ABC+123",
+        "CarrierId2": "/ABC+123",
+        "PrintMark": "N",
+        "ProductItem": [
+            {
+                "Description": "測試商品",
+                "Quantity": 3,
+                "UnitPrice": 333.3333333,
+                "Amount": 1000,
+                "Remark": "",
+                "TaxType": 1
+            },
+            {
+                "Description": "宅配",
+                "Quantity": 1,
+                "UnitPrice": 60,
+                "Amount": 60,
+                "Remark": "",
+                "TaxType": 1
+            },
+            {
+                "Description": "折價券sale",
+                "Quantity": 1,
+                "UnitPrice": -100,
+                "Amount": -100,
+                "Remark": "",
+                "TaxType": 1
+            }
+        ],
+        "SalesAmount": 960,
+        "FreeTaxSalesAmount": 0,
+        "ZeroTaxSalesAmount": 0,
+        "TaxType": 1,
+        "TaxRate": "0.05",
+        "TaxAmount": 0,
+        "TotalAmount": 960,
+        "DetailAmountRound": 1
+    },
+    "自然人憑證／只傳必要欄位 no": {
+        "OrderId": "*",
+        "BuyerIdentifier": "0000000000",
+        "BuyerName": "消費者",
+        "BuyerAddress": "測試路 1 號",
+        "BuyerTelephoneNumber": "0912345678",
+        "BuyerEmailAddress": "buyer+tw@example.com",
+        "CarrierType": "CQ0001",
+        "CarrierId1": "TP12345678901234",
+        "CarrierId2": "TP12345678901234",
+        "PrintMark": "N",
+        "ProductItem": [
+            {
+                "Description": "測試商品",
+                "Quantity": 3,
+                "UnitPrice": 333.3333333,
+                "Amount": 1000,
+                "Remark": "",
+                "TaxType": 1
+            },
+            {
+                "Description": "宅配",
+                "Quantity": 1,
+                "UnitPrice": 60,
+                "Amount": 60,
+                "Remark": "",
+                "TaxType": 1
+            },
+            {
+                "Description": "折價券sale",
+                "Quantity": 1,
+                "UnitPrice": -100,
+                "Amount": -100,
+                "Remark": "",
+                "TaxType": 1
+            }
+        ],
+        "SalesAmount": 960,
+        "FreeTaxSalesAmount": 0,
+        "ZeroTaxSalesAmount": 0,
+        "TaxType": 1,
+        "TaxRate": "0.05",
+        "TaxAmount": 0,
+        "TotalAmount": 960,
+        "DetailAmountRound": 1
+    },
+    "紙本／只傳必要欄位 no": {
+        "OrderId": "*",
+        "BuyerIdentifier": "0000000000",
+        "BuyerName": "消費者",
+        "BuyerAddress": "測試路 1 號",
+        "BuyerTelephoneNumber": "0912345678",
+        "BuyerEmailAddress": "buyer+tw@example.com",
+        "PrintMark": "N",
+        "ProductItem": [
+            {
+                "Description": "測試商品",
+                "Quantity": 3,
+                "UnitPrice": 333.3333333,
+                "Amount": 1000,
+                "Remark": "",
+                "TaxType": 1
+            },
+            {
+                "Description": "宅配",
+                "Quantity": 1,
+                "UnitPrice": 60,
+                "Amount": 60,
+                "Remark": "",
+                "TaxType": 1
+            },
+            {
+                "Description": "折價券sale",
+                "Quantity": 1,
+                "UnitPrice": -100,
+                "Amount": -100,
+                "Remark": "",
+                "TaxType": 1
+            }
+        ],
+        "SalesAmount": 960,
+        "FreeTaxSalesAmount": 0,
+        "ZeroTaxSalesAmount": 0,
+        "TaxType": 1,
+        "TaxRate": "0.05",
+        "TaxAmount": 0,
+        "TotalAmount": 960,
+        "DetailAmountRound": 1
+    },
+    "捐贈／只傳必要欄位 no": {
+        "OrderId": "*",
+        "BuyerIdentifier": "0000000000",
+        "BuyerName": "消費者",
+        "BuyerAddress": "測試路 1 號",
+        "BuyerTelephoneNumber": "0912345678",
+        "BuyerEmailAddress": "buyer+tw@example.com",
+        "PrintMark": "N",
+        "NPOBAN": "168001",
+        "ProductItem": [
+            {
+                "Description": "測試商品",
+                "Quantity": 3,
+                "UnitPrice": 333.3333333,
+                "Amount": 1000,
+                "Remark": "",
+                "TaxType": 1
+            },
+            {
+                "Description": "宅配",
+                "Quantity": 1,
+                "UnitPrice": 60,
+                "Amount": 60,
+                "Remark": "",
+                "TaxType": 1
+            },
+            {
+                "Description": "折價券sale",
+                "Quantity": 1,
+                "UnitPrice": -100,
+                "Amount": -100,
+                "Remark": "",
+                "TaxType": 1
+            }
+        ],
+        "SalesAmount": 960,
+        "FreeTaxSalesAmount": 0,
+        "ZeroTaxSalesAmount": 0,
+        "TaxType": 1,
+        "TaxRate": "0.05",
+        "TaxAmount": 0,
+        "TotalAmount": 960,
+        "DetailAmountRound": 1
+    },
+    "公司／只傳必要欄位 no": {
+        "OrderId": "*",
+        "BuyerIdentifier": "04595257",
+        "BuyerName": "測試公司",
+        "BuyerAddress": "測試路 1 號",
+        "BuyerTelephoneNumber": "0912345678",
+        "BuyerEmailAddress": "buyer+tw@example.com",
+        "PrintMark": "N",
+        "ProductItem": [
+            {
+                "Description": "測試商品",
+                "Quantity": 3,
+                "UnitPrice": 333.3333333,
+                "Amount": 1000,
+                "Remark": "",
+                "TaxType": 1
+            },
+            {
+                "Description": "宅配",
+                "Quantity": 1,
+                "UnitPrice": 60,
+                "Amount": 60,
+                "Remark": "",
+                "TaxType": 1
+            },
+            {
+                "Description": "折價券sale",
+                "Quantity": 1,
+                "UnitPrice": -100,
+                "Amount": -100,
+                "Remark": "",
+                "TaxType": 1
+            }
+        ],
+        "SalesAmount": 914,
+        "FreeTaxSalesAmount": 0,
+        "ZeroTaxSalesAmount": 0,
+        "TaxType": 1,
+        "TaxRate": "0.05",
+        "TaxAmount": 46,
+        "TotalAmount": 960,
+        "DetailAmountRound": 1
+    },
+    "雲端載具／只傳必要欄位 yes": {
+        "OrderId": "*",
+        "BuyerIdentifier": "0000000000",
+        "BuyerName": "消費者",
+        "BuyerAddress": "",
+        "BuyerTelephoneNumber": "",
+        "BuyerEmailAddress": "buyer+tw@example.com",
+        "CarrierType": "amego",
+        "CarrierId1": "buyer+tw@example.com",
+        "CarrierId2": "buyer+tw@example.com",
+        "PrintMark": "N",
+        "ProductItem": [
+            {
+                "Description": "測試商品",
+                "Quantity": 3,
+                "UnitPrice": 333.3333333,
+                "Amount": 1000,
+                "Remark": "",
+                "TaxType": 1
+            },
+            {
+                "Description": "宅配",
+                "Quantity": 1,
+                "UnitPrice": 60,
+                "Amount": 60,
+                "Remark": "",
+                "TaxType": 1
+            },
+            {
+                "Description": "折價券sale",
+                "Quantity": 1,
+                "UnitPrice": -100,
+                "Amount": -100,
+                "Remark": "",
+                "TaxType": 1
+            }
+        ],
+        "SalesAmount": 960,
+        "FreeTaxSalesAmount": 0,
+        "ZeroTaxSalesAmount": 0,
+        "TaxType": 1,
+        "TaxRate": "0.05",
+        "TaxAmount": 0,
+        "TotalAmount": 960,
+        "DetailAmountRound": 1
+    },
+    "未填／只傳必要欄位 yes": {
+        "OrderId": "*",
+        "BuyerIdentifier": "0000000000",
+        "BuyerName": "消費者",
+        "BuyerAddress": "",
+        "BuyerTelephoneNumber": "",
+        "BuyerEmailAddress": "buyer+tw@example.com",
+        "PrintMark": "N",
+        "ProductItem": [
+            {
+                "Description": "測試商品",
+                "Quantity": 3,
+                "UnitPrice": 333.3333333,
+                "Amount": 1000,
+                "Remark": "",
+                "TaxType": 1
+            },
+            {
+                "Description": "宅配",
+                "Quantity": 1,
+                "UnitPrice": 60,
+                "Amount": 60,
+                "Remark": "",
+                "TaxType": 1
+            },
+            {
+                "Description": "折價券sale",
+                "Quantity": 1,
+                "UnitPrice": -100,
+                "Amount": -100,
+                "Remark": "",
+                "TaxType": 1
+            }
+        ],
+        "SalesAmount": 960,
+        "FreeTaxSalesAmount": 0,
+        "ZeroTaxSalesAmount": 0,
+        "TaxType": 1,
+        "TaxRate": "0.05",
+        "TaxAmount": 0,
+        "TotalAmount": 960,
+        "DetailAmountRound": 1
+    },
+    "個人未選載具／只傳必要欄位 yes": {
+        "OrderId": "*",
+        "BuyerIdentifier": "0000000000",
+        "BuyerName": "消費者",
+        "BuyerAddress": "",
+        "BuyerTelephoneNumber": "",
+        "BuyerEmailAddress": "buyer+tw@example.com",
+        "PrintMark": "N",
+        "ProductItem": [
+            {
+                "Description": "測試商品",
+                "Quantity": 3,
+                "UnitPrice": 333.3333333,
+                "Amount": 1000,
+                "Remark": "",
+                "TaxType": 1
+            },
+            {
+                "Description": "宅配",
+                "Quantity": 1,
+                "UnitPrice": 60,
+                "Amount": 60,
+                "Remark": "",
+                "TaxType": 1
+            },
+            {
+                "Description": "折價券sale",
+                "Quantity": 1,
+                "UnitPrice": -100,
+                "Amount": -100,
+                "Remark": "",
+                "TaxType": 1
+            }
+        ],
+        "SalesAmount": 960,
+        "FreeTaxSalesAmount": 0,
+        "ZeroTaxSalesAmount": 0,
+        "TaxType": 1,
+        "TaxRate": "0.05",
+        "TaxAmount": 0,
+        "TotalAmount": 960,
+        "DetailAmountRound": 1
+    },
+    "手機條碼／只傳必要欄位 yes": {
+        "OrderId": "*",
+        "BuyerIdentifier": "0000000000",
+        "BuyerName": "消費者",
+        "BuyerAddress": "",
+        "BuyerTelephoneNumber": "",
+        "BuyerEmailAddress": "buyer+tw@example.com",
+        "CarrierType": "3J0002",
+        "CarrierId1": "/ABC+123",
+        "CarrierId2": "/ABC+123",
+        "PrintMark": "N",
+        "ProductItem": [
+            {
+                "Description": "測試商品",
+                "Quantity": 3,
+                "UnitPrice": 333.3333333,
+                "Amount": 1000,
+                "Remark": "",
+                "TaxType": 1
+            },
+            {
+                "Description": "宅配",
+                "Quantity": 1,
+                "UnitPrice": 60,
+                "Amount": 60,
+                "Remark": "",
+                "TaxType": 1
+            },
+            {
+                "Description": "折價券sale",
+                "Quantity": 1,
+                "UnitPrice": -100,
+                "Amount": -100,
+                "Remark": "",
+                "TaxType": 1
+            }
+        ],
+        "SalesAmount": 960,
+        "FreeTaxSalesAmount": 0,
+        "ZeroTaxSalesAmount": 0,
+        "TaxType": 1,
+        "TaxRate": "0.05",
+        "TaxAmount": 0,
+        "TotalAmount": 960,
+        "DetailAmountRound": 1
+    },
+    "自然人憑證／只傳必要欄位 yes": {
+        "OrderId": "*",
+        "BuyerIdentifier": "0000000000",
+        "BuyerName": "消費者",
+        "BuyerAddress": "",
+        "BuyerTelephoneNumber": "",
+        "BuyerEmailAddress": "buyer+tw@example.com",
+        "CarrierType": "CQ0001",
+        "CarrierId1": "TP12345678901234",
+        "CarrierId2": "TP12345678901234",
+        "PrintMark": "N",
+        "ProductItem": [
+            {
+                "Description": "測試商品",
+                "Quantity": 3,
+                "UnitPrice": 333.3333333,
+                "Amount": 1000,
+                "Remark": "",
+                "TaxType": 1
+            },
+            {
+                "Description": "宅配",
+                "Quantity": 1,
+                "UnitPrice": 60,
+                "Amount": 60,
+                "Remark": "",
+                "TaxType": 1
+            },
+            {
+                "Description": "折價券sale",
+                "Quantity": 1,
+                "UnitPrice": -100,
+                "Amount": -100,
+                "Remark": "",
+                "TaxType": 1
+            }
+        ],
+        "SalesAmount": 960,
+        "FreeTaxSalesAmount": 0,
+        "ZeroTaxSalesAmount": 0,
+        "TaxType": 1,
+        "TaxRate": "0.05",
+        "TaxAmount": 0,
+        "TotalAmount": 960,
+        "DetailAmountRound": 1
+    },
+    "紙本／只傳必要欄位 yes": {
+        "OrderId": "*",
+        "BuyerIdentifier": "0000000000",
+        "BuyerName": "消費者",
+        "BuyerAddress": "",
+        "BuyerTelephoneNumber": "",
+        "BuyerEmailAddress": "buyer+tw@example.com",
+        "PrintMark": "N",
+        "ProductItem": [
+            {
+                "Description": "測試商品",
+                "Quantity": 3,
+                "UnitPrice": 333.3333333,
+                "Amount": 1000,
+                "Remark": "",
+                "TaxType": 1
+            },
+            {
+                "Description": "宅配",
+                "Quantity": 1,
+                "UnitPrice": 60,
+                "Amount": 60,
+                "Remark": "",
+                "TaxType": 1
+            },
+            {
+                "Description": "折價券sale",
+                "Quantity": 1,
+                "UnitPrice": -100,
+                "Amount": -100,
+                "Remark": "",
+                "TaxType": 1
+            }
+        ],
+        "SalesAmount": 960,
+        "FreeTaxSalesAmount": 0,
+        "ZeroTaxSalesAmount": 0,
+        "TaxType": 1,
+        "TaxRate": "0.05",
+        "TaxAmount": 0,
+        "TotalAmount": 960,
+        "DetailAmountRound": 1
+    },
+    "捐贈／只傳必要欄位 yes": {
+        "OrderId": "*",
+        "BuyerIdentifier": "0000000000",
+        "BuyerName": "消費者",
+        "BuyerAddress": "",
+        "BuyerTelephoneNumber": "",
+        "BuyerEmailAddress": "buyer+tw@example.com",
+        "PrintMark": "N",
+        "NPOBAN": "168001",
+        "ProductItem": [
+            {
+                "Description": "測試商品",
+                "Quantity": 3,
+                "UnitPrice": 333.3333333,
+                "Amount": 1000,
+                "Remark": "",
+                "TaxType": 1
+            },
+            {
+                "Description": "宅配",
+                "Quantity": 1,
+                "UnitPrice": 60,
+                "Amount": 60,
+                "Remark": "",
+                "TaxType": 1
+            },
+            {
+                "Description": "折價券sale",
+                "Quantity": 1,
+                "UnitPrice": -100,
+                "Amount": -100,
+                "Remark": "",
+                "TaxType": 1
+            }
+        ],
+        "SalesAmount": 960,
+        "FreeTaxSalesAmount": 0,
+        "ZeroTaxSalesAmount": 0,
+        "TaxType": 1,
+        "TaxRate": "0.05",
+        "TaxAmount": 0,
+        "TotalAmount": 960,
+        "DetailAmountRound": 1
+    },
+    "公司／只傳必要欄位 yes": {
+        "OrderId": "*",
+        "BuyerIdentifier": "04595257",
+        "BuyerName": "測試公司",
+        "BuyerAddress": "",
+        "BuyerTelephoneNumber": "",
+        "BuyerEmailAddress": "buyer+tw@example.com",
+        "PrintMark": "N",
+        "ProductItem": [
+            {
+                "Description": "測試商品",
+                "Quantity": 3,
+                "UnitPrice": 333.3333333,
+                "Amount": 1000,
+                "Remark": "",
+                "TaxType": 1
+            },
+            {
+                "Description": "宅配",
+                "Quantity": 1,
+                "UnitPrice": 60,
+                "Amount": 60,
+                "Remark": "",
+                "TaxType": 1
+            },
+            {
+                "Description": "折價券sale",
+                "Quantity": 1,
+                "UnitPrice": -100,
+                "Amount": -100,
+                "Remark": "",
+                "TaxType": 1
+            }
+        ],
+        "SalesAmount": 914,
+        "FreeTaxSalesAmount": 0,
+        "ZeroTaxSalesAmount": 0,
+        "TaxType": 1,
+        "TaxRate": "0.05",
+        "TaxAmount": 46,
+        "TotalAmount": 960,
+        "DetailAmountRound": 1
+    }
+}

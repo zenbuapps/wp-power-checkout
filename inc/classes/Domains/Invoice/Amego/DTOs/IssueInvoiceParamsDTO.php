@@ -20,6 +20,7 @@ use J7\PowerCheckout\Domains\Invoice\Shared\Enums\EIndividual;
 use J7\PowerCheckout\Domains\Invoice\Shared\Enums\EInvoiceType;
 use J7\PowerCheckout\Domains\Invoice\Shared\Helpers\MetaKeys;
 use J7\PowerCheckout\Shared\Utils\OrderUtils;
+use J7\PowerCheckout\Shared\Utils\PhoneNumber;
 use J7\PowerCheckout\Shared\Utils\StrHelper;
 use J7\WpUtils\Classes\DTO;
 
@@ -170,8 +171,11 @@ final class IssueInvoiceParamsDTO extends DTO {
 		}
 
 		if (EIndividual::CLOUD === $args->individual) {
+			$carrier_id = self::get_cloud_carrier_id( $order );
 			return [
 				'CarrierType' => ECarrierType::AMEGO,
+				'CarrierId1'  => $carrier_id,
+				'CarrierId2'  => $carrier_id,
 			];
 		}
 
@@ -192,6 +196,33 @@ final class IssueInvoiceParamsDTO extends DTO {
 		}
 
 		return [];
+	}
+
+	/**
+	 * 光貿會員載具的載具編號：電子信箱，沒有時用 a+手機號碼
+	 *
+	 * @param \WC_Order $order 訂單
+	 *
+	 * @return string 兩者都沒有時為空字串
+	 * @see https://invoice.amego.tw/api_doc/ f0401 CarrierType：「載具顯碼及載具隱碼需為 a+手機號碼 或 電子信箱」
+	 */
+	private static function get_cloud_carrier_id( \WC_Order $order ): string {
+		$email = $order->get_billing_email();
+		if ( '' !== \trim( $email ) ) {
+			return $email;
+		}
+		$mobile = PhoneNumber::to_tw_mobile( $order->get_billing_phone() );
+		return '' === $mobile ? '' : "a{$mobile}";
+	}
+
+	/**
+	 * 這張訂單會開成雲端發票，但沒有 Email 或手機可當載具編號
+	 *
+	 * @param \WC_Order $order 訂單
+	 */
+	public static function is_cloud_without_carrier_id( \WC_Order $order ): bool {
+		$args = self::get_additional_args( $order );
+		return ECarrierType::AMEGO === ( $args['CarrierType'] ?? null ) && '' === ( $args['CarrierId1'] ?? '' );
 	}
 
 	/**
@@ -224,15 +255,6 @@ final class IssueInvoiceParamsDTO extends DTO {
 			$this->TaxAmount   = \round($this->TotalAmount - $this->SalesAmount);
 		} else {
 			$this->SalesAmount = \round($this->TotalAmount);
-		}
-
-		if (isset($this->CarrierType)) {
-			if (ECarrierType::AMEGO === $this->CarrierType) {
-				// 光貿會員載具 amego，載具顯碼及載具隱碼需為 a+手機號碼 或 電子信箱
-				$this->CarrierId1 = $this->BuyerEmailAddress;
-				// 隱碼帶入電子信箱
-				$this->CarrierId2 = $this->BuyerEmailAddress;
-			}
 		}
 	}
 
@@ -406,7 +428,7 @@ final class IssueInvoiceParamsDTO extends DTO {
 	 * 買方聯絡資料
 	 *
 	 * 光貿 f0401 的 BuyerAddress、BuyerTelephoneNumber、BuyerEmailAddress 都是選填。
-	 * Email 用來寄開立通知，光貿會員載具也用 Email 當載具號碼，所以一律保留；
+	 * Email 用來寄開立通知，光貿會員載具也優先用 Email 當載具號碼，所以一律保留；
 	 * 只傳必要欄位時，地址與電話送空字串。
 	 *
 	 * @param \WC_Order $order   訂單
