@@ -386,7 +386,7 @@ final class ReturnOrderManager {
 
 	/** @return string 結果不明時給店家的說明 */
 	public static function unknown_message(): string {
-		return \__( '無法確認綠界是否已經建立退貨單，請先到綠界後台確認，不要直接重新建立。確認綠界沒有這張退貨單後，在訂單頁的「訂單操作」選「綠界退貨單：已確認沒有建立，允許重新建立」再試一次。', 'power_checkout' );
+		return \__( '無法確認綠界是否已經建立退貨單，請先到綠界後台確認，不要直接重新建立。確認綠界沒有這張退貨單後，在訂單頁的「訂單動作」選「綠界退貨單：已確認沒有建立，允許重新建立」再試一次。', 'power_checkout' );
 	}
 
 	/**

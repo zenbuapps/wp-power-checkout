@@ -245,6 +245,22 @@ final class EcpayReturnDuplicateTest extends TestCase {
 	}
 
 	/** @group edge */
+	public function test_商品名稱去掉綠界退貨不接受的符號(): void {
+		$this->reply = [ 'RtnCode' => 1 ];
+		$order       = $this->create_order( 'HOME' );
+		foreach ( [ 'A&B_[C] 上衣', '100%棉\\褲' ] as $name ) {
+			$item = new \WC_Order_Item_Product();
+			$item->set_name( $name );
+			$order->add_item( $item );
+		}
+		$order->save();
+
+		$this->press_return( $order );
+		$this->assertStringEndsWith( 'A B C 上衣 100 棉 褲', $this->sent[0]['GoodsName'] );
+		$this->assertSame( 0, \preg_match( '/[\^\'`!@#%&*+\\\\"<>|_\[\]]/', $this->sent[0]['GoodsName'] ) );
+	}
+
+	/** @group edge */
 	public function test_同時送出兩次只建立一張(): void {
 		$this->reply          = self::cvs_reply();
 		$order                = $this->create_order();

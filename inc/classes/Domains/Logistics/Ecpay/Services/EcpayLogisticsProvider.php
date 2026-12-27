@@ -626,7 +626,8 @@ final class EcpayLogisticsProvider extends BaseService implements ILogisticsProv
 		$data = [
 			'LogisticsID'    => $ref,
 			'GoodsAmount'    => $total,
-			'GoodsName'      => $this->get_goods_name( $order ),
+			// 綠界退貨的商品名稱不接受這些符號（宅配會直接拒絕），換成空格
+			'GoodsName'      => \trim( (string) \preg_replace( '/[\^‘’\'`!@#%&*+\\\\”“"<>|｜_\[\]\s]+/u', ' ', $this->get_goods_name( $order ) ) ) ?: '商品',
 			'ServerReplyURL' => $settings->server_reply_url,
 		];
 
