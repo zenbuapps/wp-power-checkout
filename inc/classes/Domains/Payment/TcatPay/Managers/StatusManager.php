@@ -75,7 +75,7 @@ final class StatusManager {
 	 * @param string               $processed_key   冪等鍵 "{trade_no}:{status}"
 	 * @param mixed                $notified_amount 通知帶來的金額（無則 null）
 	 * @param string               $source          來源（order note 用）
-	 * @param bool|null            $is_cvs          這筆是否 ibon / ATM；null = 依訂單目前的子方式
+	 * @param bool|null            $is_cvs          這筆是否 ibon / ATM；null = 依這個交易編號當初的子方式
 	 * @return bool 是否完成認列
 	 * @throws \RuntimeException 入帳沒有寫進訂單（不標記已處理，讓平台重送或自動補單再試）
 	 */
@@ -101,7 +101,8 @@ final class StatusManager {
 	 * @throws \RuntimeException 入帳沒有寫進訂單
 	 */
 	private function apply_paid( array $query, string $trade_no, string $processed_key, mixed $notified_amount, string $source, ?bool $is_cvs ): bool {
-		$meta = new TcatPayMetaKeys( $this->order );
+		$meta     = new TcatPayMetaKeys( $this->order );
+		$is_cvs ??= $meta->is_code_trade( $trade_no );
 
 		if ( $this->order->is_paid() || $this->order->has_status( [ 'refunded', 'cancelled' ] ) ) {
 			if ( self::is_paid_by_other( $this->order, $trade_no ) ) {
@@ -123,7 +124,7 @@ final class StatusManager {
 		// 已因金額不符保留過的，商家可能改了訂單金額，改用訂單目前的金額比對
 		$is_held  = PendingPaymentWindow::is_held( $this->order, $trade_no );
 		$expected = $is_held ? (int) \round( (float) $this->order->get_total() ) : $meta->get_charge_amount();
-		$platform = self::platform_amount( $query, $is_cvs ?? \in_array( $meta->get_method(), [ 'cvs_ibon', 'atm' ], true ) );
+		$platform = self::platform_amount( $query, $is_cvs );
 		$notified = \is_numeric( $notified_amount ) ? (int) \round( (float) $notified_amount ) : null;
 
 		if ( $platform !== $expected ) {
@@ -181,14 +182,19 @@ final class StatusManager {
 	 * @param TcatPayMetaKeys      $meta     訂單 meta
 	 * @param array<string, mixed> $query    平台查詢回應
 	 * @param string               $trade_no 交易編號
-	 * @param bool|null            $is_cvs   這筆是否 ibon / ATM
+	 * @param bool                 $is_cvs   這筆是否 ibon / ATM
 	 * @return void
 	 */
-	private function record_payment( TcatPayMetaKeys $meta, array $query, string $trade_no, ?bool $is_cvs ): void {
+	private function record_payment( TcatPayMetaKeys $meta, array $query, string $trade_no, bool $is_cvs ): void {
 		PendingPaymentWindow::restore_payment_method( $this->order, TcatPayGateway::ID, '黑貓PAY' );
+		$is_current_cvs = TcatPayMethod::tryFrom( $meta->get_method() )?->is_cvs() ?? false;
 		$meta->settle_trade_no( $trade_no );
-		if ( false === $is_cvs && TcatPayMethod::CREDIT->value !== $meta->get_method() ) {
-			$meta->update_method( TcatPayMethod::CREDIT->value ); // 改取號後，先前的刷卡才成功：退款依子方式分流
+		// 實際收款的不是最後選的子方式（取號後改刷卡、或刷卡後改取號）：改回來，退款依子方式分流
+		$method = $is_cvs
+		? ( $meta->get_codes()[ $trade_no ]['method'] ?? ( $is_current_cvs ? $meta->get_method() : TcatPayMethod::ATM->value ) )
+		: TcatPayMethod::CREDIT->value;
+		if ( $method !== $meta->get_method() ) {
+			$meta->update_method( $method );
 		}
 		$meta->update_payment_detail( $query );
 	}
