@@ -111,6 +111,66 @@ trait PendingPaymentTestTrait {
 		$this->assertSame( 'bacs', $this->reload( $order )->get_payment_method() );
 	}
 
+	/**
+	 * 已收款但金額不符：訂單轉保留，重複收到同一筆時不重複寄信、扣庫存與留備註，過多久都不能再付款
+	 *
+	 * @param \WC_Order $order   訂單
+	 * @param callable  $receive 收到金額不符的付款（呼叫兩次）
+	 */
+	private function assert_held_once( \WC_Order $order, callable $receive ): void {
+		$item    = \current( $order->get_items() );
+		$product = $item instanceof \WC_Order_Item_Product ? $item->get_product() : null;
+		$this->assertInstanceOf( \WC_Product::class, $product );
+		$product->set_manage_stock( true );
+		$product->set_stock_quantity( 10 );
+		$product->save();
+
+		$mails = [];
+		$catch = static function ( mixed $pre, array $mail ) use ( &$mails ): bool {
+			$mails[] = $mail['subject'];
+			return true;
+		};
+		\add_filter( 'pre_wp_mail', $catch, 10, 2 );
+		try {
+			$receive();
+			$first = $mails;
+			$receive();
+			$receive();
+		} finally {
+			\remove_filter( 'pre_wp_mail', $catch );
+		}
+
+		$fresh = $this->reload( $order );
+		$this->assertSame( 'on-hold', $fresh->get_status() );
+		$this->assertNotSame( '', $fresh->get_transaction_id() );
+		$this->assertSame( 1, $this->count_notes( $order, '金額不符' ), '備註只留一次' );
+		$this->assertNotSame( [], $first, '前提：轉保留時 WooCommerce 會寄信' );
+		$this->assertSame( \array_unique( $first ), $first, '同一封信不可寄兩次' );
+		$this->assertSame( $first, $mails, '重複收到時不可再寄信' );
+		$this->assertSame( 9, (int) \wc_get_product( $product->get_id() )->get_stock_quantity(), '庫存只扣一次' );
+
+		$this->travel( $order, 30 * \DAY_IN_SECONDS );
+		$this->assertFalse( $this->reload( $order )->needs_payment() );
+		$this->assertNotSame( 200, $this->store_api_pay( $order )->get_status(), '過多久都不可改用別家付款' );
+		$this->assertSame( $fresh->get_payment_method(), $this->reload( $order )->get_payment_method() );
+	}
+
+	/** 商家處理完金額不符的款項，把訂單改回等待付款：再收到同一筆也不可又轉保留，顧客可以重新付款 */
+	private function assert_reopened_by_merchant( \WC_Order $order, callable $receive ): void {
+		$this->reload( $order )->update_status( 'pending' );
+		$receive();
+		$this->assertSame( 'pending', $this->reload( $order )->get_status() );
+		$this->assertSame( 1, $this->count_notes( $order, '金額不符' ) );
+		$this->assert_allowed( $order );
+	}
+
+	/** 訂單已因另一家的款項保留：模擬另一家金額不符 */
+	private function hold_by_other( \WC_Order $order ): void {
+		$fresh = $this->reload( $order );
+		PendingPaymentWindow::hold( $fresh, 'other_gateway', '別家', 'OTHER-REF', '900', 1000, 'OTHER-TXN' );
+		$this->assertSame( 'on-hold', $this->reload( $order )->get_status() );
+	}
+
 	/** 讓等待時間過去 */
 	private function travel( \WC_Order $order, int $seconds ): void {
 		$fresh   = $this->reload( $order );

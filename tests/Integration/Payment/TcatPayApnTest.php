@@ -294,7 +294,7 @@ final class TcatPayApnTest extends TestCase {
 	}
 
 	/**
-	 * Edge：pay_amount ≠ 訂單金額（疑似重複繳款）→ 不完成、note 金額不符
+	 * Edge：pay_amount ≠ 訂單金額（疑似重複繳款）→ 不完成、轉保留、note 金額不符
 	 *
 	 * @group edge
 	 */
@@ -309,7 +309,7 @@ final class TcatPayApnTest extends TestCase {
 		$response = $this->post_tcat_apn( $this->tcat_apn_payload( $trade_no, 'B', true, 1000, [ 'pay_amount' => '2000' ] ) );
 
 		$this->assert_ok_ack( $response );
-		$this->assertSame( 'pending', \wc_get_order( $order->get_id() )->get_status() );
+		$this->assertSame( 'on-hold', \wc_get_order( $order->get_id() )->get_status() );
 		$this->assertStringContainsString( '金額不符', \implode( "\n", $this->tcat_order_notes( $order ) ) );
 	}
 

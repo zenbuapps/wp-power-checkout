@@ -291,7 +291,7 @@ final class TcatPayReconcileTest extends TestCase {
 	}
 
 	/**
-	 * Security：平台已收款但實收金額 ≠ 快照（疑似重複繳款）→ 不認列、留 note、不再排程
+	 * Security：平台已收款但實收金額 ≠ 快照（疑似重複繳款）→ 不認列、轉保留並留 note、不再排程
 	 *
 	 * @group security
 	 */
@@ -305,7 +305,7 @@ final class TcatPayReconcileTest extends TestCase {
 
 		\do_action( TcatPayReconcileJob::HOOK, $order->get_id() );
 
-		$this->assertSame( 'pending', \wc_get_order( $order->get_id() )->get_status() );
+		$this->assertSame( 'on-hold', \wc_get_order( $order->get_id() )->get_status() );
 		$this->assertStringContainsString( '金額不符', \implode( "\n", $this->tcat_order_notes( $order ) ) );
 		$this->assertFalse( $this->next_run( $order ) );
 	}

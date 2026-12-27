@@ -17,8 +17,8 @@ use J7\PowerCheckout\Domains\Payment\TcatPay\Shared\Helpers\TcatPayMetaKeys;
  * 只有「平台查詢確認已收款」才會呼叫 settle_paid()（R1：APN checksum 無金鑰可偽造）。
  *  - 已收款 process_code（明確列舉，不用 >=：CVS 6 逾期、COCS 16/17 失敗 / 取消都落在數值區間內）：
  *    CVS 4 已繳納 / 7 已預約撥款 / 8 已完成撥款；COCS 15 授權完成 / 20 / 21 / 22 請款流程。
- *  - 金額守衛：平台實收（CVS pay_amount、COCS order_amount）與通知金額（若有）都必須等於送單金額快照，
- *    否則不完成、留 note（疑似重複繳款，需人工處理）。
+ *  - 金額守衛：平台實收（CVS pay_amount、COCS order_amount）與通知金額（若有）都必須等於送單金額快照。
+ *    平台實收不符 → 款項已收，訂單轉保留請商家處理；只有通知金額不符（通知可偽造）→ 只留 note，不改狀態。
  *  - 非收款狀態（COCS F 授權失敗、CVS D 逾期、M / Q 取消…）只留 note，不改訂單狀態
  *    （CVS 逾期不自動取消，避免誤取消已在途的繳款）。
  *  - 冪等：`_pc_tcat_pay_processed_status` 記 `"{cust_order_no}:{status}"`；只在「確實處理過」時寫入，
@@ -112,31 +112,48 @@ final class StatusManager {
 			return false;
 		}
 
-		$expected = $meta->get_charge_amount();
+		// 訂單因另一筆付款保留中：後到的這筆不可入帳
+		if ( $trade_no !== (string) $this->order->get_transaction_id() && PendingPaymentWindow::is_held_by_other( $this->order, $trade_no ) ) {
+			PendingPaymentWindow::note_extra_payment( $this->order, '黑貓PAY ', $trade_no );
+			$meta->add_processed_status( $processed_key );
+			PendingPaymentWindow::close( $this->order, $trade_no );
+			return false;
+		}
+
+		// 已因金額不符保留過的，商家可能改了訂單金額，改用訂單目前的金額比對
+		$is_held  = PendingPaymentWindow::is_held( $this->order, $trade_no );
+		$expected = $is_held ? (int) \round( (float) $this->order->get_total() ) : $meta->get_charge_amount();
 		$platform = self::platform_amount( $query, $is_cvs ?? \in_array( $meta->get_method(), [ 'cvs_ibon', 'atm' ], true ) );
 		$notified = \is_numeric( $notified_amount ) ? (int) \round( (float) $notified_amount ) : null;
 
-		if ( $platform !== $expected || ( null !== $notified && $notified !== $expected ) ) {
+		if ( $platform !== $expected ) {
+			if ( ! $is_held ) {
+				$this->record_payment( $meta, $query, $trade_no, $is_cvs );
+				if ( null !== $platform ) {
+					$meta->update_charge_amount( $platform ); // 退款要帶平台上的訂單金額
+				}
+				PendingPaymentWindow::hold( $this->order, TcatPayGateway::ID, '黑貓PAY ', $trade_no, null === $platform ? '' : (string) $platform, $expected );
+			}
+			$meta->add_processed_status( $processed_key );
+			return false;
+		}
+
+		if ( null !== $notified && $notified !== $expected ) {
 			$this->order->add_order_note(
 				\sprintf(
-					/* translators: 1: 來源 2: 交易編號 3: 應收 4: 平台實收 */
-					\__( '⚠️ 黑貓PAY %1$s：金額不符（疑似重複繳款），未自動完成訂單，請人工確認。交易編號 %2$s，應收 %3$d 元，平台實收 %4$s 元', 'power_checkout' ),
+					/* translators: 1: 來源 2: 交易編號 3: 應收 4: 通知金額 */
+					\__( '⚠️ 黑貓PAY %1$s：通知金額與平台查詢結果不符，未自動完成訂單，請人工確認。交易編號 %2$s，應收 %3$d 元，通知金額 %4$d 元', 'power_checkout' ),
 					$source,
 					$trade_no,
 					$expected,
-					null === $platform ? '-' : (string) $platform
+					$notified
 				)
 			);
 			$meta->add_processed_status( $processed_key );
 			return false;
 		}
 
-		PendingPaymentWindow::restore_payment_method( $this->order, TcatPayGateway::ID, '黑貓PAY' );
-		$meta->settle_trade_no( $trade_no );
-		if ( false === $is_cvs && TcatPayMethod::CREDIT->value !== $meta->get_method() ) {
-			$meta->update_method( TcatPayMethod::CREDIT->value ); // 改取號後，先前的刷卡才成功：退款依子方式分流
-		}
-		$meta->update_payment_detail( $query );
+		$this->record_payment( $meta, $query, $trade_no, $is_cvs );
 		if ( ! $this->order->payment_complete( $trade_no ) ) {
 			// 其他外掛在入帳途中丟例外時，WooCommerce 會吞掉並回 false；確定沒入帳就不能標記已處理
 			OrderLock::reload( $this->order );
@@ -156,6 +173,24 @@ final class StatusManager {
 		$meta->add_processed_status( $processed_key );
 		PendingPaymentWindow::close( $this->order, $trade_no );
 		return true;
+	}
+
+	/**
+	 * 記錄實際收款的這一筆：付款方式、交易編號、子方式與明細，之後的查詢與退款才會對到它
+	 *
+	 * @param TcatPayMetaKeys      $meta     訂單 meta
+	 * @param array<string, mixed> $query    平台查詢回應
+	 * @param string               $trade_no 交易編號
+	 * @param bool|null            $is_cvs   這筆是否 ibon / ATM
+	 * @return void
+	 */
+	private function record_payment( TcatPayMetaKeys $meta, array $query, string $trade_no, ?bool $is_cvs ): void {
+		PendingPaymentWindow::restore_payment_method( $this->order, TcatPayGateway::ID, '黑貓PAY' );
+		$meta->settle_trade_no( $trade_no );
+		if ( false === $is_cvs && TcatPayMethod::CREDIT->value !== $meta->get_method() ) {
+			$meta->update_method( TcatPayMethod::CREDIT->value ); // 改取號後，先前的刷卡才成功：退款依子方式分流
+		}
+		$meta->update_payment_detail( $query );
 	}
 
 	/**

@@ -175,6 +175,153 @@ final class TcatPayPendingPaymentTest extends TestCase {
 		$this->assertSame( 'credit', ( new TcatPayMetaKeys( $fresh ) )->get_method() );
 	}
 
+	/** 已授權但金額是 $amount 的平台查詢結果 */
+	private function set_paid_amount( int $amount ): void {
+		$this->fake_tcat_cmd(
+			TcatPayApiClient::CMD_COCS_ORDER_QUERY,
+			fn( array $body ): array => $this->tcat_fixture( 'cocs_order_query_authorized', (string) $body['cust_order_no'], [ 'order_amount' => $amount ] )
+		);
+	}
+
+	/** @group security */
+	public function test_查到已付款但金額不符_轉保留且不放行(): void {
+		$order = $this->create_order();
+		$this->set_paid_amount( 900 );
+		$this->assertStringContainsString( '已經收到付款', $this->store_api_pay( $order )->get_data()['message'] );
+		$fresh = $this->reload( $order );
+		$this->assertSame( 'on-hold', $fresh->get_status() );
+		$this->assertSame( self::TRADE_NO, $fresh->get_transaction_id() );
+		$this->assertSame( 900, ( new TcatPayMetaKeys( $fresh ) )->get_charge_amount(), '退款要帶平台上的訂單金額' );
+	}
+
+	/**
+	 * @group security
+	 * @dataProvider provide_mismatch_source
+	 */
+	public function test_金額不符_轉保留一次_商家改回待付款後可改用別家( string $source ): void {
+		$order = $this->create_order();
+		$this->set_paid_amount( 900 );
+		$receive = function () use ( $order, $source ): void {
+			\delete_transient( TcatPayGateway::APN_THROTTLE_PREFIX . $order->get_id() );
+			match ( $source ) {
+				'apn'       => $this->post_tcat_apn( $this->tcat_apn_payload( self::TRADE_NO, 'B' ) ),
+				'reconcile' => \do_action( TcatPayReconcileJob::HOOK, $order->get_id() ),
+				default     => TcatPayGateway::handle_query_action( $this->reload( $order ) ),
+			};
+		};
+		$this->assert_held_once( $order, $receive );
+		$this->assert_reopened_by_merchant( $order, $receive );
+	}
+
+	/** @return array<string, array{string}> */
+	public static function provide_mismatch_source(): array {
+		return [
+			'付款通知' => [ 'apn' ],
+			'自動補單' => [ 'reconcile' ],
+			'後台查詢' => [ 'query' ],
+		];
+	}
+
+	/** @group happy */
+	public function test_金額不符_商家改成相同金額後可入帳(): void {
+		$order = $this->create_order();
+		$this->set_paid_amount( 900 );
+		TcatPayGateway::handle_query_action( $this->reload( $order ) );
+		$fresh = $this->reload( $order );
+		$fresh->set_total( '900' );
+		$fresh->save();
+		TcatPayGateway::handle_query_action( $this->reload( $order ) );
+		$this->assertTrue( $this->reload( $order )->is_paid() );
+	}
+
+	/** @group security */
+	public function test_只有通知的金額不符_不轉保留(): void {
+		$order = $this->create_order();
+		$this->set_paid_amount( 1000 );
+		$this->post_tcat_apn( $this->tcat_apn_payload( self::TRADE_NO, 'B', false, 1000, [ 'payment_detail' => [ 'pay_amount' => '1' ] ] ) );
+		$this->assertSame( 'pending', $this->reload( $order )->get_status(), '通知可以偽造，不可拿來改訂單狀態' );
+		$this->assertSame( 1, $this->count_notes( $order, '通知金額' ) );
+	}
+
+	/**
+	 * @group security
+	 * @dataProvider provide_amounts
+	 */
+	public function test_另一家金額不符保留中_黑貓PAY才成功_不入帳並提醒一次( int $amount ): void {
+		$order = $this->create_order();
+		$this->hold_by_other( $order );
+		$this->set_paid_amount( $amount );
+		$this->post_tcat_apn( $this->tcat_apn_payload( self::TRADE_NO, 'B' ) );
+		TcatPayGateway::handle_query_action( $this->reload( $order ) );
+		$fresh = $this->reload( $order );
+		$this->assertSame( 'on-hold', $fresh->get_status() );
+		$this->assertSame( 'OTHER-TXN', $fresh->get_transaction_id() );
+		$this->assertSame( 1, $this->count_notes( $order, '疑似重複付款' ) );
+	}
+
+	/** @return array<string, array{int}> */
+	public static function provide_amounts(): array {
+		return [
+			'金額相符' => [ 1000 ],
+			'金額不符' => [ 900 ],
+		];
+	}
+
+	/** 把前往刷卡頁的時間往前調 */
+	private function opened_ago( \WC_Order $order, int $seconds ): void {
+		$fresh = $this->reload( $order );
+		$fresh->update_meta_data( TcatPayMetaKeys::PAYMENT_URL_AT_KEY, (string) ( \time() - $seconds ) );
+		$fresh->save();
+	}
+
+	/** @group happy */
+	public function test_代碼14_由打開刷卡頁的時間起算30分鐘(): void {
+		$this->set_code( 14 );
+		$order = $this->create_order();
+		$this->opened_ago( $order, PendingPaymentWindow::WAIT - 60 );
+		$this->assert_blocked( $order );
+		$this->travel( $order, 61 );
+		$this->assert_allowed( $order );
+
+		$order = $this->create_order();
+		$this->opened_ago( $order, PendingPaymentWindow::WAIT + 1 );
+		$this->assert_allowed( $order );
+		$this->assertContains( self::TRADE_NO, PendingPaymentWindow::get_unresolved( $this->reload( $order ), TcatPayGateway::ID ), '放行後仍要繼續查詢' );
+	}
+
+	/** @group edge */
+	public function test_代碼14_沒有記錄時間的舊訂單_由第一次改用別家起算(): void {
+		$this->set_code( 14 );
+		$order = $this->create_order();
+		$fresh = $this->reload( $order );
+		$fresh->delete_meta_data( TcatPayMetaKeys::PAYMENT_URL_AT_KEY );
+		$fresh->save();
+		$this->assert_blocked( $order );
+		$this->travel( $order, PendingPaymentWindow::WAIT - 5 );
+		$this->assert_blocked( $order );
+	}
+
+	/** @group security */
+	public function test_查詢失敗_不用打開刷卡頁的時間(): void {
+		$this->set_code( null );
+		$order = $this->create_order();
+		$this->opened_ago( $order, PendingPaymentWindow::WAIT + 1 );
+		$this->assert_blocked( $order );
+	}
+
+	/** @group security */
+	public function test_重新付款後_時間重新記錄_舊的一筆不沿用新時間(): void {
+		$this->set_code( 14 );
+		$order = $this->create_order();
+		$this->opened_ago( $order, PendingPaymentWindow::WAIT + 1 );
+		$meta = new TcatPayMetaKeys( $this->reload( $order ) );
+		$meta->start_attempt( 'PCT1-PEND2', 1000 );
+		$this->assertSame( 0, $meta->get_payment_url_at() );
+		$meta->update_payment_url( 'https://test.4128888card.com.tw/y' );
+		$this->assertGreaterThan( \time() - 60, $meta->get_payment_url_at() );
+		$this->assert_blocked( $order );
+	}
+
 	/** @group security */
 	public function test_已用別家付款_又收到黑貓PAY款項_留一次備註(): void {
 		$order = $this->create_order();

@@ -856,7 +856,7 @@ final class TcatPayGateway extends AbstractPaymentGateway implements IGateway {
 	 *
 	 * 顧客在黑貓PAY 的刷卡頁送出，我方不會收到「已送出」的通知，因此每次都向平台查詢；查詢失敗也先擋，最多 30 分鐘。
 	 * ⚠️ process_code 14（繳款人確認）在收單行為統一金流或開啟「跳過刷卡確認頁」時，開啟刷卡頁就會觸發，
-	 * 規格書沒有更細的狀態可分辨有沒有刷卡，所以一律先擋。
+	 * 規格書沒有更細的狀態可分辨有沒有刷卡，所以一律先擋，30 分鐘由顧客前往刷卡頁時起算。
 	 * 選黑貓PAY 本身不擋（照舊可以重新付款），只在查到已付款時結算。
 	 *
 	 * @param string    $message 攔截原因
@@ -897,6 +897,7 @@ final class TcatPayGateway extends AbstractPaymentGateway implements IGateway {
 	 * @return void
 	 */
 	private static function check_pending( \WC_Order $order, string $trade_no, bool $is_cvs ): void {
+		$since = 0;
 		try {
 			$query   = ( new self() )->query_by_trade_no( $trade_no, $is_cvs );
 			$is_paid = StatusManager::is_platform_paid( $query, $is_cvs );
@@ -912,13 +913,17 @@ final class TcatPayGateway extends AbstractPaymentGateway implements IGateway {
 				PendingPaymentWindow::close( $order, $trade_no );
 				return;
 			}
+			$meta = new TcatPayMetaKeys( $order );
+			if ( \is_numeric( $code ) && $trade_no === $meta->get_trade_no() ) {
+				$since = $meta->get_payment_url_at(); // 只記錄目前這一筆的時間；0（舊訂單）由現在起算
+			}
 		} catch ( \Throwable $e ) {
 			Plugin::logger( "黑貓PAY 改用別家付款前查詢失敗 #{$order->get_id()}", 'error', [ 'error' => $e->getMessage() ] );
 			if ( $is_cvs ) {
 				return;
 			}
 		}
-		PendingPaymentWindow::open( $order, self::ID, $trade_no );
+		PendingPaymentWindow::open( $order, self::ID, $trade_no, $since );
 	}
 
 	/**
