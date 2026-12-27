@@ -442,27 +442,23 @@ final class EmbeddedGateway extends PaymentGateway implements IGateway, IEmbedde
 	 * @param \WC_Order  $order 訂單
 	 * @param \Throwable $e     原因
 	 * @return never
-	 * @throws DispatchException 沒有明確結果（424 NETWORK）
-	 * @throws DispatchException 對方已有這個編號（409 CONFLICT）
-	 * @throws DispatchException 明確拒絕（424 PROVIDER）
+	 * @throws DispatchException 沒有明確結果（424 NETWORK）、對方已有這個編號（409 CONFLICT）或明確拒絕（424 PROVIDER）
 	 */
 	private function fail_create( \WC_Order $order, \Throwable $e ): never {
 		\delete_transient( self::LOCK_PREFIX . $order->get_id() );
 		if ( $e instanceof RequestException && $e->is_unknown ) {
 			$order->add_order_note( "⚠️ {$this->method_title} 建立交易時沒有收到明確結果：{$e->getMessage()}。顧客再次付款時會沿用同一個編號，不會建立第二筆交易" );
-			throw self::unknown_result();
-		}
-
-		EmbeddedAttempt::clear( $order );
-		$order->add_order_note( "❌ {$this->method_title} 建立交易失敗：{$e->getMessage()}" );
-		if ( self::is_duplicate_order_error( $e ) ) {
-			throw new DispatchException(
+			$error = self::unknown_result();
+		} else {
+			EmbeddedAttempt::clear( $order );
+			$order->add_order_note( "❌ {$this->method_title} 建立交易失敗：{$e->getMessage()}" );
+			$error = self::is_duplicate_order_error( $e ) ? new DispatchException(
 				ErrorCode::CONFLICT,
 				\__( '此訂單的付款交易已存在，請重新整理頁面後再試；若仍無法付款請聯繫商家', 'power_checkout' ),
 				409
-			);
+			) : self::rejected();
 		}
-		throw self::rejected();
+		throw $error;
 	}
 
 	/**

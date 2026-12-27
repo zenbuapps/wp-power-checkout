@@ -249,6 +249,7 @@ final class EcpgPendingPaymentTest extends TestCase {
 		$this->assertStringContainsString( '失敗', $response->get_data()['message'] );
 		$this->assertSame( [], $this->page( $order ), '刷過的編號不能再送' );
 
+		$order->delete( true ); // 測試共用同一個付款編號，留著會對到這張
 		$this->created = [ 'RtnCode' => 1 ];
 		$other         = $this->create_sent_order();
 		$this->notify( [ ...$this->trade( '0' ), 'RtnCode' => 10100058 ] ); // 3D 驗證失敗
