@@ -426,7 +426,7 @@ final class PaynowCallbackTest extends TestCase {
 	 * @group paynow
 	 * @group payment
 	 */
-	public function test_金額不符_訂單不更新且仍回200(): void {
+	public function test_金額不符_轉保留不入帳且仍回200(): void {
 		$intent_id = 'pp_callback_amount_mismatch_008';
 		$order     = $this->create_paynow_order( $intent_id, 1000 );
 
@@ -440,7 +440,7 @@ final class PaynowCallbackTest extends TestCase {
 		$this->assertSame( 200, $response->get_status() );
 
 		$order = \wc_get_order( $order->get_id() );
-		$this->assert_order_status( $order, 'pending' );
+		$this->assert_order_status( $order, 'on-hold' );
 	}
 
 	// =====================================================================

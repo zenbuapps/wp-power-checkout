@@ -83,11 +83,11 @@ final class PaynowPendingPaymentTest extends TestCase {
 		];
 	}
 
-	private function notify( string $intent_id = self::INTENT_ID ): void {
+	private function notify( string $intent_id = self::INTENT_ID, string $amount = '1000' ): void {
 		$body = (string) \wp_json_encode(
 			[
 				'Status'          => 'Success',
-				'Amount'          => '1000',
+				'Amount'          => $amount,
 				'PaymentIntentId' => $intent_id,
 				'PaymentType'     => 'CreditCard',
 				'TransactionNo'   => 'TX1',
@@ -184,11 +184,91 @@ final class PaynowPendingPaymentTest extends TestCase {
 	}
 
 	/** @group security */
-	public function test_查到已付款但金額不符_不入帳也不放行(): void {
+	public function test_查到已付款但金額不符_轉保留且不放行(): void {
 		$order = $this->create_order( null );
-		$this->set_intent( 'success', [ 'amount' => 1 ] );
-		$this->assert_blocked( $order );
-		$this->assertSame( 'pending', $this->reload( $order )->get_status() );
+		$this->set_intent( 'success', [ 'amount' => 900 ] );
+		$this->assertStringContainsString( '已經收到付款', $this->store_api_pay( $order )->get_data()['message'] );
+		$this->assertSame( 'on-hold', $this->reload( $order )->get_status() );
+	}
+
+	/**
+	 * @group security
+	 * @dataProvider provide_mismatch_source
+	 */
+	public function test_金額不符_轉保留一次_商家改回待付款後可改用別家( bool $is_notify ): void {
+		$order   = $this->create_order( 'draft' );
+		$receive = function () use ( $order, $is_notify ): void {
+			$this->set_intent( 'success', [ 'amount' => 900 ] );
+			$is_notify ? $this->notify( self::INTENT_ID, '900' ) : PaynowGateway::handle_query_action( $this->reload( $order ) );
+		};
+		$this->assert_held_once( $order, $receive );
+		$this->assert_reopened_by_merchant( $order, $receive );
+	}
+
+	/** @return array<string, array{bool}> */
+	public static function provide_mismatch_source(): array {
+		return [
+			'付款通知' => [ true ],
+			'後台查詢' => [ false ],
+		];
+	}
+
+	/** @group happy */
+	public function test_金額不符_商家改成相同金額後可入帳(): void {
+		$order = $this->create_order( 'draft' );
+		$this->notify( self::INTENT_ID, '900' );
+		$fresh = $this->reload( $order );
+		$fresh->set_total( '900' );
+		$fresh->save();
+		$this->notify( self::INTENT_ID, '900' );
+		$fresh = $this->reload( $order );
+		$this->assertSame( 'processing', $fresh->get_status() );
+		$this->assertSame( 'TX1', $fresh->get_transaction_id() );
+	}
+
+	/** @group security */
+	public function test_金額不符_商家改回待付款後用PayNow重付_換新的付款意圖(): void {
+		$order = $this->create_order( 'draft' );
+		$this->notify( self::INTENT_ID, '900' );
+		$this->reload( $order )->update_status( 'pending' );
+		$fake   = static fn(): array => [
+			'headers'  => [],
+			'cookies'  => [],
+			'filename' => null,
+			'response' => [
+				'code'    => 200,
+				'message' => 'OK',
+			],
+			'body'     => '{"status":200,"type":"success","result":{"id":"pp_new","secret":"pp_new_st"}}',
+		];
+		\add_filter( 'pre_http_request', $fake );
+		$result = ( new PaynowGateway() )->process_payment( $order->get_id() );
+		\remove_filter( 'pre_http_request', $fake );
+		$this->assertSame( 'success', $result['result'] ?? '' );
+		$this->assertSame( 'pp_new', ( new PaynowMetaKeys( $this->reload( $order ) ) )->get_payment_intent_id() );
+	}
+
+	/**
+	 * @group security
+	 * @dataProvider provide_amounts
+	 */
+	public function test_另一家金額不符保留中_PayNow才成功_不入帳並提醒一次( string $amount ): void {
+		$order = $this->create_order( 'draft' );
+		$this->hold_by_other( $order );
+		$this->notify( self::INTENT_ID, $amount );
+		$this->notify( self::INTENT_ID, $amount );
+		$fresh = $this->reload( $order );
+		$this->assertSame( 'on-hold', $fresh->get_status() );
+		$this->assertSame( 'OTHER-TXN', $fresh->get_transaction_id() );
+		$this->assertSame( 1, $this->count_notes( $order, '疑似重複付款' ) );
+	}
+
+	/** @return array<string, array{string}> */
+	public static function provide_amounts(): array {
+		return [
+			'金額相符' => [ '1000' ],
+			'金額不符' => [ '900' ],
+		];
 	}
 
 	/** @group security */

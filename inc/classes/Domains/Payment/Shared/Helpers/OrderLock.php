@@ -12,6 +12,12 @@ namespace J7\PowerCheckout\Domains\Payment\Shared\Helpers;
  */
 final class OrderLock {
 
+	/**
+	 * @var string 付款入帳與付款紀錄共用的 $scope：同一張訂單不論哪家金流，一次只處理一筆入帳。
+	 *             各家不可各用一把：兩家同時成功會各入帳一次；舊版 MySQL 同一連線也只能持有一把鎖，巢狀取第二把會放掉第一把。
+	 */
+	public const PAYMENT = 'pending_payment';
+
 	/** @var int 等待鎖的秒數 */
 	private const WAIT_SECONDS = 10;
 

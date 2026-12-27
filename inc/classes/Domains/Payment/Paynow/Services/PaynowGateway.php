@@ -125,9 +125,10 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 		$meta_keys = new PaynowMetaKeys( $order );
 
 		// 2. 冪等：已有 PaymentIntentId → 不重建，直接回 order-received URL（不覆寫既有 intent_id / secret）
-		// 例外：已取號（ATM / 超商）的付款意圖不能再改付款方式，顧客重新付款時要換一個新的
-		$is_retry_after_code = '' !== $meta_keys->get_payment_intent_id() && null !== PaymentInfoResolver::from_order( $order );
-		if ( '' !== $meta_keys->get_payment_intent_id() && ! $is_retry_after_code ) {
+		// 例外：已取號（ATM / 超商）的付款意圖不能再改付款方式，已收款但金額不符的不能再付，顧客重新付款時要換一個新的
+		$needs_new_intent = '' !== $meta_keys->get_payment_intent_id()
+		&& ( null !== PaymentInfoResolver::from_order( $order ) || PendingPaymentWindow::is_held( $order, $meta_keys->get_payment_intent_id() ) );
+		if ( '' !== $meta_keys->get_payment_intent_id() && ! $needs_new_intent ) {
 			return $this->get_return_url( $order );
 		}
 
@@ -135,7 +136,7 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 		if ( '' === $meta_keys->get_trade_no() ) {
 			$meta_keys->update_trade_no( PaynowTradeNo::generate( $order->get_id() ) );
 		}
-		$trade_no = $is_retry_after_code ? PaynowTradeNo::generate_unique( $order->get_id() ) : $meta_keys->get_trade_no();
+		$trade_no = $needs_new_intent ? PaynowTradeNo::generate_unique( $order->get_id() ) : $meta_keys->get_trade_no();
 
 		// 4. create_payment_intent（amount 後端依訂單計算，禁前端傳入 → 防金額竄改）
 		$settings = PaynowSettingsDTO::instance();
@@ -166,7 +167,7 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 			throw new \RuntimeException( 'PayNow create_payment_intent 回應缺少 id / secret' );
 		}
 
-		if ( $is_retry_after_code ) {
+		if ( $needs_new_intent ) {
 			// 新的付款意圖建立成功才換掉舊的；舊代碼若之後仍被繳費，Webhook 依歷史找回訂單
 			$meta_keys->update_trade_no( $trade_no );
 			$meta_keys->update_payment_info( [] );

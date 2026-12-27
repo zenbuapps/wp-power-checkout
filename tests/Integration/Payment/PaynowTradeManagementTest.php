@@ -389,8 +389,8 @@ final class PaynowTradeManagementTest extends TestCase {
 		// When
 		PaynowGateway::handle_query_action( $order );
 
-		// Then: 金額不符，訂單維持 pending（不補單）
-		$this->assert_order_status( \wc_get_order( $order->get_id() ), 'pending' );
+		// Then: 金額不符，不補單；款項已收，訂單轉保留
+		$this->assert_order_status( \wc_get_order( $order->get_id() ), 'on-hold' );
 	}
 
 	// ========== Happy Path：退款查詢 ==========
