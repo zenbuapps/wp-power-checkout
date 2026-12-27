@@ -195,9 +195,9 @@ final class PaynowCallback extends ApiBase {
 			return;
 		}
 
-		// 7-1. 終態守衛（資安 F-1）：訂單已為終態（refunded / cancelled / completed）→
-		// early-return，不再委派 StatusManager（避免合法 Webhook 重放讓終態訂單復活為 processing）。
-		// ⚠️ StatusManager::handle_success 亦有相同守衛（雙重防禦）；此處早退僅省去無謂處理。
+		// 7-1. 終態守衛（資安 F-1）：訂單已為終態（refunded / cancelled / completed）→ 一律不改狀態，
+		// 避免合法 Webhook 重放讓終態訂單復活為 processing。確實收到新款項時留備註，請商家確認並退款。
+		$manager = new StatusManager( $payload, $order );
 		if ( $order->has_status(
 			[
 				OrderStatus::REFUNDED->value,
@@ -205,8 +205,11 @@ final class PaynowCallback extends ApiBase {
 				OrderStatus::COMPLETED->value,
 			]
 		) ) {
+			if ( $manager->note_payment_after_closed() ) {
+				return;
+			}
 			Plugin::logger(
-				'PayNow Webhook：訂單已為終態，拒絕重放更新（疑似重送 / 重放）',
+				'PayNow Webhook：訂單已為終態，不更新訂單',
 				'warning',
 				[
 					'order_id' => $order->get_id(),
@@ -217,7 +220,7 @@ final class PaynowCallback extends ApiBase {
 		}
 
 		// 8. 委派 StatusManager（內含幣別守衛 / 金額防竄改 / Status 分流 / 離線付款）
-		( new StatusManager( $payload, $order ) )->update_order_status();
+		$manager->update_order_status();
 	}
 
 	// endregion
