@@ -6,6 +6,7 @@ namespace Tests\Integration\Payment;
 
 use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentWindow;
 use J7\PowerCheckout\Domains\Payment\TcatPay\Http\TcatPayApiClient;
+use J7\PowerCheckout\Domains\Payment\TcatPay\Managers\StatusManager;
 use J7\PowerCheckout\Domains\Payment\TcatPay\Managers\TcatPayReconcileJob;
 use J7\PowerCheckout\Domains\Payment\TcatPay\Services\TcatPayGateway;
 use J7\PowerCheckout\Domains\Payment\TcatPay\Shared\Helpers\TcatPayAdminView;
@@ -285,5 +286,22 @@ final class TcatPayPendingPaymentTest extends TestCase {
 	/** @group smoke */
 	public function test_後台表格與共用繳費資訊用同一層外框(): void {
 		$this->assertStringStartsWith( '<div class="pc-admin-payment-info">', TcatPayAdminView::to_html( [ '交易編號' => 'X' ] ) );
+	}
+
+	/** @group security */
+	public function test_兩個來源同時確認付款_只入帳一次(): void {
+		$order = $this->create_order();
+		$stale = $this->reload( $order ); // 另一個行程在入帳前載入的訂單
+		$query = $this->tcat_fixture( 'cocs_order_query_authorized', self::TRADE_NO, [ 'order_amount' => 1000 ] );
+		$count = 0;
+		\add_action(
+			'woocommerce_payment_complete',
+			static function () use ( &$count ): void {
+				++$count;
+			}
+		);
+		$this->assertTrue( ( new StatusManager( $order ) )->settle_paid( $query, self::TRADE_NO, 'a', null, '通知' ) );
+		$this->assertFalse( ( new StatusManager( $stale ) )->settle_paid( $query, self::TRADE_NO, 'b', null, '自動補單' ) );
+		$this->assertSame( 1, $count );
 	}
 }

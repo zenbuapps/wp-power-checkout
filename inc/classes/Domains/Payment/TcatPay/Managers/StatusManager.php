@@ -80,6 +80,27 @@ final class StatusManager {
 	 * @throws \RuntimeException 入帳沒有寫進訂單（不標記已處理，讓平台重送或自動補單再試）
 	 */
 	public function settle_paid( array $query, string $trade_no, string $processed_key, mixed $notified_amount, string $source, ?bool $is_cvs = null ): bool {
+		// 付款通知、導轉回報與自動補單可能同時到：一次只處理一個，並重讀訂單，不重複入帳
+		return OrderLock::run(
+			$this->order,
+			PendingPaymentWindow::LOCK_SCOPE,
+			fn(): bool => $this->apply_paid( $query, $trade_no, $processed_key, $notified_amount, $source, $is_cvs )
+		);
+	}
+
+	/**
+	 * 鎖內認列付款（參數同 settle_paid）
+	 *
+	 * @param array<string, mixed> $query           平台查詢回應
+	 * @param string               $trade_no        交易編號
+	 * @param string               $processed_key   冪等鍵
+	 * @param mixed                $notified_amount 通知帶來的金額
+	 * @param string               $source          來源
+	 * @param bool|null            $is_cvs          這筆是否 ibon / ATM
+	 * @return bool 是否完成認列
+	 * @throws \RuntimeException 入帳沒有寫進訂單
+	 */
+	private function apply_paid( array $query, string $trade_no, string $processed_key, mixed $notified_amount, string $source, ?bool $is_cvs ): bool {
 		$meta = new TcatPayMetaKeys( $this->order );
 
 		if ( $this->order->is_paid() || $this->order->has_status( [ 'refunded', 'cancelled' ] ) ) {

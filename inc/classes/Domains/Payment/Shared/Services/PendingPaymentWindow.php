@@ -32,8 +32,8 @@ final class PendingPaymentWindow {
 	/** @var string 還沒送出就改用別家付款，這個編號不能再送出 */
 	private const STATE_RETIRED = 'retired';
 
-	/** @var string OrderLock 用途 */
-	private const LOCK_SCOPE = 'pending_payment';
+	/** @var string OrderLock 用途；入帳與紀錄共用同一把鎖（舊版 MySQL 同一連線只能持有一把） */
+	public const LOCK_SCOPE = 'pending_payment';
 
 	/** @var int 每張訂單最多保留幾筆 */
 	private const MAX_RECORDS = 10;
@@ -87,6 +87,35 @@ final class PendingPaymentWindow {
 				self::save( $order, \array_diff_key( self::get_records( $order ), [ $ref => 0 ] ) );
 			}
 		);
+	}
+
+	/**
+	 * 同一張訂單的入帳一次只處理一個（付款通知、改用別家付款前的查詢可能同時到），$callback 內要重新判斷是否已付款
+	 *
+	 * 等不到鎖時仍重讀訂單後照常處理：給沒有背景對帳的金流使用，寧可少了互斥也不能漏掉付款通知。
+	 *
+	 * @param \WC_Order        $order    訂單（就地更新為最新內容）
+	 * @param callable(): void $callback 入帳
+	 * @return void
+	 */
+	public static function settle( \WC_Order $order, callable $callback ): void {
+		$is_entered = false;
+		try {
+			OrderLock::run(
+				$order,
+				self::LOCK_SCOPE,
+				static function () use ( $callback, &$is_entered ): void {
+					$is_entered = true;
+					$callback();
+				}
+			);
+		} catch ( \RuntimeException $e ) {
+			if ( $is_entered ) {
+				throw $e;
+			}
+			OrderLock::reload( $order );
+			$callback();
+		}
 	}
 
 	/**
