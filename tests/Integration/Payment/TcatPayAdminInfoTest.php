@@ -41,7 +41,13 @@ final class TcatPayAdminInfoTest extends TestCase {
 	 * @param array<string, mixed> $detail 付款明細
 	 */
 	private function create_order( string $method, array $info = [], array $detail = [] ): \WC_Order {
-		$order = $this->create_wc_order( [ 'status' => 'pending', 'payment_method' => TcatPayGateway::ID, 'total' => 1000 ] );
+		$order = $this->create_wc_order(
+			[
+				'status'         => 'pending',
+				'payment_method' => TcatPayGateway::ID,
+				'total'          => 1000,
+			]
+			);
 		$meta  = new TcatPayMetaKeys( $order );
 		$meta->update_method( $method );
 		if ( $info ) {
@@ -106,13 +112,20 @@ final class TcatPayAdminInfoTest extends TestCase {
 	 * @group happy
 	 */
 	public function test_ibon繳費資訊保留廠商代碼與手續費(): void {
-		$info = \array_merge( $this->info( 'cvs_order_append_ibon' ), [ 'bill_amount' => 1015, 'cs_fee' => 15 ] );
+		$info = \array_merge(
+			$this->info( 'cvs_order_append_ibon' ),
+			[
+				'bill_amount' => 1015,
+				'cs_fee'      => 15,
+			]
+			);
 
 		$html = $this->render( $this->create_order( 'cvs_ibon', $info ) );
 		$rows = self::rows( $html );
 
 		$this->assertSame( '909606553021', $rows['繳費代碼'] );
 		$this->assertSame( 'CCAT', $rows['ibon 廠商代碼'] );
+		$this->assertSame( 1, \substr_count( $html, 'pc-admin-payment-info' ), '同一張表格，欄寬才會一致' );
 		$this->assertSame( '030222619', $rows['條碼一'] );
 		$this->assertSame( '1015', $rows['繳費金額'] );
 		$this->assertSame( '1000', $rows['訂單金額'] );
@@ -126,12 +139,23 @@ final class TcatPayAdminInfoTest extends TestCase {
 	 * @group edge
 	 */
 	public function test_缺帳單金額與帳號(): void {
-		$info = [ 'cust_order_no' => self::TRADE_NO, 'order_amount' => 1000, 'short_url' => 'https://short.example/atm' ];
+		$info = [
+			'cust_order_no' => self::TRADE_NO,
+			'order_amount'  => 1000,
+			'short_url'     => 'https://short.example/atm',
+		];
 
 		$html = $this->render( $this->create_order( 'atm', $info ) );
 
 		$this->assertStringContainsString( '訂單上沒有轉帳帳號或繳費代碼', $html );
-		$this->assertSame( [ '繳費金額' => '1000', '交易編號' => self::TRADE_NO, '繳費網址' => 'https://short.example/atm' ], self::rows( $html ) );
+		$this->assertSame(
+			[
+				'繳費金額' => '1000',
+				'交易編號' => self::TRADE_NO,
+				'繳費網址' => 'https://short.example/atm',
+			],
+			self::rows( $html )
+			);
 	}
 
 	/**
@@ -207,7 +231,11 @@ final class TcatPayAdminInfoTest extends TestCase {
 			$this->create_order(
 				'credit',
 				[],
-				[ 'process_code' => 99, 'period_type' => '<script>1</script>', 'card_no' => [ 'x' ] ]
+				[
+					'process_code' => 99,
+					'period_type'  => '<script>1</script>',
+					'card_no'      => [ 'x' ],
+				]
 			)
 		);
 

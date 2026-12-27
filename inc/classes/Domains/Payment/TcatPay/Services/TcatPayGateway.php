@@ -13,6 +13,7 @@ use J7\PowerCheckout\Domains\Payment\Shared\Enums\PaymentMode;
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\WebhookOutcome;
 use J7\PowerCheckout\Domains\Payment\Shared\Interfaces\IGateway;
 use J7\PowerCheckout\Domains\Payment\Shared\Utils\GatewayUtils;
+use J7\PowerCheckout\Domains\Payment\Shared\Helpers\PaymentInfoResolver;
 use J7\PowerCheckout\Domains\Payment\Shared\Services\PaymentInfoView;
 use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentWindow;
 use J7\PowerCheckout\Domains\Payment\TcatPay\DTOs\CocsOrderAppendParams;
@@ -469,8 +470,10 @@ final class TcatPayGateway extends AbstractPaymentGateway implements IGateway {
 		$info = $meta->get_payment_info();
 		// 取號後改刷卡：先前的取號資訊仍留在訂單上，但已不是這次的付款方式，不顯示
 		if ( $info && TcatPayMethod::CREDIT->value !== $meta->get_method() ) {
-			echo PaymentInfoView::get_admin_html( $order, \__( '黑貓PAY 繳費資訊', 'power_checkout' ) ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- 內容已逐欄 escape
-			echo TcatPayAdminView::to_html( TcatPayAdminView::get_info_rows( $info ) ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- 內容已逐欄 escape
+			$rows = TcatPayAdminView::get_info_rows( $info );
+			echo PaymentInfoView::get_admin_html( $order, \__( '黑貓PAY 繳費資訊', 'power_checkout' ), $rows ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- 內容已逐欄 escape
+			// 訂單上沒有帳號 / 代碼時，上面只有提示文字，其餘欄位另外列出
+			echo null === PaymentInfoResolver::from_order( $order ) ? TcatPayAdminView::to_html( $rows ) : ''; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- 內容已逐欄 escape
 		}
 		if ( $meta->get_payment_detail() ) {
 			echo TcatPayAdminView::get_detail_html( $meta->get_payment_detail(), \__( '黑貓PAY 付款明細', 'power_checkout' ) ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- 內容已逐欄 escape

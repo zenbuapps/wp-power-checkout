@@ -96,11 +96,12 @@ final class PaymentInfoView {
 	/**
 	 * [Admin] 訂單編輯頁「繳費資訊」HTML（欄位名稱與訂單完成頁相同，不輸出金流原始代號）
 	 *
-	 * @param \WC_Order $order 已存有取號資訊的訂單
-	 * @param string    $title 區塊標題
+	 * @param \WC_Order             $order      已存有取號資訊的訂單
+	 * @param string                $title      區塊標題
+	 * @param array<string, string> $extra_rows 接在共用欄位後的金流專屬欄位（欄位名稱 => 值，未 escape）；同一張表格欄寬才會一致
 	 * @return string HTML
 	 */
-	public static function get_admin_html( \WC_Order $order, string $title ): string {
+	public static function get_admin_html( \WC_Order $order, string $title, array $extra_rows = [] ): string {
 		$info = PaymentInfoResolver::from_order( $order );
 		if ( null === $info ) {
 			// 舊訂單或通知缺欄位：訂單上沒有任何帳號 / 代碼 / 條碼
@@ -114,6 +115,9 @@ final class PaymentInfoView {
 		$rows = [];
 		foreach ( $info->get_rows() as $row ) {
 			$rows[ \esc_html( $row['label'] ) ] = \esc_html( $row['value'] );
+		}
+		foreach ( $extra_rows as $label => $value ) {
+			$rows[ \esc_html( $label ) ] = \esc_html( $value );
 		}
 
 		// 外框 class 供 Bootstrap::custom_css() 調整欄寬，不影響其他 array_to_html 表格
