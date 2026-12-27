@@ -41,6 +41,16 @@ final class PaynowTradeNo {
 	}
 
 	/**
+	 * 產生重新付款用的交易單號（PayNow 的 paymentNo 不可重複使用，會回 PaymentNo already exists）
+	 *
+	 * @param int $order_id 訂單 ID
+	 * @return string 交易單號（PCN{order_id}_{timestamp}）
+	 */
+	public static function generate_unique( int $order_id ): string {
+		return self::generate( $order_id ) . '_' . \time();
+	}
+
+	/**
 	 * 由交易單號反解出訂單 ID
 	 *
 	 * 容錯：前綴不符 / 數字段缺失 → 回 null（不拋例外）。
@@ -53,7 +63,7 @@ final class PaynowTradeNo {
 			return null;
 		}
 
-		$without_prefix = \substr( $trade_no, \strlen( self::PREFIX ) );
+		$without_prefix = (string) \preg_replace( '/_\d+$/', '', \substr( $trade_no, \strlen( self::PREFIX ) ) );
 
 		// 前綴後必須是純數字（order_id 十進位），否則視為不合法
 		if ( '' === $without_prefix || ! \ctype_digit( $without_prefix ) ) {

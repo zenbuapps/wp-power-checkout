@@ -27,6 +27,7 @@
 import { ElMessage } from 'element-plus'
 
 // 註：Element Plus CSS 由主 bundle（js/src/index.ts）統一載入，本模組與其同 bundle，無需重複 import
+import { EmbeddedPaymentPanel } from '@/external/EmbeddedPayment/index'
 import { loadScript } from '@/external/PaynowPayment/loadScript'
 import {
 	IPaynowCheckoutResponse,
@@ -36,68 +37,6 @@ import { PAYNOW_DATA, SITE_URL } from '@/utils/env'
 
 /** 觸發付款的按鈕 id（本模組建立，附在容器下方） */
 const SUBMIT_BUTTON_ID = 'pc-paynow-submit'
-
-/**
- * 確保 SDK mount 目標容器存在（後端固定 container_id = paynow-container）
- *
- * PayNow SDK mount('#paynow-container') 需此容器；正常可由後端 order-received 頁輸出，
- * 若缺失則建立並附到頁面主內容，避免 SDK 渲染無處可去。
- *
- * @param data PayNow order-received 資料（含 container_id）
- * @return SDK mount 目標容器
- */
-const ensureContainer = (data: IPaynowData): HTMLElement => {
-	const existing = document.getElementById(data.container_id)
-	if (existing) {
-		return existing
-	}
-
-	const container = document.createElement('div')
-	container.id = data.container_id
-	container.style.marginBottom = '12px'
-
-	const host =
-		document.querySelector('.woocommerce-order') ||
-		document.querySelector('.entry-content') ||
-		document.body
-	host.appendChild(container)
-	return container
-}
-
-/**
- * 在容器下方建立「確認付款」按鈕，點擊觸發 PayNow.checkout()
- *
- * @param container SDK mount 容器
- * @param onClick   點擊處理（提交付款）
- * @return 按鈕元素（供 disable / loading 控制）
- */
-const renderSubmitButton = (
-	container: HTMLElement,
-	onClick: (button: HTMLButtonElement) => void
-): HTMLButtonElement => {
-	const existing = document.getElementById(SUBMIT_BUTTON_ID)
-	if (existing instanceof HTMLButtonElement) {
-		return existing
-	}
-	const button = document.createElement('button')
-	button.id = SUBMIT_BUTTON_ID
-	button.type = 'button'
-	button.className = 'el-button el-button--primary'
-	button.style.marginTop = '16px'
-	button.textContent = '確認付款'
-	button.addEventListener('click', () => onClick(button))
-	container.insertAdjacentElement('afterend', button)
-	return button
-}
-
-/** 切換按鈕 loading / disabled 狀態 */
-const setButtonLoading = (
-	button: HTMLButtonElement,
-	loading: boolean
-): void => {
-	button.disabled = loading
-	button.textContent = loading ? '處理中…' : '確認付款'
-}
 
 /**
  * 組裝 order-received URL（checkout 成功後導向；最終結果以 Webhook 為準）
@@ -140,18 +79,24 @@ const resolveCheckoutError = (
  * @param data PayNow order-received 資料
  */
 const startPaynow = async (data: IPaynowData): Promise<void> => {
-	const container = ensureContainer(data)
+	const panel = new EmbeddedPaymentPanel(data.panel)
+	if (data.awaiting_confirmation === 'yes') {
+		panel.showWaiting()
+		return
+	}
+	panel.container(data.container_id)
 
 	try {
 		await loadScript(data.sdk_url)
 	} catch (err) {
-		ElMessage.error('PayNow 付款元件載入失敗，請重新整理頁面')
+		panel.showLoadError()
 		console.error('PayNow SDK 載入失敗', err)
 		return
 	}
 
 	if (!window.PayNow) {
-		ElMessage.error('PayNow 付款元件載入後 window.PayNow 不存在')
+		panel.showLoadError()
+		console.error('PayNow SDK 載入後 window.PayNow 不存在')
 		return
 	}
 
@@ -164,14 +109,14 @@ const startPaynow = async (data: IPaynowData): Promise<void> => {
 		})
 		window.PayNow.mount(`#${data.container_id}`, { locale: 'zh_tw' })
 	} catch (err) {
-		ElMessage.error('PayNow 付款元件初始化失敗')
+		panel.showLoadError()
 		console.error('PayNow.createPayment / mount 失敗', err)
 		return
 	}
 
 	// 渲染成功後才提供「確認付款」按鈕
-	const button = renderSubmitButton(container, (btn) => {
-		setButtonLoading(btn, true)
+	panel.showSubmit(SUBMIT_BUTTON_ID, () => {
+		panel.setLoading(true)
 
 		// ⚠️ 減一支：checkout() 直接與 PayNow 完成授權 + 3DS，無 POST create-payment 中間步驟
 		window
@@ -180,7 +125,7 @@ const startPaynow = async (data: IPaynowData): Promise<void> => {
 				const errMessage = resolveCheckoutError(response?.error)
 				if (errMessage) {
 					ElMessage.error(errMessage)
-					setButtonLoading(btn, false)
+					panel.setLoading(false)
 					return
 				}
 
@@ -190,12 +135,10 @@ const startPaynow = async (data: IPaynowData): Promise<void> => {
 			})
 			.catch((err: unknown) => {
 				ElMessage.error('付款時發生錯誤，請稍後再試')
-				setButtonLoading(btn, false)
+				panel.setLoading(false)
 				console.error('PayNow.checkout 失敗', err)
 			})
 	})
-
-	setButtonLoading(button, false)
 }
 
 /**

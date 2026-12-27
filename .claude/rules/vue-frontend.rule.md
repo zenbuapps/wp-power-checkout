@@ -43,6 +43,16 @@ Entry point `js/src/index.ts` creates four independent instances:
    - Loads the official SDK (`window.ShoplinePayments`), POSTs `/pay/{order_id}/dispatch` (init → SDK `createPayment()` → confirm → `payment.pay(nextAction)`); `awaiting_confirmation=yes` means a trade is already in flight → do not render the cashier (double-charge guard)
    - Plain TypeScript module (types in `external/ShoplineEmbedded/types.ts`)
 
+### Shared embedded payment panel (`external/EmbeddedPayment/`)
+
+`EcpgPayment` / `PayuniUniEmbed` / `PaynowPayment` / `ShoplineEmbedded` all render inside one `EmbeddedPaymentPanel` (≤ 600px section placed at the very top of the order-received content; block themes: before the order-confirmation status block; login / verify-email pages have no `.woocommerce-order`, so it goes into the wrapper of WooCommerce's notice / form). It owns the title / unpaid hint / amount, the submit button, the fixed「付款已送出」message (fields and button removed, no second submit) and the fixed load-failure message with「重新載入」. Texts come from PHP `Payment/Shared/Helpers/EmbeddedPaymentPanel::get_texts()` (localized as `panel`), never hardcoded in TS. The amount is order data: it is localized separately (`localize_amount()`, `EMBEDDED_PAYMENT_AMOUNT`) on `woocommerce_before_thankyou` / `woocommerce_thankyou`, which WooCommerce only fires when the visitor may view the order (login / email verification done), so it is absent from the page otherwise. Put any other order data for the panel there too, never in `panel`.
+
+- Put the SDK container into the panel with `panel.container(id)` **before** the SDK initialises; moving an iframe later reloads it. Keep the SDK / button ids and the `el-button el-button--primary` classes (themes may target them)
+- SDK load / init failures → `panel.showLoadError()`, not `ElMessage`; submit failures → `ElMessage` + `panel.setLoading(false)`
+- `showSent()` / `showLoadError()` scroll the panel into view only when the title or message is not actually visible (`elementFromPoint`, so a theme's fixed header counts as hidden); `showSent()` also moves focus to the message for screen readers
+- The panel is only for an order that can still be paid here: after an ATM / CVS code is issued PHP does not localize the data and `PaymentInfoView::render_pending_notice()` lists the code instead (ECPG: sub-method in `_pc_ecpay_ecpg_payment`; PayNow: intent queried on order-received). PayNow `awaiting_confirmation=yes` → `showWaiting()`
+- CSS lives in `external/EmbeddedPayment/style.css`, every rule scoped under `.pc-embedded-payment`
+
 ## Composition API Only
 
 ```vue

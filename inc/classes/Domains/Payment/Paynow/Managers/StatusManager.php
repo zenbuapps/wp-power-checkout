@@ -152,8 +152,14 @@ final class StatusManager {
 			return;
 		}
 
+		$meta_keys = new PaynowMetaKeys( $this->order );
+		if ( ! $this->is_current_intent() ) {
+			// 顧客改付款後仍繳了先前的代碼：以實際收到款項的付款意圖為準，查詢與退款才會對到這筆
+			$meta_keys->switch_payment_intent_id( (string) $this->payload['PaymentIntentId'] );
+		}
+
 		// 寫付款明細（整個通知，供後台顯示與退款分流）
-		( new PaynowMetaKeys( $this->order ) )->update_payment_detail( $this->payload );
+		$meta_keys->update_payment_detail( $this->payload );
 
 		$this->order->add_order_note(
 			WP::array_to_html( $this->payload, [ 'title' => 'PayNow 付款成功通知' ] )
@@ -174,6 +180,11 @@ final class StatusManager {
 	 * @return void
 	 */
 	private function handle_offline_pending(): void {
+		if ( ! $this->is_current_intent() ) {
+			$this->note( 'PayNow 先前取號的待繳通知，顧客已重新付款，不更新繳款資訊' );
+			return;
+		}
+
 		$meta = $this->payload['Meta'] ?? null;
 		$info = \is_array( $meta ) && [] !== $meta ? $meta : $this->payload;
 
@@ -185,6 +196,16 @@ final class StatusManager {
 				(string) ( $this->payload['PaymentType'] ?? '' )
 			)
 		);
+	}
+
+	/**
+	 * 通知是否屬於訂單目前的付款意圖（通知沒帶 PaymentIntentId 視為目前這筆）
+	 *
+	 * @return bool
+	 */
+	private function is_current_intent(): bool {
+		$intent_id = (string) ( $this->payload['PaymentIntentId'] ?? '' );
+		return '' === $intent_id || ( new PaynowMetaKeys( $this->order ) )->get_payment_intent_id() === $intent_id;
 	}
 
 	/**

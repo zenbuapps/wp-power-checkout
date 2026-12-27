@@ -8,10 +8,11 @@
  *   2. 依序載入綠界 SDK 三依賴：jQuery（WP bundle 已帶）→ node-forge → /Scripts/sdk-1.0.0.js
  *   3. ECPay.initialize('Stage'|'Prod', 1, cb) → ECPay.createPayment(token, 'zh-TW', cb, 'V2')
  *      在固定容器 #ECPayPayment（container_id）渲染收單 UI
- *   4. 顧客輸入卡片 → 點「確認付款」→ ECPay.getPayToken(cb) 取 PayToken（cb 第一參數為物件，取 .PayToken）
+ *   4. 顧客輸入卡片，或選 ATM / 超商（店家開啟時）→ 點「確認付款」→ ECPay.getPayToken(cb) 取 PayToken（cb 第一參數為物件，取 .PayToken）
  *   5. POST create_payment_url { order_id, order_key, pay_token } 觸發後端 CreatePayment
  *   6. 依回應 data.three_d_url（後端已把巢狀 ThreeDInfo.ThreeDURL 攤平）：
- *        非空 → window.location = three_d_url 完成 3DS；空 → 顯示「已建立付款，等待結果」
+ *        非空 → window.location = three_d_url 完成 3DS；data.code_url 非空（ATM / 超商已取號）→ 回完成頁看繳費資訊；
+ *        都沒有 → 付款區換成固定的「付款已送出」
  *
  * SDK 方法簽章與依賴順序唯一來源：ECPay-API-Skill guides/02-payment-ecpg.md（禁猜）。
  * create-payment 端點以 order_key 授權（非 nonce），故用 fetch 直接 POST，不帶 X-WP-Nonce。
@@ -30,6 +31,7 @@ import {
 	IEcpgData,
 	ICreatePaymentResponse,
 } from '@/external/EcpgPayment/types'
+import { EmbeddedPaymentPanel } from '@/external/EmbeddedPayment/index'
 import { ECPG_DATA } from '@/utils/env'
 
 /**
@@ -47,66 +49,6 @@ const LANGUAGE = 'zh-TW'
 
 /** 觸發付款的按鈕 id（本模組建立，附在容器下方） */
 const SUBMIT_BUTTON_ID = 'pc-ecpg-submit'
-
-/**
- * 確保 SDK 渲染容器 #ECPayPayment 存在（SDK 硬編碼此 id，不可自訂）
- *
- * 正常情況由後端 order-received 頁輸出；若缺失則建立並附到頁面主內容，避免 SDK 渲染無處可去。
- *
- * @param containerId 容器 id（來自後端 build_sdk_config，固定 ECPayPayment）
- * @return 容器元素
- */
-const ensureContainer = (containerId: string): HTMLElement => {
-	const existing = document.getElementById(containerId)
-	if (existing) {
-		return existing
-	}
-	const container = document.createElement('div')
-	container.id = containerId
-
-	// 優先掛在 WooCommerce order-received 區塊，否則退回 body
-	const host =
-		document.querySelector('.woocommerce-order') ||
-		document.querySelector('.entry-content') ||
-		document.body
-	host.appendChild(container)
-	return container
-}
-
-/**
- * 在容器下方建立「確認付款」按鈕，點擊觸發 getPayToken → create-payment
- *
- * @param container SDK 渲染容器（#ECPayPayment）
- * @param onClick   點擊處理（取 PayToken 並送後端）
- * @return 按鈕元素（供 disable / loading 控制）
- */
-const renderSubmitButton = (
-	container: HTMLElement,
-	onClick: (button: HTMLButtonElement) => void
-): HTMLButtonElement => {
-	const existing = document.getElementById(SUBMIT_BUTTON_ID)
-	if (existing instanceof HTMLButtonElement) {
-		return existing
-	}
-	const button = document.createElement('button')
-	button.id = SUBMIT_BUTTON_ID
-	button.type = 'button'
-	button.className = 'el-button el-button--primary'
-	button.style.marginTop = '16px'
-	button.textContent = '確認付款'
-	button.addEventListener('click', () => onClick(button))
-	container.insertAdjacentElement('afterend', button)
-	return button
-}
-
-/** 切換按鈕 loading / disabled 狀態 */
-const setButtonLoading = (
-	button: HTMLButtonElement,
-	loading: boolean
-): void => {
-	button.disabled = loading
-	button.textContent = loading ? '處理中…' : '確認付款'
-}
 
 /**
  * 依序載入綠界 SDK 三依賴並回傳 window.ECPay
@@ -146,12 +88,12 @@ const loadEcpaySdk = async (
  *
  * @param data     ECPG order-received 資料（含 create_payment_url / order_id / order_key）
  * @param payToken SDK getPayToken 取得的 PayToken 字串
- * @param button   確認付款按鈕（控制 loading）
+ * @param panel    付款區
  */
 const submitPayment = async (
 	data: IEcpgData,
 	payToken: string,
-	button: HTMLButtonElement
+	panel: EmbeddedPaymentPanel
 ): Promise<void> => {
 	try {
 		const resp = await fetch(data.create_payment_url, {
@@ -168,7 +110,7 @@ const submitPayment = async (
 
 		if (!resp.ok || result.code !== 'success') {
 			ElMessage.error(result.message || '建立付款失敗，請稍後再試或聯繫商家')
-			setButtonLoading(button, false)
+			panel.setLoading(false)
 			return
 		}
 
@@ -182,13 +124,19 @@ const submitPayment = async (
 			return
 		}
 
-		// 不需 3DS：付款已建立，最終結果由 ReturnURL 幕後通知，提示顧客即可
-		ElMessage.success(result.message || '付款建立成功，正在確認結果…')
-		setButtonLoading(button, false)
+		// ATM / 超商已取號：回完成頁看繳費資訊
+		const codeUrl = result.data?.code_url
+		if (codeUrl) {
+			window.location.assign(codeUrl)
+			return
+		}
+
+		// 不需 3DS：付款已建立，最終結果由 ReturnURL 幕後通知；換成固定文字，避免顧客再送一次
+		panel.showSent()
 	} catch (err) {
 		// 不外洩內部細節（後端已寫 order note / log）
 		ElMessage.error('建立付款時發生錯誤，請稍後再試')
-		setButtonLoading(button, false)
+		panel.setLoading(false)
 		console.error('ECPG create-payment 失敗', err)
 	}
 }
@@ -199,13 +147,14 @@ const submitPayment = async (
  * @param data ECPG order-received 資料
  */
 const startEcpgPayment = async (data: IEcpgData): Promise<void> => {
-	const container = ensureContainer(data.container_id)
+	const panel = new EmbeddedPaymentPanel(data.panel)
+	panel.container(data.container_id)
 
 	let sdk: NonNullable<Window['ECPay']>
 	try {
 		sdk = await loadEcpaySdk(data.sdk_url)
 	} catch (err) {
-		ElMessage.error('綠界付款元件載入失敗，請重新整理頁面')
+		panel.showLoadError()
 		console.error('ECPG SDK 載入失敗', err)
 		return
 	}
@@ -216,7 +165,7 @@ const startEcpgPayment = async (data: IEcpgData): Promise<void> => {
 	sdk.initialize(envType, 1, (initErr) => {
 		// errMsg 須用 != null 判斷（空字串非錯誤）
 		if (initErr != null) {
-			ElMessage.error('綠界付款元件初始化失敗')
+			panel.showLoadError()
 			console.error('ECPay.initialize 失敗', initErr)
 			return
 		}
@@ -227,18 +176,18 @@ const startEcpgPayment = async (data: IEcpgData): Promise<void> => {
 			LANGUAGE,
 			(createErr) => {
 				if (createErr != null) {
-					ElMessage.error('綠界付款元件渲染失敗')
+					panel.showLoadError()
 					console.error('ECPay.createPayment 失敗', createErr)
 					return
 				}
 
 				// 渲染成功後才提供「確認付款」按鈕
-				const button = renderSubmitButton(container, (btn) => {
-					setButtonLoading(btn, true)
+				panel.showSubmit(SUBMIT_BUTTON_ID, () => {
+					panel.setLoading(true)
 					sdk.getPayToken((paymentInfo: IEcpayPaymentInfo | null, payErr) => {
 						if (payErr != null) {
-							ElMessage.error('取得付款資訊失敗，請確認卡片資訊')
-							setButtonLoading(btn, false)
+							ElMessage.error('付款資料不完整，請依畫面提示填寫或選擇')
+							panel.setLoading(false)
 							console.error('ECPay.getPayToken 失敗', payErr)
 							return
 						}
@@ -246,16 +195,13 @@ const startEcpgPayment = async (data: IEcpgData): Promise<void> => {
 						// paymentInfo.PayToken 才是字串，不可送整個物件
 						const payToken = paymentInfo?.PayToken
 						if (!payToken || typeof payToken !== 'string') {
-							ElMessage.error('PayToken 無效，請重新輸入卡片資訊')
-							setButtonLoading(btn, false)
+							ElMessage.error('付款資料已失效，請重新填寫')
+							panel.setLoading(false)
 							return
 						}
-						void submitPayment(data, payToken, btn)
+						void submitPayment(data, payToken, panel)
 					})
 				})
-
-				// 確保按鈕初始為可點擊
-				setButtonLoading(button, false)
 			},
 			'V2'
 		)
