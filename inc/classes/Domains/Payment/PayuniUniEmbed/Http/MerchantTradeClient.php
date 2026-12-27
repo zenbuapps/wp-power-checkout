@@ -7,7 +7,7 @@
  *   ⚠️ 解析時「不對 Version 分支」——僅依 Status / TradeStatus / URL 判定授權結果與是否 3D。
  *
  * 內層 payload（本階段才送訂單欄位，與 V3 token_get「不送訂單」相對）：
- *   MerID + MerTradeNo + Token(原 SDK_TOKEN) + TradeAmt + Timestamp + ProdDesc + NotifyURL（+ UsrMail）。
+ *   MerID + MerTradeNo + Token(原 SDK_TOKEN) + TradeAmt + Timestamp + ProdDesc + NotifyURL + ReturnURL（+ UsrMail）。
  *   ⚠️ 硬約束：TradeAmt 一律後端從 $order->get_total() 計算（ceil 整數），絕不信任前端傳入金額
  *      （防 SDK 等候期竄改，對齊 SKILL §V3 核心改變 + §注意事項 12）。
  *
@@ -222,6 +222,7 @@ final class MerchantTradeClient {
 			'Timestamp'  => \time(),
 			'ProdDesc'   => ItemName::get( $order ),
 			'NotifyURL'  => self::get_notify_url(),
+			'ReturnURL'  => PayuniUniEmbedReturn::get_return_url( $order ), // 沒帶的話 3D 驗證後會停在 PAYUNi 的結果頁
 			'UsrMail'    => $order->get_billing_email(),
 		];
 

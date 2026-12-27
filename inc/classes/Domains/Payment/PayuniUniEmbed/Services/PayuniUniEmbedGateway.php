@@ -298,7 +298,9 @@ final class PayuniUniEmbedGateway extends AbstractPaymentGateway implements IPay
 
 		$is_ready = AttemptOutcome::READY === $state;
 		$token_at = $attempts->current()['token_at'] ?? 0;
-		$panel    = EmbeddedPaymentPanel::get_texts();
+		$panel    = EmbeddedPaymentPanel::get_texts(
+			$is_ready && $attempts->has_failed_before() ? \__( '上一次付款沒有成功，訂單還沒付款。請重新填寫信用卡資料付款。', 'power_checkout' ) : ''
+		);
 		if ( AttemptOutcome::WAITING === $state ) {
 			$panel['waiting'] = $attempts->get_waiting_message();
 		}
