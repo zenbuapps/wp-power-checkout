@@ -48,6 +48,7 @@ final class AdminPaymentInfoTest extends TestCase {
 		}
 		$this->assertSame( $expected, $actual );
 		$this->assertStringContainsString( '繳費資訊', $html );
+		$this->assertStringContainsString( 'class="pc-admin-payment-info"', $html );
 		$this->assertDoesNotMatchRegularExpression( '/PaymentType|BankType|BankCode|PayNo|PaySet|CodeNo|vAccount|Barcode|ExpireDate/', $html );
 		$this->assertSame( $info, \wc_get_order( $order->get_id() )->get_meta( $meta_key ) );
 	}

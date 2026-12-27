@@ -128,8 +128,27 @@ final class Bootstrap {
 				}
 			}
 			
-			.order_data_column > p {
+			.order_data_column > p,
+			.pc-admin-payment-info > p {
 				margin: 0;
+			}
+
+			/* 繳費資訊：標籤不換行，其餘寬度給內容（長帳號、網址在欄內換行） */
+			.pc-admin-payment-info > .array_to_html {
+				grid-template-columns: max-content minmax(0, 1fr);
+
+				& > div:nth-child(odd) {
+					padding-right: 12px;
+					white-space: nowrap;
+				}
+			}
+
+			/* 手機寬度時帳單欄只有半個畫面，有繳費資訊就佔滿整列，運送欄排到下方 */
+			@media (max-width: 782px) {
+				#order_data .order_data_column:has(.pc-admin-payment-info) {
+					width: 100%;
+					padding-right: 0;
+				}
 			}
 		</style>
 		<?php

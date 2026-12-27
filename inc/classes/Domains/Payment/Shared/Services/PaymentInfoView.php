@@ -148,7 +148,11 @@ final class PaymentInfoView {
 			$rows[ \esc_html( $row['label'] ) ] = \esc_html( $row['value'] );
 		}
 
-		return WP::array_to_html( $rows, [ 'title' => \esc_html( $title ) ] );
+		// 外框 class 供 Bootstrap::custom_css() 調整欄寬，不影響其他 array_to_html 表格
+		return \sprintf(
+			'<div class="pc-admin-payment-info">%s</div>',
+			WP::array_to_html( $rows, [ 'title' => \esc_html( $title ) ] )
+		);
 	}
 
 	/**
