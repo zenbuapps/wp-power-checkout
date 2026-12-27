@@ -129,10 +129,10 @@ final class StatusManager {
 		if ( $platform !== $expected ) {
 			if ( ! $is_held ) {
 				$this->record_payment( $meta, $query, $trade_no, $is_cvs );
-				if ( null !== $platform ) {
-					$meta->update_charge_amount( $platform ); // 退款要帶平台上的訂單金額
-				}
 				PendingPaymentWindow::hold( $this->order, TcatPayGateway::ID, '黑貓PAY ', $trade_no, null === $platform ? '' : (string) $platform, $expected );
+				if ( null !== $platform ) {
+					$meta->update_charge_amount( $platform ); // 退款要帶平台上的訂單金額；轉保留後才改，中斷重送時才不會誤判成金額相符
+				}
 			}
 			$meta->add_processed_status( $processed_key );
 			return false;

@@ -141,14 +141,7 @@ final class PendingPaymentWindow {
 		if ( self::is_held( $order, $ref ) ) {
 			return;
 		}
-		$transaction_id  = '' !== $transaction_id ? $transaction_id : $ref;
-		$records         = \array_diff_key( self::get_records( $order ), [ $ref => 0 ] );
-		$records[ $ref ] = [
-			'gateway' => $gateway,
-			'since'   => \time(),
-			'state'   => self::STATE_HELD,
-		];
-		self::save( $order, \array_slice( $records, -self::MAX_RECORDS, null, true ) );
+		$transaction_id = '' !== $transaction_id ? $transaction_id : $ref;
 
 		// 商家自訂的狀態（例：出貨中）或已取消的訂單不動，只留備註
 		if ( $order->needs_payment() || $order->has_status( [ 'pending', 'failed', 'on-hold' ] ) ) {
@@ -166,6 +159,15 @@ final class PendingPaymentWindow {
 				$transaction_id
 			)
 		);
+
+		// 最後才標記：中途被中斷時，平台重送會再處理一次
+		$records         = \array_diff_key( self::get_records( $order ), [ $ref => 0 ] );
+		$records[ $ref ] = [
+			'gateway' => $gateway,
+			'since'   => \time(),
+			'state'   => self::STATE_HELD,
+		];
+		self::save( $order, \array_slice( $records, -self::MAX_RECORDS, null, true ) );
 	}
 
 	/**

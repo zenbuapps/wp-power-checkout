@@ -222,6 +222,23 @@ final class TcatPayPendingPaymentTest extends TestCase {
 		];
 	}
 
+	/** @group security */
+	public function test_金額不符轉保留途中被中斷_重送時不可入帳(): void {
+		$order = $this->create_order();
+		$this->set_paid_amount( 900 );
+		$break = static function (): void {
+			throw new \Error( 'boom' );
+		};
+		\add_action( 'woocommerce_order_status_on-hold', $break );
+		TcatPayGateway::handle_query_action( $this->reload( $order ) );
+		\remove_action( 'woocommerce_order_status_on-hold', $break );
+
+		TcatPayGateway::handle_query_action( $this->reload( $order ) );
+		TcatPayGateway::handle_query_action( $this->reload( $order ) );
+		$this->assertSame( 'on-hold', $this->reload( $order )->get_status() );
+		$this->assertSame( 1, $this->count_notes( $order, '金額不符' ) );
+	}
+
 	/** @group happy */
 	public function test_金額不符_商家改成相同金額後可入帳(): void {
 		$order = $this->create_order();
