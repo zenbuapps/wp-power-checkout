@@ -95,6 +95,8 @@ The `BlocksIntegration` class (extends WC `AbstractPaymentMethodType`) handles:
 
 ## Invoice Form Block (`pc_invoice.tsx`)
 
+Same services, options, fields and rules as the classic dialog, from one source each: `ProviderRegister::get_public_provider_data()` (every enabled provider: amego / ecpay / ezpay / paynow_invoice; blank title → `method_title` → id), `js/src/external/InvoiceApp/Shared/constants.ts` and `js/src/utils/invoice-form.ts` (imported with `@/`; both must stay free of Vue). One provider = chosen automatically and hidden; several = the customer must pick one (no preselection, like classic). Options are visually hidden native radios inside `<label>` cards (Tab / arrow keys work); styles in `inc/assets/css/blocks-invoice.css`.
+
 What is on screen at「下單」is what the order gets; there is no「套用」button. Every change goes to `wc/store/checkout` `setExtensionData('pc_invoice', …)` (WC < 9.9: `__internalSetExtensionData`), errors to `wc/store/validation` (blocks the order; the wrong field carries `has-error` so WC scrolls to it). Restore after reload = `sessionStorage` `pc_invoice_draft`, removed once the order completes. Do **not** call `extensionCartUpdate` while the customer edits: each response makes WC re-send the address 1.5s later and a click on「下單」in that window is lost.
 
 ## Build Config

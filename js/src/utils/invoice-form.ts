@@ -131,6 +131,33 @@ export function getInvoiceFieldError(
 	}
 }
 
+/** 需要檢查的欄位，依畫面順序 */
+const INVOICE_FIELDS: TInvoiceField[] = [
+	'individual',
+	'carrier',
+	'moica',
+	'companyName',
+	'companyId',
+	'donateCode',
+]
+
+/**
+ * 整張表單依畫面順序的第一個錯誤（一次顯示全部欄位的區塊結帳使用）
+ *
+ * @param form 表單資料
+ * @return 錯誤訊息；通過時回空字串
+ */
+export function getInvoiceFormError(form: TInvoiceFormValues): string {
+	if (!form.provider) return '請選擇發票服務'
+	if (!form.invoiceType) return '請選擇發票種類'
+
+	return (
+		INVOICE_FIELDS.map((field) => getInvoiceFieldError(field, form)).find(
+			Boolean
+		) ?? ''
+	)
+}
+
 /**
  * 整理成送出用的資料：去頭尾空白，並清掉目前類型用不到的欄位
  *
