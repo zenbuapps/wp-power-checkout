@@ -14,6 +14,7 @@ use J7\PowerCheckout\Domains\Payment\Shared\Enums\WebhookOutcome;
 use J7\PowerCheckout\Domains\Payment\Shared\Interfaces\IGateway;
 use J7\PowerCheckout\Domains\Payment\Shared\Utils\GatewayUtils;
 use J7\PowerCheckout\Domains\Payment\Shared\Services\PaymentInfoView;
+use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentWindow;
 use J7\PowerCheckout\Domains\Payment\TcatPay\DTOs\CocsOrderAppendParams;
 use J7\PowerCheckout\Domains\Payment\TcatPay\DTOs\CvsOrderAppendParams;
 use J7\PowerCheckout\Domains\Payment\TcatPay\DTOs\TcatPaySettingsDTO;
@@ -59,6 +60,9 @@ final class TcatPayGateway extends AbstractPaymentGateway implements IGateway {
 
 	/** @var string 付款方式 ID */
 	public const ID = 'tcat_pay';
+
+	/** @var int process_code：繳款人已在刷卡頁確認，授權結果未定 */
+	private const CODE_CONFIRMED = 14;
 
 	/** @var string 結帳子方式欄位名（classic POST key / block paymentMethodData key） */
 	public const FIELD_NAME = 'pc_tcat_pay_method';
@@ -353,7 +357,9 @@ final class TcatPayGateway extends AbstractPaymentGateway implements IGateway {
 				return;
 			}
 
-			$this->settle_from_platform( $order, $trade_no, "{$trade_no}:RETURN", null, \__( '導轉回報', 'power_checkout' ) );
+			if ( ! $this->settle_from_platform( $order, $trade_no, "{$trade_no}:RETURN", null, \__( '導轉回報', 'power_checkout' ) ) ) {
+				PendingPaymentWindow::open( $order, self::ID, $trade_no ); // 顧客已刷卡但平台還查不到：先不讓顧客改用別家
+			}
 		} catch ( \Throwable $e ) {
 			Plugin::logger(
 				'黑貓PAY 導轉回報處理失敗',
@@ -538,7 +544,8 @@ final class TcatPayGateway extends AbstractPaymentGateway implements IGateway {
 			return;
 		}
 
-		if ( $order->is_paid() ) {
+		// 已用別家付款的訂單又收到黑貓PAY 款項：仍要向平台確認，才能提醒商家
+		if ( $order->is_paid() && ! StatusManager::is_paid_by_other( $order, $trade_no ) ) {
 			$meta->add_processed_status( $key );
 			return;
 		}
@@ -808,7 +815,7 @@ final class TcatPayGateway extends AbstractPaymentGateway implements IGateway {
 	 * @return array<string, string>
 	 */
 	public static function add_order_actions( array $actions, ?\WC_Order $order = null ): array {
-		if ( $order instanceof \WC_Order && self::ID === $order->get_payment_method() ) {
+		if ( $order instanceof \WC_Order && self::has_tcat_payment( $order ) ) {
 			$actions[ self::ACTION_QUERY ] = \__( '黑貓PAY 重新查詢付款狀態（補單）', 'power_checkout' );
 		}
 		return $actions;
@@ -821,7 +828,7 @@ final class TcatPayGateway extends AbstractPaymentGateway implements IGateway {
 	 * @return void
 	 */
 	public static function handle_query_action( \WC_Order $order ): void {
-		if ( self::ID !== $order->get_payment_method() ) {
+		if ( ! self::has_tcat_payment( $order ) ) {
 			return;
 		}
 		try {
@@ -840,6 +847,86 @@ final class TcatPayGateway extends AbstractPaymentGateway implements IGateway {
 	// endregion
 
 	// region 共用
+
+	/**
+	 * [Filter] 顧客要改用別家付款時，上一筆黑貓PAY 是否結果未定（見 PendingPaymentGuard::FILTER）
+	 *
+	 * 顧客在黑貓PAY 的刷卡頁送出，我方不會收到「已送出」的通知，因此每次都向平台查詢；查詢失敗也先擋，最多 30 分鐘。
+	 * ⚠️ process_code 14（繳款人確認）在收單行為統一金流或開啟「跳過刷卡確認頁」時，開啟刷卡頁就會觸發，
+	 * 規格書沒有更細的狀態可分辨有沒有刷卡，所以一律先擋。
+	 * 選黑貓PAY 本身不擋（照舊可以重新付款），只在查到已付款時結算。
+	 *
+	 * @param string    $message 攔截原因
+	 * @param \WC_Order $order   訂單
+	 * @param string    $chosen  顧客選的付款方式
+	 * @return string
+	 */
+	public static function get_pending_message( string $message, \WC_Order $order, string $chosen ): string {
+		$meta     = new TcatPayMetaKeys( $order );
+		$trade_no = $meta->get_trade_no();
+		if ( '' !== $message || '' === $trade_no ) {
+			return $message;
+		}
+
+		$is_cvs    = self::is_cvs_order( $order );
+		$trade_nos = PendingPaymentWindow::get_unresolved( $order, self::ID );
+		// 目前這筆有取號或開過刷卡頁才需要查（建單失敗的不用）
+		if ( $is_cvs ? [] !== $meta->get_payment_info() : '' !== $meta->get_payment_url() ) {
+			$trade_nos[] = $trade_no;
+		}
+		foreach ( \array_slice( \array_unique( $trade_nos ), -3 ) as $no ) {
+			// 只有刷卡會記成結果未定；目前這筆才可能是 ibon / ATM
+			self::check_pending( $order, $no, $is_cvs && $no === $trade_no );
+			if ( ! $order->needs_payment() ) {
+				return $message;
+			}
+		}
+
+		return self::ID !== $chosen && PendingPaymentWindow::is_waiting( $order, self::ID ) ? PendingPaymentWindow::get_message( '黑貓PAY' ) : $message;
+	}
+
+	/**
+	 * 向平台查一筆付款：已付款就結算，確定還沒付款就不再等待，其餘記成結果未定
+	 *
+	 * @param \WC_Order $order    訂單
+	 * @param string    $trade_no 交易編號
+	 * @param bool      $is_cvs   是否 ibon / ATM（取號後還沒繳費，可以改用別家）
+	 * @return void
+	 */
+	private static function check_pending( \WC_Order $order, string $trade_no, bool $is_cvs ): void {
+		try {
+			$query   = ( new self() )->query_by_trade_no( $trade_no, $is_cvs );
+			$is_paid = StatusManager::is_platform_paid( $query, $is_cvs );
+			if ( $is_paid ) {
+				( new StatusManager( $order ) )->settle_paid( $query, $trade_no, "{$trade_no}:QUERY", null, \__( '改用其他付款方式前查詢', 'power_checkout' ), $is_cvs );
+				if ( ! $order->needs_payment() ) {
+					return;
+				}
+			}
+			$code       = $query['process_code'] ?? null;
+			$is_unknown = ! \is_numeric( $code ) || self::CODE_CONFIRMED === (int) $code;
+			if ( ! $is_paid && ( $is_cvs || ! $is_unknown ) ) {
+				PendingPaymentWindow::close( $order, $trade_no );
+				return;
+			}
+		} catch ( \Throwable $e ) {
+			Plugin::logger( "黑貓PAY 改用別家付款前查詢失敗 #{$order->get_id()}", 'error', [ 'error' => $e->getMessage() ] );
+			if ( $is_cvs ) {
+				return;
+			}
+		}
+		PendingPaymentWindow::open( $order, self::ID, $trade_no );
+	}
+
+	/**
+	 * 這張訂單是否用黑貓PAY 付款，或還有結果未定的黑貓PAY 付款（顧客已改選別家）
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @return bool
+	 */
+	private static function has_tcat_payment( \WC_Order $order ): bool {
+		return self::ID === $order->get_payment_method() || [] !== PendingPaymentWindow::get_unresolved( $order, self::ID );
+	}
 
 	/**
 	 * Provider meta：api-redirect；COCS 支援退款 / 部分退款 / 請款 / 取消授權 / 查詢；不做定期定額（ASM-5）

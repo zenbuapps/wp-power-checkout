@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace J7\PowerCheckout\Domains\Payment\TcatPay\Shared\Helpers;
 
-use J7\PowerCheckout\Domains\Payment\TcatPay\Services\TcatPayGateway;
-
 /**
  * 黑貓PAY 訂單 meta（HPOS-aware：一律 $order->get_meta / update_meta_data）
  *
@@ -59,7 +57,21 @@ final class TcatPayMetaKeys {
 			$this->order->add_meta_data( self::TRADE_NO_HISTORY_KEY, $trade_no );
 		}
 		$this->order->update_meta_data( self::CHARGE_AMOUNT_KEY, (string) $amount );
+		$this->order->delete_meta_data( self::PAYMENT_URL_KEY ); // 上一次的刷卡頁；建單失敗時才不會誤以為這次已開啟刷卡頁
 		$this->order->save();
+	}
+
+	/**
+	 * 實際收款的是先前的付款嘗試：把目前編號改成它，之後的查詢與退款才會對到
+	 *
+	 * @param string $trade_no 交易編號
+	 * @return void
+	 */
+	public function settle_trade_no( string $trade_no ): void {
+		if ( $trade_no !== $this->get_trade_no() && $this->owns_trade_no( $trade_no ) ) {
+			$this->order->update_meta_data( self::TRADE_NO_KEY, $trade_no );
+			$this->order->save();
+		}
 	}
 
 	/** @return string 目前交易編號 */
@@ -242,11 +254,8 @@ final class TcatPayMetaKeys {
 			return null;
 		}
 
-		$order = \reset( $orders );
-		if ( TcatPayGateway::ID !== $order->get_payment_method() ) {
-			return null;
-		}
-		return $order;
+		// 不比對訂單目前的付款方式：顧客送出後可能又改選別家，款項仍要認得（編號由我方寫入，入帳前還會向平台查詢）
+		return \reset( $orders );
 	}
 
 	/**

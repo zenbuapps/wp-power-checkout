@@ -4,7 +4,11 @@ declare(strict_types=1);
 
 namespace J7\PowerCheckout\Domains\Payment\TcatPay\Managers;
 
+use J7\PowerCheckout\Domains\Payment\Shared\Helpers\OrderLock;
+use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentWindow;
+use J7\PowerCheckout\Domains\Payment\TcatPay\Services\TcatPayGateway;
 use J7\PowerCheckout\Domains\Payment\TcatPay\Shared\Enums\TcatPayApnStatus;
+use J7\PowerCheckout\Domains\Payment\TcatPay\Shared\Enums\TcatPayMethod;
 use J7\PowerCheckout\Domains\Payment\TcatPay\Shared\Helpers\TcatPayMetaKeys;
 
 /**
@@ -71,18 +75,24 @@ final class StatusManager {
 	 * @param string               $processed_key   冪等鍵 "{trade_no}:{status}"
 	 * @param mixed                $notified_amount 通知帶來的金額（無則 null）
 	 * @param string               $source          來源（order note 用）
+	 * @param bool|null            $is_cvs          這筆是否 ibon / ATM；null = 依訂單目前的子方式
 	 * @return bool 是否完成認列
+	 * @throws \RuntimeException 入帳沒有寫進訂單（不標記已處理，讓平台重送或自動補單再試）
 	 */
-	public function settle_paid( array $query, string $trade_no, string $processed_key, mixed $notified_amount, string $source ): bool {
+	public function settle_paid( array $query, string $trade_no, string $processed_key, mixed $notified_amount, string $source, ?bool $is_cvs = null ): bool {
 		$meta = new TcatPayMetaKeys( $this->order );
 
 		if ( $this->order->is_paid() || $this->order->has_status( [ 'refunded', 'cancelled' ] ) ) {
+			if ( self::is_paid_by_other( $this->order, $trade_no ) ) {
+				PendingPaymentWindow::note_extra_payment( $this->order, '黑貓PAY ', $trade_no );
+			}
 			$meta->add_processed_status( $processed_key );
+			PendingPaymentWindow::close( $this->order, $trade_no );
 			return false;
 		}
 
 		$expected = $meta->get_charge_amount();
-		$platform = self::platform_amount( $query, \in_array( $meta->get_method(), [ 'cvs_ibon', 'atm' ], true ) );
+		$platform = self::platform_amount( $query, $is_cvs ?? \in_array( $meta->get_method(), [ 'cvs_ibon', 'atm' ], true ) );
 		$notified = \is_numeric( $notified_amount ) ? (int) \round( (float) $notified_amount ) : null;
 
 		if ( $platform !== $expected || ( null !== $notified && $notified !== $expected ) ) {
@@ -100,8 +110,19 @@ final class StatusManager {
 			return false;
 		}
 
+		PendingPaymentWindow::restore_payment_method( $this->order, TcatPayGateway::ID, '黑貓PAY' );
+		$meta->settle_trade_no( $trade_no );
+		if ( false === $is_cvs && TcatPayMethod::CREDIT->value !== $meta->get_method() ) {
+			$meta->update_method( TcatPayMethod::CREDIT->value ); // 改取號後，先前的刷卡才成功：退款依子方式分流
+		}
 		$meta->update_payment_detail( $query );
-		$this->order->payment_complete( $trade_no );
+		if ( ! $this->order->payment_complete( $trade_no ) ) {
+			// 其他外掛在入帳途中丟例外時，WooCommerce 會吞掉並回 false；確定沒入帳就不能標記已處理
+			OrderLock::reload( $this->order );
+			if ( ! $this->order->is_paid() ) {
+				throw new \RuntimeException( "黑貓PAY 付款結果沒有寫入訂單 #{$this->order->get_id()}（交易編號 {$trade_no}），稍後重試" );
+			}
+		}
 		$this->order->add_order_note(
 			\sprintf(
 				/* translators: 1: 來源 2: 交易編號 3: 金額 */
@@ -112,7 +133,21 @@ final class StatusManager {
 			)
 		);
 		$meta->add_processed_status( $processed_key );
+		PendingPaymentWindow::close( $this->order, $trade_no );
 		return true;
+	}
+
+	/**
+	 * 訂單是否已用別的付款入帳（別家金流，或黑貓PAY 的另一個交易編號）
+	 *
+	 * @param \WC_Order $order    訂單
+	 * @param string    $trade_no 交易編號
+	 * @return bool
+	 */
+	public static function is_paid_by_other( \WC_Order $order, string $trade_no ): bool {
+		$paid_no = (string) $order->get_transaction_id();
+		return $order->is_paid() && $trade_no !== $paid_no
+		&& ( '' !== $paid_no || TcatPayGateway::ID !== $order->get_payment_method() );
 	}
 
 	/**

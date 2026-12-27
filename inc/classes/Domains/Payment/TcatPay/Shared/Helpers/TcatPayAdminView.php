@@ -91,7 +91,8 @@ final class TcatPayAdminView {
 		foreach ( $rows as $label => $value ) {
 			$escaped[ \esc_html( $label ) ] = \esc_html( $value );
 		}
-		return WP::array_to_html( $escaped, [ 'title' => \esc_html( $title ) ] );
+		// 與 PaymentInfoView::get_admin_html() 用同一層外框，兩段表格的欄寬與手機排版才會一致
+		return \sprintf( '<div class="pc-admin-payment-info">%s</div>', WP::array_to_html( $escaped, [ 'title' => \esc_html( $title ) ] ) );
 	}
 
 	/**
