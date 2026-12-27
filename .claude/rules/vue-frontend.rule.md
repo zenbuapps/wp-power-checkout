@@ -43,6 +43,14 @@ Entry point `js/src/index.ts` creates four independent instances:
    - Loads the official SDK (`window.ShoplinePayments`), POSTs `/pay/{order_id}/dispatch` (init → SDK `createPayment()` → confirm → `payment.pay(nextAction)`); `awaiting_confirmation=yes` means a trade is already in flight → do not render the cashier (double-charge guard)
    - Plain TypeScript module (types in `external/ShoplineEmbedded/types.ts`)
 
+### Shared embedded payment panel (`external/EmbeddedPayment/`)
+
+`EcpgPayment` / `PayuniUniEmbed` / `PaynowPayment` / `ShoplineEmbedded` all render inside one `EmbeddedPaymentPanel` (≤ 600px section placed at the very top of the order-received content; block themes: before the order-confirmation status block). It owns the title / unpaid hint / amount, the submit button, the fixed「付款已送出」message (fields and button removed, no second submit) and the fixed load-failure message with「重新載入」. Texts come from PHP `Payment/Shared/Helpers/EmbeddedPaymentPanel::get_texts()` (localized as `panel`), never hardcoded in TS.
+
+- Put the SDK container into the panel with `panel.container(id)` **before** the SDK initialises; moving an iframe later reloads it. Keep the SDK / button ids and the `el-button el-button--primary` classes (themes may target them)
+- SDK load / init failures → `panel.showLoadError()`, not `ElMessage`; submit failures → `ElMessage` + `panel.setLoading(false)`
+- CSS lives in `external/EmbeddedPayment/style.css`, every rule scoped under `.pc-embedded-payment`
+
 ## Composition API Only
 
 ```vue

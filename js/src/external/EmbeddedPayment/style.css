@@ -1,0 +1,95 @@
+/*
+ * 站內付（綠界 / PAYUNi / PayNow / SHOPLINE）訂單完成頁付款區
+ * 色票同兩欄式結帳（classic-two-column.css），標題與提示沿用佈景文字色；規則全部限制在 .pc-embedded-payment 內，不影響佈景的其他按鈕。
+ */
+/* section 前綴：蓋過區塊佈景 .is-layout-constrained 對子元素設定的 max-width */
+section.pc-embedded-payment {
+	box-sizing: border-box;
+	width: 100%;
+	max-width: 600px;
+	margin: 0 auto 32px;
+}
+
+.pc-embedded-payment .pc-embedded-payment__title {
+	margin: 0 0 8px;
+	font-size: 22px;
+	font-weight: 600;
+	line-height: 1.4;
+	color: inherit;
+}
+
+.pc-embedded-payment .pc-embedded-payment__hint,
+.pc-embedded-payment .pc-embedded-payment__amount {
+	margin: 0 0 4px;
+	font-size: 16px;
+	line-height: 1.5;
+	color: inherit;
+}
+
+.pc-embedded-payment .pc-embedded-payment__amount {
+	margin-bottom: 16px;
+	font-weight: 600;
+}
+
+/* 付款元件載入失敗 / 付款已送出：固定顯示，不自動消失 */
+.pc-embedded-payment .pc-embedded-payment__message {
+	margin: 0;
+	padding: 12px 16px;
+	border: 1px solid #d1d5db;
+	border-radius: 6px;
+	background: #f9fafb;
+	font-size: 16px;
+	line-height: 1.5;
+	color: #1a1a1a;
+}
+
+.pc-embedded-payment .pc-embedded-payment__message.is-error {
+	border-color: #b91c1c;
+	background: #fef2f2;
+	color: #991b1b;
+}
+
+/* 黑白主按鈕：與付款區同寬；「處理中…」只換文字與底色，尺寸不變 */
+.pc-embedded-payment .el-button.pc-embedded-payment__button {
+	display: block;
+	box-sizing: border-box;
+	width: 100%;
+	height: auto;
+	min-height: 48px;
+	margin: 16px 0 0;
+	padding: 12px 16px;
+	border: 1px solid #1a1a1a;
+	border-radius: 6px;
+	background: #1a1a1a;
+	box-shadow: none;
+	color: #fff;
+	font-family: inherit;
+	font-size: 16px;
+	font-weight: 600;
+	line-height: 1.4;
+	letter-spacing: normal;
+	text-align: center;
+	text-transform: none;
+	cursor: pointer;
+	transform: none;
+}
+
+.pc-embedded-payment .el-button.pc-embedded-payment__button:hover,
+.pc-embedded-payment .el-button.pc-embedded-payment__button:active {
+	border-color: #3f3f46;
+	background: #3f3f46;
+	color: #fff;
+}
+
+.pc-embedded-payment .el-button.pc-embedded-payment__button:focus-visible {
+	outline: 2px solid #1a1a1a;
+	outline-offset: 2px;
+}
+
+.pc-embedded-payment .el-button.pc-embedded-payment__button:disabled {
+	border-color: #52525b;
+	background: #52525b;
+	color: #fff;
+	opacity: 1;
+	cursor: not-allowed;
+}

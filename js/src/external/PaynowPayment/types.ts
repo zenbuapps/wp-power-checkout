@@ -11,6 +11,8 @@
  *    亦無 create-payment 回應型別。付款結果一律以後端 Webhook（NotifyURL）為準。
  */
 
+import { IEmbeddedPaymentTexts } from '@/external/EmbeddedPayment/index'
+
 /**
  * order-received 頁專屬逐訂單 + 靜態 SDK 設定（power_checkout_paynow_data）
  *
@@ -37,6 +39,9 @@ export interface IPaynowData {
 
 	/** 訂單 order_key（WC 原生擁有權憑證，組 order-received URL 用） */
 	order_key: string
+
+	/** 付款區文字（EmbeddedPaymentPanel::get_texts） */
+	panel: IEmbeddedPaymentTexts
 }
 
 /**

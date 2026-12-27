@@ -49,6 +49,7 @@ use J7\PowerCheckout\Domains\Payment\Shared\DTOs\PaymentCapabilitiesDTO;
 use J7\PowerCheckout\Domains\Payment\Shared\DTOs\ProviderMetaDTO;
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\OrderCreationStrategy;
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\PaymentMode;
+use J7\PowerCheckout\Domains\Payment\Shared\Helpers\EmbeddedPaymentPanel;
 use J7\PowerCheckout\Shared\Enums\Mode;
 use J7\PowerCheckout\Shared\Errors\ErrorCode;
 use J7\PowerCheckout\Shared\Errors\NormalizedError;
@@ -200,6 +201,7 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 					'secret'    => $secret,
 					'order_id'  => (string) $order->get_id(),
 					'order_key' => $order->get_order_key(),
+					'panel'     => EmbeddedPaymentPanel::get_texts( $order, \__( '訂單已建立，在下方完成付款後才算付款成功。', 'power_checkout' ) ),
 				]
 			)
 		);

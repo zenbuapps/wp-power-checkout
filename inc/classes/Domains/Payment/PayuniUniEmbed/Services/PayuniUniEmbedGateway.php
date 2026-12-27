@@ -46,6 +46,7 @@ use J7\PowerCheckout\Domains\Payment\Shared\DTOs\PaymentCapabilitiesDTO;
 use J7\PowerCheckout\Domains\Payment\Shared\DTOs\ProviderMetaDTO;
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\OrderCreationStrategy;
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\PaymentMode;
+use J7\PowerCheckout\Domains\Payment\Shared\Helpers\EmbeddedPaymentPanel;
 use J7\PowerCheckout\Shared\Errors\ErrorCode;
 use J7\PowerCheckout\Shared\Errors\NormalizedError;
 use J7\PowerCheckout\Shared\Utils\ProviderUtils;
@@ -277,6 +278,7 @@ final class PayuniUniEmbedGateway extends AbstractPaymentGateway implements IPay
 					'sdk_token' => $sdk_token,
 					'order_id'  => (string) $order->get_id(),
 					'order_key' => $order->get_order_key(),
+					'panel'     => EmbeddedPaymentPanel::get_texts( $order ),
 				]
 			)
 		);

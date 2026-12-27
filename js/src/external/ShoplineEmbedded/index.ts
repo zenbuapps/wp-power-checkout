@@ -17,6 +17,7 @@
 
 import { ElMessage } from 'element-plus'
 
+import { EmbeddedPaymentPanel } from '@/external/EmbeddedPayment/index'
 import {
 	IDispatchConfirmData,
 	IDispatchInitData,
@@ -54,30 +55,6 @@ const loadSdk = (src: string): Promise<void> =>
 	})
 
 /**
- * 確保收銀台容器存在（SDK element 需以 querySelector 取得唯一 DOM）
- *
- * @param data localize 資料
- * @return 容器
- */
-const ensureContainer = (data: IShoplineEmbeddedData): HTMLElement => {
-	const existing = document.getElementById(data.container_id)
-	if (existing) {
-		return existing
-	}
-
-	const container = document.createElement('div')
-	container.id = data.container_id
-	container.style.marginBottom = '12px'
-
-	const host =
-		document.querySelector('.woocommerce-order') ||
-		document.querySelector('.entry-content') ||
-		document.body
-	host.prepend(container)
-	return container
-}
-
-/**
  * POST dispatch（order_key 授權，支援訪客結帳，不帶 nonce）
  *
  * @param data localize 資料
@@ -102,60 +79,25 @@ const postDispatch = async <T>(
 	}
 }
 
-/** 切換按鈕 loading / disabled */
-const setButtonLoading = (
-	button: HTMLButtonElement,
-	loading: boolean
-): void => {
-	button.disabled = loading
-	button.textContent = loading ? '處理中…' : '確認付款'
-}
-
-/**
- * 在容器下方建立「確認付款」按鈕
- *
- * @param container 收銀台容器
- * @param onClick   點擊處理
- * @return 按鈕
- */
-const renderSubmitButton = (
-	container: HTMLElement,
-	onClick: (button: HTMLButtonElement) => void
-): HTMLButtonElement => {
-	const existing = document.getElementById(SUBMIT_BUTTON_ID)
-	if (existing instanceof HTMLButtonElement) {
-		return existing
-	}
-	const button = document.createElement('button')
-	button.id = SUBMIT_BUTTON_ID
-	button.type = 'button'
-	button.className = 'el-button el-button--primary'
-	button.style.marginTop = '16px'
-	button.addEventListener('click', () => onClick(button))
-	container.insertAdjacentElement('afterend', button)
-	setButtonLoading(button, false)
-	return button
-}
-
 /**
  * 點擊付款：createPayment → dispatch confirm → pay(nextAction)
  *
  * @param data    localize 資料
  * @param payment SDK 付款實例
- * @param button  付款按鈕
+ * @param panel   付款區
  */
 const submitPayment = async (
 	data: IShoplineEmbeddedData,
 	payment: IShoplinePayment,
-	button: HTMLButtonElement
+	panel: EmbeddedPaymentPanel
 ): Promise<void> => {
-	setButtonLoading(button, true)
+	panel.setLoading(true)
 
 	// 官方：createPayment() 務必在點擊事件內立刻呼叫（之前不可有其他非同步）
 	const { paySession, error } = await payment.createPayment()
 	if (error || !paySession) {
 		// 顧客輸入錯誤時 SDK 會在欄位下方提示
-		setButtonLoading(button, false)
+		panel.setLoading(false)
 		return
 	}
 
@@ -165,7 +107,7 @@ const submitPayment = async (
 	const nextActionJson = json?.data?.next_action
 	if (!ok || !nextActionJson) {
 		ElMessage.error(json?.message || GENERIC_ERROR)
-		setButtonLoading(button, false)
+		panel.setLoading(false)
 		return
 	}
 
@@ -175,7 +117,7 @@ const submitPayment = async (
 	} catch (err) {
 		console.error('SHOPLINE Payments nextAction 解析失敗', err)
 		ElMessage.error(GENERIC_ERROR)
-		setButtonLoading(button, false)
+		panel.setLoading(false)
 		return
 	}
 
@@ -183,7 +125,7 @@ const submitPayment = async (
 	if (payResult?.error) {
 		console.error('SHOPLINE Payments pay() 失敗', payResult.error)
 		ElMessage.error('付款未完成，請確認卡片資訊後再試')
-		setButtonLoading(button, false)
+		panel.setLoading(false)
 		return
 	}
 
@@ -199,18 +141,23 @@ const submitPayment = async (
 const startShoplineEmbedded = async (
 	data: IShoplineEmbeddedData
 ): Promise<void> => {
-	const container = ensureContainer(data)
+	const panel = new EmbeddedPaymentPanel(data.panel)
 
 	if (data.awaiting_confirmation === 'yes') {
-		container.textContent =
-			'付款確認中，請稍候幾分鐘後重新整理本頁查看付款結果，請勿重複付款。'
+		panel.showWaiting()
 		return
 	}
+	panel.container(data.container_id)
 
 	const { ok, json } = await postDispatch<IDispatchInitData>(data)
 	const sdk = json?.data?.sdk
+	if (json?.error_code === 'CONFLICT') {
+		// 頁面載入後訂單已付款（例如 webhook 先到），不可顯示「還沒付款」
+		panel.showWaiting()
+		return
+	}
 	if (!ok || !sdk) {
-		ElMessage.error(json?.message || GENERIC_ERROR)
+		panel.showLoadError()
 		return
 	}
 
@@ -218,12 +165,12 @@ const startShoplineEmbedded = async (
 		await loadSdk(data.sdk_url)
 	} catch (err) {
 		console.error(err)
-		ElMessage.error('付款元件載入失敗，請重新整理頁面')
+		panel.showLoadError()
 		return
 	}
 
 	if (!window.ShoplinePayments) {
-		ElMessage.error('付款元件載入失敗，請重新整理頁面')
+		panel.showLoadError()
 		return
 	}
 
@@ -232,13 +179,14 @@ const startShoplineEmbedded = async (
 		element: `#${data.container_id}`,
 	})
 	if (error || !payment) {
-		// 官方建議不要直接把 SDK 錯誤訊息顯示給顧客；收銀台位置會呈現 SDK 錯誤介面
+		// 官方建議不要直接把 SDK 錯誤訊息顯示給顧客
+		panel.showLoadError()
 		console.error('SHOPLINE Payments SDK 初始化失敗', error)
 		return
 	}
 
-	renderSubmitButton(container, (button) => {
-		void submitPayment(data, payment, button)
+	panel.showSubmit(SUBMIT_BUTTON_ID, () => {
+		void submitPayment(data, payment, panel)
 	})
 }
 

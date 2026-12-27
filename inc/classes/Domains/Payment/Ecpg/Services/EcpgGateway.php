@@ -47,6 +47,7 @@ use J7\PowerCheckout\Domains\Payment\Shared\DTOs\PaymentCapabilitiesDTO;
 use J7\PowerCheckout\Domains\Payment\Shared\DTOs\ProviderMetaDTO;
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\OrderCreationStrategy;
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\PaymentMode;
+use J7\PowerCheckout\Domains\Payment\Shared\Helpers\EmbeddedPaymentPanel;
 use J7\PowerCheckout\Shared\Enums\Mode;
 use J7\PowerCheckout\Shared\Errors\ErrorCode;
 use J7\PowerCheckout\Shared\Errors\NormalizedError;
@@ -192,6 +193,7 @@ final class EcpgGateway extends AbstractPaymentGateway implements IGateway {
 					'merchant_trade_no' => ( new EcpayMetaKeys( $order ) )->get_trade_no(),
 					'order_id'          => (string) $order->get_id(),
 					'order_key'         => $order->get_order_key(),
+					'panel'             => EmbeddedPaymentPanel::get_texts( $order ),
 				]
 			)
 		);

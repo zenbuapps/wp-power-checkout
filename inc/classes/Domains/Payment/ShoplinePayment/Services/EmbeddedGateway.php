@@ -11,6 +11,7 @@ use J7\PowerCheckout\Domains\Payment\Shared\DTOs\ProviderMetaDTO;
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\OrderCreationStrategy;
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\PaymentMode;
 use J7\PowerCheckout\Domains\Payment\Shared\Exceptions\DispatchException;
+use J7\PowerCheckout\Domains\Payment\Shared\Helpers\EmbeddedPaymentPanel;
 use J7\PowerCheckout\Domains\Payment\Shared\Helpers\BlocksIntegration;
 use J7\PowerCheckout\Domains\Payment\Shared\Helpers\MetaKeys;
 use J7\PowerCheckout\Domains\Payment\Shared\Interfaces\IEmbeddedPaymentProvider;
@@ -176,6 +177,7 @@ final class EmbeddedGateway extends PaymentGateway implements IGateway, IEmbedde
 				'container_id'          => self::CONTAINER_ID,
 				'order_received_url'    => $this->get_return_url( $fresh ),
 				'awaiting_confirmation' => self::is_awaiting( $last_payment ) ? 'yes' : 'no',
+				'panel'                 => EmbeddedPaymentPanel::get_texts( $fresh ),
 			]
 		);
 	}

@@ -7,6 +7,8 @@
  * 來源：payuni-uni-embed-v3 SKILL.md §SDK 整合 / §SDK API 完整索引（唯一 API 來源，禁猜）。
  */
 
+import { IEmbeddedPaymentTexts } from '@/external/EmbeddedPayment/index'
+
 /** 後端 build_sdk_config 提供的固定容器 id（SDK 約定，前端必須使用此 id） */
 export interface IPayuniUniContainerIds {
 	/** 卡號 iframe 容器 id（固定 put_card_no） */
@@ -54,6 +56,9 @@ export interface IPayuniUniData {
 
 	/** 訂單 order_key（WC 原生擁有權憑證，POST create-payment 授權用） */
 	order_key: string
+
+	/** 付款區文字（EmbeddedPaymentPanel::get_texts） */
+	panel: IEmbeddedPaymentTexts
 }
 
 /** create-payment 端點回應的 data 內容（{ code, message, data } 的 data） */

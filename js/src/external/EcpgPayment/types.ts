@@ -6,6 +6,8 @@
  * 來源：ECPay-API-Skill guides/02-payment-ecpg.md §前端 JavaScript SDK 整合（唯一 API 來源，禁猜）。
  */
 
+import { IEmbeddedPaymentTexts } from '@/external/EmbeddedPayment/index'
+
 /**
  * order-received 頁專屬逐訂單 + 靜態 SDK 設定（power_checkout_ecpg_data）
  *
@@ -38,6 +40,9 @@ export interface IEcpgData {
 
 	/** 訂單 order_key（WC 原生擁有權憑證，POST create-payment 授權用） */
 	order_key: string
+
+	/** 付款區文字（EmbeddedPaymentPanel::get_texts） */
+	panel: IEmbeddedPaymentTexts
 }
 
 /** create-payment 端點回應的 data 內容（{ code, message, data } 的 data） */
