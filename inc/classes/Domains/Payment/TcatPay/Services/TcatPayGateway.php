@@ -13,6 +13,9 @@ use J7\PowerCheckout\Domains\Payment\Shared\Enums\PaymentMode;
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\WebhookOutcome;
 use J7\PowerCheckout\Domains\Payment\Shared\Interfaces\IGateway;
 use J7\PowerCheckout\Domains\Payment\Shared\Utils\GatewayUtils;
+use J7\PowerCheckout\Domains\Payment\Shared\Helpers\PaymentInfoResolver;
+use J7\PowerCheckout\Domains\Payment\Shared\Services\PaymentInfoView;
+use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentWindow;
 use J7\PowerCheckout\Domains\Payment\TcatPay\DTOs\CocsOrderAppendParams;
 use J7\PowerCheckout\Domains\Payment\TcatPay\DTOs\CvsOrderAppendParams;
 use J7\PowerCheckout\Domains\Payment\TcatPay\DTOs\TcatPaySettingsDTO;
@@ -24,6 +27,7 @@ use J7\PowerCheckout\Domains\Payment\TcatPay\Shared\Enums\TcatPayApnStatus;
 use J7\PowerCheckout\Domains\Payment\TcatPay\Shared\Enums\TcatPayMethod;
 use J7\PowerCheckout\Domains\Payment\TcatPay\Shared\Exceptions\TcatPayApiException;
 use J7\PowerCheckout\Domains\Payment\TcatPay\Shared\Exceptions\TcatPayRetryLaterException;
+use J7\PowerCheckout\Domains\Payment\TcatPay\Shared\Helpers\TcatPayAdminView;
 use J7\PowerCheckout\Domains\Payment\TcatPay\Shared\Helpers\TcatPayAmountLimits;
 use J7\PowerCheckout\Domains\Payment\TcatPay\Shared\Helpers\TcatPayBlocksIntegration;
 use J7\PowerCheckout\Domains\Payment\TcatPay\Shared\Helpers\TcatPayChecksum;
@@ -32,7 +36,6 @@ use J7\PowerCheckout\Domains\Payment\TcatPay\Shared\Helpers\TcatPayTradeNo;
 use J7\PowerCheckout\Plugin;
 use J7\PowerCheckout\Shared\Errors\ErrorCode;
 use J7\PowerCheckout\Shared\Errors\NormalizedError;
-use J7\WpUtils\Classes\WP;
 
 /**
  * 黑貓PAY（統一客樂得 Kolet）付款閘道 `tcat_pay`
@@ -59,6 +62,12 @@ final class TcatPayGateway extends AbstractPaymentGateway implements IGateway {
 	/** @var string 付款方式 ID */
 	public const ID = 'tcat_pay';
 
+	/** @var int process_code：繳款人已在刷卡頁確認，授權結果未定 */
+	private const CODE_CONFIRMED = 14;
+
+	/** @var int 平台時間與本站時間最多可以差多久（秒） */
+	private const CLOCK_SKEW = 300;
+
 	/** @var string 結帳子方式欄位名（classic POST key / block paymentMethodData key） */
 	public const FIELD_NAME = 'pc_tcat_pay_method';
 
@@ -67,6 +76,9 @@ final class TcatPayGateway extends AbstractPaymentGateway implements IGateway {
 
 	/** @var string APN 節流 transient 前綴 */
 	public const APN_THROTTLE_PREFIX = 'pc_tcat_pay_apn_';
+
+	/** @var int APN payment_code：代收代繳（ibon / ATM）；刷卡為 1 */
+	private const PAYMENT_CODE_CVS = 2;
 
 	/** @var int APN 平台查詢節流秒數 */
 	private const APN_THROTTLE_SECONDS = 10;
@@ -283,7 +295,7 @@ final class TcatPayGateway extends AbstractPaymentGateway implements IGateway {
 
 		$params = CvsOrderAppendParams::from_order( $order, $settings, $method, $trade_no, $amount, TcatPayCallback::get_apn_url() );
 		$res    = $client->collect( TcatPayApiClient::CMD_CVS_ORDER_APPEND, $params->to_array() );
-		$meta->update_payment_info( self::extract_payment_info( $res ) );
+		$meta->add_code( $trade_no, $method->value, self::extract_payment_info( $res ) );
 		$order->add_order_note( "黑貓PAY 已取得{$method->label()}繳費資訊，交易編號 {$trade_no}" );
 		TcatPayReconcileJob::schedule( $order );
 
@@ -352,7 +364,10 @@ final class TcatPayGateway extends AbstractPaymentGateway implements IGateway {
 				return;
 			}
 
-			$this->settle_from_platform( $order, $trade_no, "{$trade_no}:RETURN", null, \__( '導轉回報', 'power_checkout' ) );
+			// 只有刷卡會導轉回來
+			if ( ! $this->settle_from_platform( $order, $trade_no, "{$trade_no}:RETURN", null, \__( '導轉回報', 'power_checkout' ), false ) ) {
+				PendingPaymentWindow::open( $order, self::ID, $trade_no ); // 顧客已刷卡但平台還查不到：先不讓顧客改用別家
+			}
 		} catch ( \Throwable $e ) {
 			Plugin::logger(
 				'黑貓PAY 導轉回報處理失敗',
@@ -373,12 +388,12 @@ final class TcatPayGateway extends AbstractPaymentGateway implements IGateway {
 	 * @param string    $processed_key   冪等鍵
 	 * @param mixed     $notified_amount 通知金額
 	 * @param string    $source          來源
+	 * @param bool      $is_cvs          這筆是否 ibon / ATM
 	 * @return bool 平台是否確認已收款
 	 * @throws TcatPayApiException 平台查詢失敗
 	 */
-	private function settle_from_platform( \WC_Order $order, string $trade_no, string $processed_key, mixed $notified_amount, string $source ): bool {
-		$is_cvs = self::is_cvs_order( $order );
-		$query  = $this->query_by_trade_no( $trade_no, $is_cvs );
+	private function settle_from_platform( \WC_Order $order, string $trade_no, string $processed_key, mixed $notified_amount, string $source, bool $is_cvs ): bool {
+		$query = $this->query_by_trade_no( $trade_no, $is_cvs );
 
 		if ( ! StatusManager::is_platform_paid( $query, $is_cvs ) ) {
 			Plugin::logger(
@@ -393,7 +408,7 @@ final class TcatPayGateway extends AbstractPaymentGateway implements IGateway {
 			return false;
 		}
 
-		( new StatusManager( $order ) )->settle_paid( $query, $trade_no, $processed_key, $notified_amount, $source );
+		( new StatusManager( $order ) )->settle_paid( $query, $trade_no, $processed_key, $notified_amount, $source, $is_cvs );
 		return true;
 	}
 
@@ -414,7 +429,7 @@ final class TcatPayGateway extends AbstractPaymentGateway implements IGateway {
 			$url   = \esc_url( $order->get_checkout_payment_url() );
 			$title = \esc_html__( '尚未完成信用卡付款', 'power_checkout' );
 			$link  = \esc_html__( '前往付款', 'power_checkout' );
-			$html = <<<HTML
+			$html  = <<<HTML
 			<section class="pc-tcat-pay-pending"><p>{$title}</p><p><a class="button" href="{$url}">{$link}</a></p></section>
 			HTML;
 			echo \wp_kses_post( $html );
@@ -442,7 +457,7 @@ final class TcatPayGateway extends AbstractPaymentGateway implements IGateway {
 		}
 
 		$title = \esc_html__( '黑貓PAY 繳費資訊', 'power_checkout' );
-		$html = <<<HTML
+		$html  = <<<HTML
 		<section class="pc-tcat-pay-payment-info"><h2>{$title}</h2><table class="shop_table">{$rows}</table></section>
 		HTML;
 		echo \wp_kses_post( $html );
@@ -459,11 +474,16 @@ final class TcatPayGateway extends AbstractPaymentGateway implements IGateway {
 			return;
 		}
 		$meta = new TcatPayMetaKeys( $order );
-		if ( $meta->get_payment_info() ) {
-			echo WP::array_to_html( $meta->get_payment_info(), [ 'title' => '黑貓PAY 繳費資訊' ] ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+		$info = $meta->get_payment_info();
+		// 取號後改刷卡：先前的取號資訊仍留在訂單上，但已不是這次的付款方式，不顯示
+		if ( $info && TcatPayMethod::CREDIT->value !== $meta->get_method() ) {
+			$rows = TcatPayAdminView::get_info_rows( $info );
+			echo PaymentInfoView::get_admin_html( $order, \__( '黑貓PAY 繳費資訊', 'power_checkout' ), $rows ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- 內容已逐欄 escape
+			// 訂單上沒有帳號 / 代碼時，上面只有提示文字，其餘欄位另外列出
+			echo null === PaymentInfoResolver::from_order( $order ) ? TcatPayAdminView::to_html( $rows ) : ''; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- 內容已逐欄 escape
 		}
 		if ( $meta->get_payment_detail() ) {
-			echo WP::array_to_html( $meta->get_payment_detail(), [ 'title' => '黑貓PAY 付款明細' ] ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+			echo TcatPayAdminView::get_detail_html( $meta->get_payment_detail(), \__( '黑貓PAY 付款明細', 'power_checkout' ) ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- 內容已逐欄 escape
 		}
 	}
 
@@ -520,9 +540,10 @@ final class TcatPayGateway extends AbstractPaymentGateway implements IGateway {
 		$payload  = self::decode_payload( $request ) ?? [];
 		$trade_no = (string) $payload['order_no'];
 		$status   = (string) $payload['status'];
-		$is_cvs   = self::is_cvs_order( $order );
 		$key      = "{$trade_no}:{$status}";
 		$meta     = new TcatPayMetaKeys( $order );
+		// 取號後改刷卡時，舊代碼的通知要用取號的方式查詢；沒有紀錄的舊編號看通知的類別（只影響向平台查哪一種，入帳仍由平台確認）
+		$is_cvs = $meta->is_code_trade( $trade_no, self::PAYMENT_CODE_CVS === (int) ( \is_numeric( $payload['payment_code'] ?? null ) ? $payload['payment_code'] : 0 ) );
 
 		if ( $meta->is_processed( $key ) ) {
 			return;
@@ -534,7 +555,8 @@ final class TcatPayGateway extends AbstractPaymentGateway implements IGateway {
 			return;
 		}
 
-		if ( $order->is_paid() ) {
+		// 已用別家付款的訂單又收到黑貓PAY 款項：仍要向平台確認，才能提醒商家
+		if ( $order->is_paid() && ! StatusManager::is_paid_by_other( $order, $trade_no ) ) {
 			$meta->add_processed_status( $key );
 			return;
 		}
@@ -547,7 +569,7 @@ final class TcatPayGateway extends AbstractPaymentGateway implements IGateway {
 
 		$detail   = \is_array( $payload['payment_detail'] ?? null ) ? $payload['payment_detail'] : [];
 		$notified = $is_cvs ? ( $payload['pay_amount'] ?? null ) : ( $detail['pay_amount'] ?? null );
-		if ( ! $this->settle_from_platform( $order, $trade_no, $key, $notified, \__( 'APN 主動通知', 'power_checkout' ) ) ) {
+		if ( ! $this->settle_from_platform( $order, $trade_no, $key, $notified, \__( 'APN 主動通知', 'power_checkout' ), $is_cvs ) ) {
 			// 已收款觸發但平台尚未確認：回 RETRY 讓平台約 15 分鐘後重送（同狀態只重送約 3 次，回 OK 就不會再來）。
 			// 冪等鍵不寫（偽造 APN 只會換來一次 RETRY，無法預先污染）；之後仍有 TcatPayReconcileJob 主動補單。
 			throw new TcatPayRetryLaterException( '黑貓PAY APN：平台尚未確認已收款，要求平台稍後重送' );
@@ -804,7 +826,7 @@ final class TcatPayGateway extends AbstractPaymentGateway implements IGateway {
 	 * @return array<string, string>
 	 */
 	public static function add_order_actions( array $actions, ?\WC_Order $order = null ): array {
-		if ( $order instanceof \WC_Order && self::ID === $order->get_payment_method() ) {
+		if ( $order instanceof \WC_Order && self::has_tcat_payment( $order ) ) {
 			$actions[ self::ACTION_QUERY ] = \__( '黑貓PAY 重新查詢付款狀態（補單）', 'power_checkout' );
 		}
 		return $actions;
@@ -817,25 +839,155 @@ final class TcatPayGateway extends AbstractPaymentGateway implements IGateway {
 	 * @return void
 	 */
 	public static function handle_query_action( \WC_Order $order ): void {
-		if ( self::ID !== $order->get_payment_method() ) {
+		if ( ! self::has_tcat_payment( $order ) ) {
 			return;
 		}
+		$meta     = new TcatPayMetaKeys( $order );
+		$trade_no = $meta->get_trade_no();
+		self::query_and_settle( $order, $trade_no, $meta->is_code_trade( $trade_no ), '' );
+
+		// 取號後改刷卡：先前的代碼仍可能已經繳費（最多查最近 3 組）
+		foreach ( \array_slice( \array_diff( \array_map( 'strval', \array_keys( $meta->get_codes() ) ), [ $trade_no ] ), -3 ) as $code_trade_no ) {
+			if ( $order->is_paid() ) {
+				return;
+			}
+			self::query_and_settle( $order, $code_trade_no, true, "先前取號 {$code_trade_no} " );
+		}
+	}
+
+	/**
+	 * 向平台查一筆並留備註，已收款就認列（never-throw）
+	 *
+	 * @param \WC_Order $order    訂單
+	 * @param string    $trade_no 交易編號
+	 * @param bool      $is_cvs   是否 ibon / ATM
+	 * @param string    $label    備註用的說明
+	 * @return void
+	 */
+	private static function query_and_settle( \WC_Order $order, string $trade_no, bool $is_cvs, string $label ): void {
 		try {
-			$gateway  = new self();
-			$trade_no = ( new TcatPayMetaKeys( $order ) )->get_trade_no();
-			$query    = $gateway->query_trade( $order );
-			$order->add_order_note( '黑貓PAY 查詢結果：process_code=' . ( \is_scalar( $query['process_code'] ?? null ) ? (string) $query['process_code'] : '-' ) );
-			if ( ! $order->is_paid() && StatusManager::is_platform_paid( $query, self::is_cvs_order( $order ) ) ) {
-				( new StatusManager( $order ) )->settle_paid( $query, $trade_no, "{$trade_no}:QUERY", null, \__( '查詢補單', 'power_checkout' ) );
+			$query = ( new self() )->query_by_trade_no( $trade_no, $is_cvs );
+			$order->add_order_note( "黑貓PAY {$label}查詢結果：process_code=" . ( \is_scalar( $query['process_code'] ?? null ) ? (string) $query['process_code'] : '-' ) );
+			if ( ! $order->is_paid() && StatusManager::is_platform_paid( $query, $is_cvs ) ) {
+				( new StatusManager( $order ) )->settle_paid( $query, $trade_no, "{$trade_no}:QUERY", null, \__( '查詢補單', 'power_checkout' ), $is_cvs );
 			}
 		} catch ( \Throwable $e ) {
-			$order->add_order_note( "❌ 黑貓PAY 查詢失敗：{$e->getMessage()}" );
+			$order->add_order_note( "❌ 黑貓PAY {$label}查詢失敗：{$e->getMessage()}" );
 		}
 	}
 
 	// endregion
 
 	// region 共用
+
+	/**
+	 * [Filter] 顧客要改用別家付款時，上一筆黑貓PAY 是否結果未定（見 PendingPaymentGuard::FILTER）
+	 *
+	 * 顧客在黑貓PAY 的刷卡頁送出，我方不會收到「已送出」的通知，因此每次都向平台查詢；查詢失敗也先擋，最多 30 分鐘。
+	 * ⚠️ process_code 14（繳款人確認）在收單行為統一金流或開啟「跳過刷卡確認頁」時，開啟刷卡頁就會觸發，
+	 * 規格書沒有更細的狀態可分辨有沒有刷卡，所以一律先擋，30 分鐘由顧客前往刷卡頁時起算。
+	 * 選黑貓PAY 本身不擋（照舊可以重新付款），只在查到已付款時結算。
+	 *
+	 * @param string    $message 攔截原因
+	 * @param \WC_Order $order   訂單
+	 * @param string    $chosen  顧客選的付款方式
+	 * @return string
+	 */
+	public static function get_pending_message( string $message, \WC_Order $order, string $chosen ): string {
+		$meta     = new TcatPayMetaKeys( $order );
+		$trade_no = $meta->get_trade_no();
+		if ( '' !== $message || '' === $trade_no ) {
+			return $message;
+		}
+
+		$is_cvs    = self::is_cvs_order( $order );
+		$trade_nos = PendingPaymentWindow::get_unresolved( $order, self::ID );
+		// 目前這筆有取號或開過刷卡頁才需要查（建單失敗的不用）
+		if ( $is_cvs ? [] !== $meta->get_payment_info() : '' !== $meta->get_payment_url() ) {
+			$trade_nos[] = $trade_no;
+		}
+		foreach ( \array_slice( \array_unique( $trade_nos ), -3 ) as $no ) {
+			// 只有刷卡會記成結果未定；目前這筆才可能是 ibon / ATM
+			self::check_pending( $order, $no, $is_cvs && $no === $trade_no );
+			if ( ! $order->needs_payment() ) {
+				return $message;
+			}
+		}
+
+		return self::ID !== $chosen && PendingPaymentWindow::is_waiting( $order, self::ID ) ? PendingPaymentWindow::get_message( '黑貓PAY' ) : $message;
+	}
+
+	/**
+	 * 向平台查一筆付款：已付款就結算，確定還沒付款就不再等待，其餘記成結果未定
+	 *
+	 * @param \WC_Order $order    訂單
+	 * @param string    $trade_no 交易編號
+	 * @param bool      $is_cvs   是否 ibon / ATM（取號後還沒繳費，可以改用別家）
+	 * @return void
+	 */
+	private static function check_pending( \WC_Order $order, string $trade_no, bool $is_cvs ): void {
+		$since = 0;
+		try {
+			$query   = ( new self() )->query_by_trade_no( $trade_no, $is_cvs );
+			$is_paid = StatusManager::is_platform_paid( $query, $is_cvs );
+			if ( $is_paid ) {
+				( new StatusManager( $order ) )->settle_paid( $query, $trade_no, "{$trade_no}:QUERY", null, \__( '改用其他付款方式前查詢', 'power_checkout' ), $is_cvs );
+				if ( ! $order->needs_payment() ) {
+					return;
+				}
+			}
+			$code       = $query['process_code'] ?? null;
+			$is_unknown = ! \is_numeric( $code ) || self::CODE_CONFIRMED === (int) $code;
+			if ( ! $is_paid && ( $is_cvs || ! $is_unknown ) ) {
+				PendingPaymentWindow::close( $order, $trade_no );
+				return;
+			}
+			$meta = new TcatPayMetaKeys( $order );
+			if ( \is_numeric( $code ) && $trade_no === $meta->get_trade_no() ) {
+				$since = self::get_confirmed_at( $meta->get_payment_url_at(), $query['process_code_update_time'] ?? null );
+			}
+		} catch ( \Throwable $e ) {
+			Plugin::logger( "黑貓PAY 改用別家付款前查詢失敗 #{$order->get_id()}", 'error', [ 'error' => $e->getMessage() ] );
+			if ( $is_cvs ) {
+				return;
+			}
+		}
+		PendingPaymentWindow::open( $order, self::ID, $trade_no, $since );
+	}
+
+	/**
+	 * 代碼 14 從何時起算：前往刷卡頁與平台狀態時間取較晚的（顧客可能在刷卡頁停留很久才按確認）
+	 *
+	 * 兩個時間對不上（缺漏、格式不符、時區不符、未來時間，或早於前往刷卡頁）就不採用，回 0 由第一次改用別家起算：
+	 * 不會立刻放行，也最多只等 30 分鐘。
+	 *
+	 * @param int   $opened_at  前往刷卡頁的時間（0 = 舊訂單沒有記錄）
+	 * @param mixed $updated_at 平台回傳的狀態變更時間（台灣時間 Y-m-d H:i:s）
+	 * @return int 時間戳；0 = 由現在起算
+	 */
+	private static function get_confirmed_at( int $opened_at, mixed $updated_at ): int {
+		$updated_at = \is_string( $updated_at ) ? \trim( $updated_at ) : '';
+		$date       = \DateTimeImmutable::createFromFormat( '!Y-m-d H:i:s', $updated_at, new \DateTimeZone( 'Asia/Taipei' ) );
+		if ( $opened_at <= 0 || ! $date || $date->format( 'Y-m-d H:i:s' ) !== $updated_at ) {
+			return 0;
+		}
+		$now       = \time();
+		$timestamp = $date->getTimestamp();
+		if ( $timestamp < $opened_at - self::CLOCK_SKEW || $timestamp > $now + self::CLOCK_SKEW ) {
+			return 0;
+		}
+		return \min( $now, \max( $opened_at, $timestamp ) );
+	}
+
+	/**
+	 * 這張訂單是否用黑貓PAY 付款，或還有結果未定的黑貓PAY 付款（顧客已改選別家）
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @return bool
+	 */
+	private static function has_tcat_payment( \WC_Order $order ): bool {
+		return self::ID === $order->get_payment_method() || [] !== PendingPaymentWindow::get_unresolved( $order, self::ID );
+	}
 
 	/**
 	 * Provider meta：api-redirect；COCS 支援退款 / 部分退款 / 請款 / 取消授權 / 查詢；不做定期定額（ASM-5）
