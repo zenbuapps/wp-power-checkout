@@ -81,7 +81,7 @@ final class InvoiceFailureDefaults {
 	}
 
 	/** @return bool 是否已使用過本外掛 */
-	private static function is_existing_site(): bool {
+	public static function is_existing_site(): bool {
 		if (false !== \get_option( TwoColumnLayoutService::DEFAULT_RESOLVED_OPTION )) {
 			return true;
 		}

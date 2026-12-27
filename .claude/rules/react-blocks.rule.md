@@ -20,7 +20,7 @@ inc/assets/blocks/
   ecpay_aio.tsx                    # Active -- ECPay AIO redirect gateway
   ecpay_ecpg.tsx                   # Active -- ECPay ECPG embedded gateway
   payuni_upp.tsx                   # Active -- PAYUNi UPP V2 redirect gateway
-  payuni_uni_embed.tsx             # Active -- PAYUNi UNi Embed V3 embedded gateway
+  payuni_uni_embed.tsx             # Active -- PAYUNi UNi Embed V3 embedded gateway (registered only when its setting `blocks_checkout` is on; `canMakePayment` checks amount + currency)
   paynow.tsx                       # Active -- PayNow Component SDK v2 embedded gateway
   newebpay_mpg.tsx                 # Active -- NewebPay MPG redirect gateway
   ecpay_logistics.tsx / pc_invoice.tsx # NOT payment methods -- ECPay logistics store picker / invoice form block integration (see ES-module note below)

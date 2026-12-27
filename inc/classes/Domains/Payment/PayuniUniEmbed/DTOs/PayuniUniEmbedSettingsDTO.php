@@ -21,6 +21,7 @@ declare(strict_types=1);
 
 namespace J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\DTOs;
 
+use J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\Services\BlocksCheckoutDefault;
 use J7\PowerCheckout\Domains\Payment\Shared\Interfaces\IGatewaySettings;
 use J7\PowerCheckout\Plugin;
 use J7\PowerCheckout\Shared\Enums\Mode;
@@ -70,6 +71,9 @@ final class PayuniUniEmbedSettingsDTO extends DTO implements IGatewaySettings {
 
 	/** @var int 付款方式最大金額（0 表示不限制） */
 	public int $max_amount = 0;
+
+	/** @var string 'yes'|'no' 是否在區塊結帳顯示；沒存過時用 BlocksCheckoutDefault 的預設值 */
+	public string $blocks_checkout = 'no';
 
 	/** @var string 'test'|'prod' 模式（對齊 Mode enum value，但本 DTO 保持 string） */
 	public string $mode = 'test';
@@ -139,6 +143,10 @@ final class PayuniUniEmbedSettingsDTO extends DTO implements IGatewaySettings {
 				continue;
 			}
 			$this->dto_data[ $key ] = (int) $this->dto_data[ $key ];
+		}
+
+		if ( ! \in_array( $this->dto_data['blocks_checkout'] ?? '', [ 'yes', 'no' ], true ) ) {
+			$this->dto_data['blocks_checkout'] = BlocksCheckoutDefault::get();
 		}
 
 		// mode 強制為字串（保持 'test'|'prod'，不轉 enum）

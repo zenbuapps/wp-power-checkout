@@ -25,6 +25,8 @@ declare(strict_types=1);
 
 namespace J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\Services;
 
+use Automattic\WooCommerce\Blocks\Payments\PaymentMethodRegistry;
+use J7\PowerCheckout\Domains\Checkout\Shared\Helpers\CartInspector;
 use J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\DTOs\PayuniUniEmbedSettingsDTO;
 use J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\Http\MerchantTradeClient;
 use J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\Http\PayuniUniEmbedCallback;
@@ -38,11 +40,13 @@ use J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\Managers\RefundRouter;
 use J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\Managers\StatusManager;
 use J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\Shared\Enums\AttemptOutcome;
 use J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\Shared\Enums\PayuniUniEmbedPaymentMethod;
+use J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\Shared\Helpers\PayuniUniEmbedBlocksIntegration;
 use J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\Shared\Helpers\PayuniUniEmbedMetaKeys;
 use J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\Shared\Helpers\TokenTimestamp;
 use J7\PowerCheckout\Domains\Payment\Shared\Abstracts\AbstractPaymentGateway;
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\OrderStatus;
 use J7\PowerCheckout\Domains\Payment\Shared\Interfaces\IPaymentProvider;
+use J7\PowerCheckout\Domains\Payment\Shared\Utils\GatewayUtils;
 use J7\PowerCheckout\Domains\Settings\Services\SettingTabService;
 use J7\PowerCheckout\Plugin;
 use J7\PowerCheckout\Domains\Payment\Shared\DTOs\PaymentCapabilitiesDTO;
@@ -127,6 +131,59 @@ final class PayuniUniEmbedGateway extends AbstractPaymentGateway implements IPay
 
 		// 3. 回傳 order-received URL（前端 SDK 在同頁繼續收卡）
 		return $this->get_return_url( $order );
+	}
+
+	/**
+	 * 可付款的金額範圍（元）與幣別，供區塊結帳判斷是否顯示
+	 *
+	 * @return array{min: int, max: int, currency: string}
+	 */
+	public static function get_limits(): array {
+		$settings = PayuniUniEmbedSettingsDTO::instance();
+		return [
+			'min'      => \max( self::MIN_CREDIT_AMOUNT, $settings->min_amount ),
+			'max'      => $settings->max_amount > 0 ? \min( self::MAX_CREDIT_AMOUNT, $settings->max_amount ) : self::MAX_CREDIT_AMOUNT,
+			'currency' => 'TWD',
+		];
+	}
+
+	/**
+	 * 註冊區塊結帳支援；設定「在區塊結帳顯示」關閉時不註冊
+	 *
+	 * @return void
+	 */
+	public static function register_checkout_blocks(): void {
+		\add_action(
+			'woocommerce_blocks_payment_method_type_registration',
+			static function ( PaymentMethodRegistry $payment_method_registry ): void {
+				$gateway = GatewayUtils::get_gateway( self::ID );
+				if ( $gateway instanceof AbstractPaymentGateway && 'yes' === PayuniUniEmbedSettingsDTO::instance()->blocks_checkout && \class_exists( PayuniUniEmbedBlocksIntegration::class ) ) {
+					$payment_method_registry->register( new PayuniUniEmbedBlocksIntegration( $gateway ) );
+					\add_filter( 'woocommerce_saved_payment_methods_list', [ __CLASS__, 'hide_saved_cards_in_blocks' ], 20 );
+				}
+			}
+		);
+	}
+
+	/**
+	 * 區塊結帳不列出這家的儲存卡片：站內付每次都要重新填卡，選了儲存卡片會無法下單（會員中心不受影響）
+	 *
+	 * @param mixed $methods 儲存的付款方式，類型 => 清單
+	 * @return mixed
+	 */
+	public static function hide_saved_cards_in_blocks( mixed $methods ): mixed {
+		if ( ! \is_array( $methods ) || ! CartInspector::is_block_checkout() ) {
+			return $methods;
+		}
+		return \array_map(
+			static fn( $items ) => \is_array( $items ) ? \array_values(
+				\array_filter(
+					$items,
+					static fn( $item ): bool => ! \is_array( $item ) || ! \is_array( $item['method'] ?? null ) || self::ID !== ( $item['method']['gateway'] ?? '' )
+				)
+			) : $items,
+			$methods
+		);
 	}
 
 	/** @var int 結帳時 token_get 逾時秒數 */
@@ -1146,6 +1203,8 @@ final class PayuniUniEmbedGateway extends AbstractPaymentGateway implements IPay
 		PayuniUniEmbedFrontendApi::register_hooks();
 		// NotifyURL 幕後通知（source of truth；驗章在 callback 內完成，permission_callback __return_true）
 		PayuniUniEmbedCallback::register_hooks();
+
+		\add_action( 'woocommerce_blocks_loaded', [ __CLASS__, 'register_checkout_blocks' ] );
 
 		// 後台訂單操作：查詢補單（對帳）/ 信用卡請款（Close CloseType=1）/ 信用卡取消授權（Cancel）
 		\add_filter( 'woocommerce_order_actions', [ __CLASS__, 'add_order_actions' ], 10, 2 );
