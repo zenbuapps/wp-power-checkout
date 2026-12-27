@@ -572,9 +572,11 @@ final class PayuniUniEmbedRepayTest extends TestCase {
 		$args                = [ 'order_id' => $order->get_id() ];
 		$this->assertNotFalse( \as_next_scheduled_action( ReconcileJob::HOOK, $args, ReconcileJob::GROUP ) );
 
+		ReconcileJob::run( $order->get_id() );
+		$this->assertSame( 0, $this->count_notes( $order, '允許重新付款' ), '剛送出，還在正常等待' );
+		$this->travel( $order, 2100 );
 		$rounds = \count( ReconcileJob::DELAYS );
-		for ( $i = 0; $i < $rounds; $i++ ) {
-			$this->assertSame( 0, $this->count_notes( $order, '允許重新付款' ) );
+		for ( $i = 1; $i < $rounds; $i++ ) {
 			ReconcileJob::run( $order->get_id() );
 		}
 		$this->assertSame( 1, $this->count_notes( $order, '允許重新付款' ) );
@@ -1317,6 +1319,305 @@ final class PayuniUniEmbedRepayTest extends TestCase {
 		$this->assertSame( '1700000000000000001', ( new PayuniUniEmbedMetaKeys( $fresh ) )->get_payment_detail()['TradeNo'] );
 		$this->assertSame( 0, $this->count_notes( $order, '疑似重複付款' ) );
 		$this->assertSame( 1, $this->count_notes( $order, '訂單取消後' ) );
+	}
+
+	// region 送出與重新載入同時發生
+
+	/**
+	 * 「重新載入付款畫面」途中每一次取鎖之前，都讓另一個分頁剛好在那時送出：不論哪個時點，都不能再給新編號
+	 *
+	 * @group security
+	 * @dataProvider provide_reload_scenarios
+	 */
+	public function test_重新載入途中另一分頁送出_不會再給新編號( bool $has_released, bool $is_query_down ): void {
+		$is_injected = false;
+		for ( $at = 1; 1 === $at || $is_injected; $at++ ) {
+			$this->assertLessThan( 30, $at );
+			$order = $this->checkout();
+			if ( $has_released ) { // 已放行的舊付款每次重新載入都會查詢，另一分頁有好幾秒可以送出
+				$this->submit( $order );
+				( new AttemptManager( $this->reload( $order ) ) )->release();
+				$this->pay_again( $order );
+				$this->is_query_down = $is_query_down;
+			}
+			$this->travel( $order, 320 );
+			$this->sent  = [];
+			$count       = 0;
+			$is_injected = false;
+			$inject      = function ( string $sql ) use ( &$count, &$is_injected, $at, $order ): string {
+				if ( ! $is_injected && \str_contains( $sql, 'GET_LOCK' ) && ++$count === $at ) {
+					$is_injected = true;
+					$this->submit( $order );
+				}
+				return $sql;
+			};
+			\add_filter( 'query', $inject );
+			$this->open_page( $order );
+			\remove_filter( 'query', $inject );
+
+			$this->submit( $order ); // 重新載入後的畫面再按一次付款
+			$this->assertCount( 1, $this->sent, "第 {$at} 次取鎖前送出" );
+		}
+	}
+
+	/** @return array<string, array{bool, bool}> */
+	public static function provide_reload_scenarios(): array {
+		return [
+			'只有一筆還沒送出'       => [ false, false ],
+			'另有已放行的舊付款'      => [ true, false ],
+			'另有已放行的舊付款且查詢失敗' => [ true, true ],
+		];
+	}
+
+	/** @group security */
+	public function test_查詢上一筆的期間另一分頁送出_不會再給新編號(): void {
+		$order = $this->checkout();
+		$this->submit( $order );
+		( new AttemptManager( $this->reload( $order ) ) )->release();
+		$this->pay_again( $order );
+		$this->travel( $order, 320 );
+		$this->sent = [];
+		$tokens     = $this->tokens;
+		\add_filter(
+			UniQueryTradeClient::FILTER_MOCK_RESPONSE,
+			function ( mixed $response ) use ( $order ): mixed {
+				if ( [] === $this->sent ) {
+					$this->submit( $order );
+				}
+				return $response;
+			}
+		);
+		$this->open_page( $order );
+		$this->assertSame( $tokens, $this->tokens );
+		$this->assertSame( 409, $this->submit( $order )->get_status() );
+		$this->assertCount( 1, $this->sent );
+	}
+
+	// endregion
+
+	// region 改用別家付款的等待上限
+
+	/**
+	 * @group edge
+	 * @dataProvider provide_switch_limits
+	 *
+	 * @param int|null             $status  查詢結果；null = 查無交易
+	 * @param bool                 $is_down 查詢失敗
+	 * @param array<string, mixed> $change  送出後商家改的設定
+	 * @param int                  $limit   幾秒後放行
+	 */
+	public function test_結果一直未定_時間到可改用別家_但仍不能用PAYUNi重付( ?int $status, bool $is_down, array $change, int $limit ): void {
+		$order = $this->checkout();
+		$this->submit( $order );
+		$no                  = $this->current_no( $order );
+		$this->trades[ $no ] = null === $status ? null : $this->trade( $no, $status );
+		$this->is_query_down = $is_down;
+		$original            = (array) \get_option( ProviderUtils::get_option_name( 'payuni_uni_embed' ) );
+		ProviderUtils::update_option( 'payuni_uni_embed', $change + $original );
+
+		$this->assertStringContainsString( 'pay_for_order', $this->switch_method( $order ) );
+		$this->assertSame( 1, $this->count_notes( $order, '所有付款方式都暫停' ) );
+		$this->assertSame( 1, $this->count_notes( $order, (string) \wp_date( 'Y-m-d H:i', $this->attempts( $order )[0]['sent_at'] + $limit ) ), '備註要寫明何時放行' );
+		$this->assertSame( 1, $this->count_notes( $order, PayuniUniEmbedGateway::get_release_label() ), '備註要寫明怎麼手動放行' );
+		$this->switch_method( $order );
+		$this->assertSame( 1, $this->count_notes( $order, '所有付款方式都暫停' ) );
+
+		$this->travel( $order, $limit - 60 );
+		$this->assertStringContainsString( 'pay_for_order', $this->switch_method( $order ) );
+		$this->travel( $order, 61 );
+		$this->assertSame( '', $this->switch_method( $order ) );
+
+		// 只放寬改用別家：用 PAYUNi 重付仍要等，而且舊的那筆還在追蹤
+		$tokens = $this->tokens;
+		$this->pay_again( $order );
+		$this->assertSame( $tokens, $this->tokens );
+		$manager = new AttemptManager( $this->reload( $order ) );
+		$this->assertTrue( $manager->is_blocked() );
+		$this->assertTrue( $manager->has_unresolved() );
+		ReconcileJob::run( $order->get_id() );
+		$this->assertSame( 1, $this->count_notes( $order, '顧客已可改用其他付款方式' ) );
+	}
+
+	/** @return array<string, array{int|null, bool, array<string, mixed>, int}> */
+	public static function provide_switch_limits(): array {
+		return [
+			'查詢失敗'      => [ null, true, [], 1800 ],
+			'換商店代號'     => [ null, false, [ 'merchant_id' => 'OTHER' ], 1800 ],
+			'換模式'       => [ null, false, [ 'mode' => 'prod' ], 1800 ],
+			'停用且查詢失敗'   => [ null, true, [ 'enabled' => 'no' ], 1800 ],
+			'停用並換商店代號'  => [
+				null,
+				false,
+				[
+					'enabled'     => 'no',
+					'merchant_id' => 'OTHER',
+				],
+				1800,
+			],
+			'銀行處理中'     => [ 8, false, [], 86400 ],
+			'停用但仍查得到 8' => [ 8, false, [ 'enabled' => 'no' ], 86400 ],
+		];
+	}
+
+	/** @group edge */
+	public function test_最後查到銀行處理中_之後查詢失敗仍等滿二十四小時(): void {
+		$order = $this->checkout();
+		$this->submit( $order );
+		$no                  = $this->current_no( $order );
+		$this->trades[ $no ] = $this->trade( $no, 8 );
+		$this->switch_method( $order );
+		$this->is_query_down = true;
+		$this->travel( $order, 1801 );
+		$this->assertStringContainsString( 'pay_for_order', $this->switch_method( $order ) );
+		$this->travel( $order, 86400 );
+		$this->assertSame( '', $this->switch_method( $order ) );
+	}
+
+	/** @group security */
+	public function test_已查到付款但金額不符_不會因時間到而放行(): void {
+		$order = $this->checkout();
+		$this->submit( $order );
+		$no                  = $this->current_no( $order );
+		$this->trades[ $no ] = $this->trade( $no, 1, 777 );
+		$this->switch_method( $order );
+		$this->travel( $order, 259200 );
+		$this->assertStringContainsString( 'pay_for_order', $this->switch_method( $order ) );
+		$this->assertSame( 1, $this->count_notes( $order, '不會自動放行' ) );
+		PayuniUniEmbedGateway::handle_release_action( $this->reload( $order ) );
+		$this->assertSame( '', $this->switch_method( $order ) );
+	}
+
+	/**
+	 * @group edge
+	 * @dataProvider provide_later_payments
+	 */
+	public function test_到期放行後舊筆才成功_入帳或提醒重複付款( bool $is_paid_by_other, string $status, string $method, int $duplicates ): void {
+		$order = $this->checkout();
+		$this->submit( $order );
+		$no                  = $this->current_no( $order );
+		$this->is_query_down = true;
+		$this->travel( $order, 1801 );
+		$this->assertSame( '', $this->switch_method( $order ) );
+		$changed = $this->reload( $order );
+		$changed->set_payment_method( 'bacs' );
+		$changed->save();
+		if ( $is_paid_by_other ) {
+			$changed->payment_complete( 'OTHER' );
+		} else {
+			$changed->update_status( 'on-hold' );
+		}
+
+		$this->is_query_down = false;
+		$this->trades[ $no ] = $this->trade( $no, 1 );
+		ReconcileJob::run( $order->get_id() );
+		ReconcileJob::run( $order->get_id() );
+
+		$fresh = $this->reload( $order );
+		$this->assertSame( $status, $fresh->get_status() );
+		$this->assertSame( $method, $fresh->get_payment_method() );
+		$this->assertSame( $duplicates, $this->count_notes( $order, '疑似重複付款' ) );
+	}
+
+	/** @return array<string, array{bool, string, string, int}> */
+	public static function provide_later_payments(): array {
+		return [
+			'改選轉帳還沒付' => [ false, 'processing', PayuniUniEmbedGateway::ID, 0 ],
+			'別家已收款'   => [ true, 'completed', 'bacs', 1 ],
+		];
+	}
+
+	/** @group edge */
+	public function test_背景對帳涵蓋放行之後(): void {
+		$this->assertGreaterThan( 2 * 86400, \array_sum( ReconcileJob::DELAYS ) );
+	}
+
+	/**
+	 * 升級前送出的訂單沒有付款記錄，也沒有背景對帳
+	 *
+	 * @group edge
+	 * @dataProvider provide_legacy_results
+	 */
+	public function test_升級前的舊訂單_會到期放行並提醒商家( ?int $status, bool $is_down, int $age, bool $is_blocked, string $note ): void {
+		$order = $this->create_wc_order(
+			[
+				'status'         => 'pending',
+				'payment_method' => PayuniUniEmbedGateway::ID,
+				'total'          => 1000,
+			]
+		);
+		$no    = "PCE{$order->get_id()}";
+		$meta  = new PayuniUniEmbedMetaKeys( $order );
+		$meta->update_sdk_token( 'OLD_TOKEN' );
+		$meta->update_trade_no( $no );
+		\wp_update_comment(
+			[
+				'comment_ID'       => $order->add_order_note( '舊版付款備註' ),
+				'comment_date'     => \get_date_from_gmt( \gmdate( 'Y-m-d H:i:s', \time() - $age ) ),
+				'comment_date_gmt' => \gmdate( 'Y-m-d H:i:s', \time() - $age ),
+			]
+		);
+		$this->is_query_down = $is_down;
+		$this->trades[ $no ] = null === $status ? null : $this->trade( $no, $status );
+
+		$this->assertSame( $is_blocked, '' !== $this->switch_method( $order ) );
+		$this->assertNotFalse( \as_next_scheduled_action( ReconcileJob::HOOK, [ 'order_id' => $order->get_id() ], ReconcileJob::GROUP ), '要排入背景對帳' );
+		ReconcileJob::run( $order->get_id() );
+		$this->assertSame( 1, $this->count_notes( $order, $note ) );
+
+		$this->travel( $order, 86400 );
+		$this->assertSame( '', $this->switch_method( $order ) );
+	}
+
+	/** @return array<string, array{int|null, bool, int, bool, string}> */
+	public static function provide_legacy_results(): array {
+		return [
+			'剛升級_查詢失敗'   => [ null, true, 300, true, '所有付款方式都暫停' ],
+			'很久以前_查詢失敗'  => [ null, true, 7200, false, '顧客已可改用其他付款方式' ],
+			'兩小時前_銀行處理中' => [ 8, false, 7200, true, '所有付款方式都暫停' ],
+			'兩天前_銀行處理中'  => [ 8, false, 172800, false, '顧客已可改用其他付款方式' ],
+		];
+	}
+
+	// endregion
+
+	/** @group security */
+	public function test_已提醒過的重複付款_訂單改回待付款後重送也不入帳(): void {
+		$order  = $this->checkout();
+		$no     = $this->current_no( $order );
+		$notify = fn( string $serial ) => ( new StatusManager( $this->trade( $no, 1, 1000, $serial, [ 'MerID' => self::MER_ID ] ), $this->reload( $order ) ) )->update_order_status();
+		$notify( 'B' );
+		$notify( 'A' );
+		$this->assertSame( 1, $this->count_notes( $order, '疑似重複付款' ) );
+		$this->reload( $order )->update_status( 'pending' );
+
+		$notify( 'A' );
+		$fresh = $this->reload( $order );
+		$this->assertSame( 'pending', $fresh->get_status() );
+		$this->assertSame( 'B', $fresh->get_transaction_id() );
+		$this->assertSame( 'B', ( new PayuniUniEmbedMetaKeys( $fresh ) )->get_payment_detail()['TradeNo'] );
+		$this->assertSame( 1, $this->count_notes( $order, '疑似重複付款' ) );
+
+		$notify( 'C' ); // 重新收款的新付款照樣入帳
+		$this->assertSame( 'processing', $this->reload( $order )->get_status() );
+	}
+
+	/** @group edge */
+	public function test_金額不符的付款_商家改好訂單金額後仍可入帳(): void {
+		$order = $this->checkout();
+		$this->submit( $order );
+		$no                  = $this->current_no( $order );
+		$this->trades[ $no ] = $this->trade( $no, 1, 777 );
+		ReconcileJob::run( $order->get_id() );
+		$fresh = $this->reload( $order );
+		$fresh->set_total( 777 );
+		$fresh->save();
+		ReconcileJob::run( $order->get_id() );
+		$this->assertSame( 'processing', $this->reload( $order )->get_status() );
+	}
+
+	/** @group security */
+	public function test_入帳的鎖與其他金流共用(): void {
+		$this->assertSame( OrderLock::PAYMENT, AttemptManager::LOCK_SCOPE );
 	}
 
 	/** @group error */

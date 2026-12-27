@@ -166,7 +166,7 @@ final class PayuniUniEmbedMetaKeys {
 		$this->order->save_meta_data();
 	}
 
-	/** @return array<int, array{no: string, token_id: string, token_at: int, sent_at: int, amount: int, state: string, mer_id: string, mode: string, legacy: int}> 每次付款的記錄（由舊到新） */
+	/** @return array<int, array{no: string, token_id: string, token_at: int, sent_at: int, amount: int, state: string, mer_id: string, mode: string, legacy: int, last_status: string, noted: string}> 每次付款的記錄（由舊到新） */
 	public function get_attempts(): array {
 		$value    = $this->order->get_meta( self::ATTEMPTS );
 		$attempts = [];
@@ -175,15 +175,17 @@ final class PayuniUniEmbedMetaKeys {
 				continue;
 			}
 			$attempts[] = [
-				'no'       => (string) ( $attempt['no'] ?? '' ),
-				'token_id' => (string) ( $attempt['token_id'] ?? '' ),
-				'token_at' => (int) ( $attempt['token_at'] ?? 0 ),
-				'sent_at'  => (int) ( $attempt['sent_at'] ?? 0 ),
-				'amount'   => (int) ( $attempt['amount'] ?? 0 ),
-				'state'    => (string) ( $attempt['state'] ?? '' ),
-				'mer_id'   => (string) ( $attempt['mer_id'] ?? '' ),
-				'mode'     => (string) ( $attempt['mode'] ?? '' ),
-				'legacy'   => (int) ( $attempt['legacy'] ?? 0 ),
+				'no'          => (string) ( $attempt['no'] ?? '' ),
+				'token_id'    => (string) ( $attempt['token_id'] ?? '' ),
+				'token_at'    => (int) ( $attempt['token_at'] ?? 0 ),
+				'sent_at'     => (int) ( $attempt['sent_at'] ?? 0 ),
+				'amount'      => (int) ( $attempt['amount'] ?? 0 ),
+				'state'       => (string) ( $attempt['state'] ?? '' ),
+				'mer_id'      => (string) ( $attempt['mer_id'] ?? '' ),
+				'mode'        => (string) ( $attempt['mode'] ?? '' ),
+				'legacy'      => (int) ( $attempt['legacy'] ?? 0 ),
+				'last_status' => (string) ( $attempt['last_status'] ?? '' ),
+				'noted'       => (string) ( $attempt['noted'] ?? '' ),
 			];
 		}
 		return $attempts;

@@ -603,10 +603,15 @@ final class PayuniUniEmbedGateway extends AbstractPaymentGateway implements IPay
 
 		// 允許重新付款：只有上一筆結果未定、顧客被擋住時才顯示
 		if ( $order->needs_payment() && $attempts->is_blocked() ) {
-			$actions[ self::ACTION_RELEASE ] = \__( 'PAYUNi UNi Embed 允許重新付款（已確認上一筆沒有扣款）', 'power_checkout' );
+			$actions[ self::ACTION_RELEASE ] = self::get_release_label();
 		}
 
 		return $actions;
+	}
+
+	/** @return string 後台「允許重新付款」訂單操作的名稱（訂單備註會請商家選這一項） */
+	public static function get_release_label(): string {
+		return \__( 'PAYUNi UNi Embed 允許重新付款（已確認上一筆沒有扣款）', 'power_checkout' );
 	}
 
 	/**
@@ -640,7 +645,7 @@ final class PayuniUniEmbedGateway extends AbstractPaymentGateway implements IPay
 	/**
 	 * 顧客要改用別的付款方式前，先確認上一筆 PAYUNi 付款（見 PendingPaymentGuard）
 	 *
-	 * 已付款會直接結算；已送出但結果未定時擋下，否則 PAYUNi 之後成功就會重複扣款。
+	 * 已付款會直接結算；已送出但結果未定時擋下（有等待上限，見 AttemptManager），否則 PAYUNi 之後成功就會重複扣款。
 	 * 只開過付款畫面、沒有送出的不擋，但該畫面會作廢。
 	 *
 	 * @param string    $message 其他付款方式的攔截原因
@@ -660,7 +665,11 @@ final class PayuniUniEmbedGateway extends AbstractPaymentGateway implements IPay
 		if ( $attempts->has_unresolved() ) {
 			$attempts->check();
 		}
-		return ! $order->needs_payment() || $attempts->retire_unsent() ? $message : $attempts->get_waiting_message();
+		if ( ! $order->needs_payment() || $attempts->retire_unsent() ) {
+			return $message;
+		}
+		$attempts->note_blocked();
+		return $attempts->get_switch_message();
 	}
 
 	/**

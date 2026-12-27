@@ -11,6 +11,8 @@
  *  - 等待 3D 驗證（未付款）        → 送出後 RELEASE_UNPAID 秒內等待，之後放行；舊的那筆仍持續追蹤。
  *  - 查無交易                     → 見 can_treat_as_not_created()。
  *
+ * 以上是「用 PAYUNi 重新付款」的規則。改用別家付款另有等待上限（見 switch_blocked_until()），放行後舊的那筆照樣追蹤。
+ *
  * 判定「確定沒送出過」只看兩件事，都不是推測：
  *  1. merchant_trade 只有後端會送，送之前（鎖內）一定先寫入 sent_at。沒有 sent_at 就是沒送過，不必查詢。
  *  2. 有送過但 PAYUNi 查無交易：PAYUNi 明確拒絕過，或 token 已過期一段時間（PAYUNi 不可能再受理）。
@@ -37,12 +39,12 @@ use J7\PowerCheckout\Plugin;
 /**
  * PAYUNi 站內付付款記錄管理
  *
- * @phpstan-type TAttempt array{no: string, token_id: string, token_at: int, sent_at: int, amount: int, state: string, mer_id: string, mode: string, legacy: int}
+ * @phpstan-type TAttempt array{no: string, token_id: string, token_at: int, sent_at: int, amount: int, state: string, mer_id: string, mode: string, legacy: int, last_status: string, noted: string}
  */
 final class AttemptManager {
 
-	/** @var string 訂單鎖用途 */
-	public const LOCK_SCOPE = 'payuni_uni';
+	/** @var string 訂單鎖用途（與其他金流的入帳共用同一把） */
+	public const LOCK_SCOPE = OrderLock::PAYMENT;
 
 	/** @var string 已取得 token，還沒送出授權 */
 	public const STATE_READY = 'ready';
@@ -70,6 +72,20 @@ final class AttemptManager {
 
 	/** @var int 送出授權幾秒後仍停在「未付款」（顧客沒完成 3D 驗證）就放行重新付款 */
 	public const RELEASE_UNPAID = 1800;
+
+	/**
+	 * @var int 銀行處理中（TradeStatus=8）時，送出幾秒後放行改用別家付款
+	 *
+	 * PAYUNi 沒有寫明多久會有結果：站內付授權文件（docs.payuni.com.tw/web/#/7/512）只說 60 秒沒收到銀行回應先回 UNKNOWN，
+	 * 「後續若有取得交易結果會 Notify」、「建議可於 15 分鐘後發動交易查詢」。因此採 24 小時。
+	 */
+	private const SWITCH_WAIT_PROCESSING = 86400;
+
+	/** @var string 查詢結果：已付款 */
+	private const TRADE_PAID = '1';
+
+	/** @var string 查詢結果：訂單待確認（銀行處理中） */
+	private const TRADE_PROCESSING = '8';
 
 	/** @var int 同一訂單在完成頁 / 重新付款時，幾秒內不重複查詢 */
 	private const QUERY_INTERVAL = 30;
@@ -154,8 +170,11 @@ final class AttemptManager {
 	 * @phpstan-param callable(): array{token: string, issued_at: int} $fetch_token
 	 */
 	private function start_new( callable $fetch_token ): AttemptOutcome {
+		$before = $this->current(); // 一定要在下面重讀訂單之前記下，才比對得出別的分頁這段時間送出過
 		$this->claim_token_fetch();
-		$before   = $this->current();
+		if ( $this->is_blocked() ) {
+			return AttemptOutcome::WAITING; // 剛才查詢上一筆的期間，別的分頁已經送出
+		}
 		$settings = PayuniUniEmbedSettingsDTO::instance();
 		$new      = $fetch_token();
 
@@ -165,6 +184,9 @@ final class AttemptManager {
 			function () use ( $before, $new, $settings ): AttemptOutcome {
 				if ( ! $this->order->needs_payment() ) {
 					return AttemptOutcome::SETTLED;
+				}
+				if ( $this->is_blocked() ) {
+					return AttemptOutcome::WAITING; // 不論怎麼走到這裡，只要有一筆已送出、結果未定，就不能再給新編號
 				}
 
 				$current = $this->current();
@@ -185,15 +207,17 @@ final class AttemptManager {
 				}
 
 				$attempts[] = [
-					'no'       => $trade_no,
-					'token_id' => self::token_id( $new['token'] ),
-					'token_at' => $new['issued_at'],
-					'sent_at'  => 0,
-					'amount'   => 0,
-					'state'    => self::STATE_READY,
-					'mer_id'   => $settings->merchant_id,
-					'mode'     => $settings->mode,
-					'legacy'   => 0,
+					'no'          => $trade_no,
+					'token_id'    => self::token_id( $new['token'] ),
+					'token_at'    => $new['issued_at'],
+					'sent_at'     => 0,
+					'amount'      => 0,
+					'state'       => self::STATE_READY,
+					'mer_id'      => $settings->merchant_id,
+					'mode'        => $settings->mode,
+					'legacy'      => 0,
+					'last_status' => '',
+					'noted'       => '',
 				];
 				$this->meta_keys->start_attempt( $trade_no, $new['token'], $attempts );
 				return AttemptOutcome::READY;
@@ -307,14 +331,14 @@ final class AttemptManager {
 	/**
 	 * 顧客改用別的付款方式：還沒送出的付款畫面作廢，之後在舊分頁按付款也不會送出
 	 *
-	 * @return bool false = 有已送出、結果未定的付款，不可改用別的付款方式
+	 * @return bool false = 有已送出、結果未定的付款，而且還沒過等待上限，不可改用別的付款方式
 	 */
 	public function retire_unsent(): bool {
 		return OrderLock::run(
 			$this->order,
 			self::LOCK_SCOPE,
 			function (): bool {
-				if ( $this->is_blocked() ) {
+				if ( $this->switch_blocked_until() > \time() ) {
 					return false;
 				}
 				$current = $this->current();
@@ -346,14 +370,137 @@ final class AttemptManager {
 		return \__( '正在向 PAYUNi 確認上一次付款的結果，請勿重複付款，請稍候幾分鐘後重新整理本頁。若您剛才沒有完成銀行驗證，約 30 分鐘後重新整理本頁即可再次付款。', 'power_checkout' );
 	}
 
+	/**
+	 * 改用別家付款被擋下時，給顧客看的原因
+	 *
+	 * @return string
+	 */
+	public function get_switch_message(): string {
+		$until = $this->switch_blocked_until();
+		if ( \PHP_INT_MAX === $until ) {
+			return \__( '已向 PAYUNi 查到上一次的付款，正在確認入帳，請勿重複付款。若稍後仍未更新，請聯絡商店。', 'power_checkout' );
+		}
+		if ( self::STATE_REJECTED === ( $this->current()['state'] ?? '' ) ) {
+			return $this->get_waiting_message();
+		}
+		return \sprintf(
+			/* translators: %s: 時間 */
+			\__( '正在向 PAYUNi 確認上一次付款的結果，請勿重複付款，請稍候幾分鐘再試。若一直沒有結果，%s 起可以改用其他付款方式。', 'power_checkout' ),
+			self::format_time( $until )
+		);
+	}
+
+	/**
+	 * 在訂單備註告訴商家：哪一筆付款沒有結果、顧客現在能不能付款、何時放行、怎麼手動放行
+	 *
+	 * 同一筆付款同一種情況只留一次。
+	 *
+	 * @return void
+	 */
+	public function note_blocked(): void {
+		OrderLock::run(
+			$this->order,
+			self::LOCK_SCOPE,
+			function (): void {
+				$attempts = $this->meta_keys->get_attempts();
+				foreach ( $attempts as $index => $attempt ) {
+					if ( ! self::is_blocking( $attempt ) ) {
+						continue;
+					}
+					$until = self::blocks_switch_until( $attempt );
+					$noted = $until > \time() ? (string) $until : 'expired';
+					if ( $attempt['noted'] === $noted ) {
+						continue;
+					}
+					$attempts[ $index ]['noted'] = $noted;
+					$this->meta_keys->update_attempts( $attempts );
+					$this->order->add_order_note( self::get_blocked_note( $attempt, $until ) );
+				}
+			}
+		);
+	}
+
+	/**
+	 * @param array<string, mixed> $attempt 付款記錄
+	 * @param int                  $until   改用別家付款的放行時間
+	 * @return string 備註文字
+	 * @phpstan-param TAttempt $attempt
+	 */
+	private static function get_blocked_note( array $attempt, int $until ): string {
+		if ( \PHP_INT_MAX === $until ) {
+			/* translators: 1: 商店訂單編號 2: 訂單動作名稱 */
+			$text = \__( '⚠️ PAYUNi 站內付：查到上一筆付款（商店訂單編號 %1$s）已付款，但還沒入帳。為避免重複扣款，這張訂單目前所有付款方式都暫停，不會自動放行。請到 PAYUNi 後台確認這筆交易；要讓顧客再付一次時，在「訂單動作」選擇「%2$s」。', 'power_checkout' );
+		} elseif ( $until > \time() ) {
+			/* translators: 1: 商店訂單編號 2: 訂單動作名稱 3: 時間 */
+			$text = \__( '⚠️ PAYUNi 站內付：上一筆付款（商店訂單編號 %1$s）還沒有結果。為避免重複扣款，這張訂單目前所有付款方式都暫停，%3$s 起自動開放改用其他付款方式。請到 PAYUNi 後台查詢這筆交易；確認沒有扣款後，在「訂單動作」選擇「%2$s」可立即放行。', 'power_checkout' );
+		} else {
+			/* translators: 1: 商店訂單編號 2: 訂單動作名稱 */
+			$text = \__( '⚠️ PAYUNi 站內付：多次查詢仍無法確認上一筆付款（商店訂單編號 %1$s）的結果。顧客已可改用其他付款方式，但還不能用 PAYUNi 重新付款。請到 PAYUNi 後台查詢這筆交易；確認沒有扣款後，在「訂單動作」選擇「%2$s」即可開放。這筆之後若付款成功，會自動入帳或在這裡提醒重複付款。', 'power_checkout' );
+		}
+		$note = \sprintf( $text, $attempt['no'], PayuniUniEmbedGateway::get_release_label(), self::format_time( $until ) );
+		return self::is_current_shop( $attempt )
+		? $note
+		: $note . \__( '（這筆是用另一組商店設定送出的，用目前的設定查不到結果。）', 'power_checkout' );
+	}
+
+	/**
+	 * @param int $time 時間戳記
+	 * @return string 站台時區的日期時間
+	 */
+	private static function format_time( int $time ): string {
+		return \PHP_INT_MAX === $time ? '' : (string) \wp_date( 'Y-m-d H:i', $time );
+	}
+
 	/** @return bool 是否還有結果未定的付款（含已放行但仍需追蹤的） */
 	public function has_unresolved(): bool {
 		return [] !== $this->filter( [ self::STATE_SENT, self::STATE_REJECTED, self::STATE_RELEASED ] );
 	}
 
-	/** @return bool 是否有付款擋住重新付款 */
+	/** @return bool 是否有付款擋住「用 PAYUNi 重新付款」（沒有時間上限，查到結果或商家放行才解除） */
 	public function is_blocked(): bool {
 		return [] !== $this->filter( [ self::STATE_SENT, self::STATE_REJECTED ] );
+	}
+
+	/** @return bool 最近送出的付款是否早就該有結果（正常情況下，這時已經結案或放行） */
+	public function is_overdue(): bool {
+		$blocking = $this->filter( [ self::STATE_SENT, self::STATE_REJECTED ] );
+		return [] !== $blocking && \time() - \max( \array_column( $blocking, 'sent_at' ) ) >= self::RELEASE_UNPAID;
+	}
+
+	/**
+	 * 改用別家付款要擋到什麼時候
+	 *
+	 * @return int 時間戳記；已過或 0 = 不擋；PHP_INT_MAX = 已查到付款，不自動放行
+	 */
+	private function switch_blocked_until(): int {
+		$until = \array_map( [ self::class, 'blocks_switch_until' ], $this->filter( [ self::STATE_SENT, self::STATE_REJECTED ] ) );
+		return [] === $until ? 0 : \max( $until );
+	}
+
+	/**
+	 * 單筆付款擋住「改用別家付款」到什麼時候
+	 *
+	 * 查詢失敗、換過商店設定、還沒查到結果：送出後 30 分鐘。最後一次查到銀行處理中：24 小時。已付款：不自動放行。
+	 *
+	 * @param array<string, mixed> $attempt 付款記錄
+	 * @return int 時間戳記
+	 * @phpstan-param TAttempt $attempt
+	 */
+	private static function blocks_switch_until( array $attempt ): int {
+		return match ( $attempt['last_status'] ) {
+			self::TRADE_PAID       => \PHP_INT_MAX,
+			self::TRADE_PROCESSING => $attempt['sent_at'] + self::SWITCH_WAIT_PROCESSING,
+			default                => $attempt['sent_at'] + self::RELEASE_UNPAID,
+		};
+	}
+
+	/**
+	 * @param array<string, mixed> $attempt 付款記錄
+	 * @return bool 已送出、結果未定，而且還沒放行
+	 * @phpstan-param TAttempt $attempt
+	 */
+	private static function is_blocking( array $attempt ): bool {
+		return \in_array( $attempt['state'], [ self::STATE_SENT, self::STATE_REJECTED ], true );
 	}
 
 	// endregion
@@ -427,8 +574,9 @@ final class AttemptManager {
 			$status = self::TRADE_NOT_FOUND;
 		}
 
+		$this->record_status( $attempt['no'], $status );
 		switch ( $status ) {
-			case '1': // 已付款
+			case self::TRADE_PAID:
 				if ( 'A' === self::str( $trade ?? [], 'DataSource' ) ) {
 					$this->settle( $trade ?? [] );
 				}
@@ -450,9 +598,23 @@ final class AttemptManager {
 					$this->transition( $attempt['no'], [ self::STATE_SENT, self::STATE_REJECTED, self::STATE_RELEASED ], self::STATE_CLOSED );
 				}
 				return;
-			default: // 8=訂單待確認，或沒看過的狀態 → 等待
+			default: // TRADE_PROCESSING，或沒看過的狀態 → 等待
 				return;
 		}
+	}
+
+	/**
+	 * 記下最後一次查到的狀態（決定改用別家付款要等多久）
+	 *
+	 * @param string $trade_no MerTradeNo
+	 * @param string $status   TradeStatus 或 TRADE_NOT_FOUND
+	 * @return void
+	 */
+	private function record_status( string $trade_no, string $status ): void {
+		if ( $status === ( $this->find( $trade_no )['last_status'] ?? '' ) ) {
+			return;
+		}
+		$this->update( $trade_no, [], [ 'last_status' => $status ] );
 	}
 
 	/**
@@ -589,14 +751,26 @@ final class AttemptManager {
 	 * @return bool 是否有改變
 	 */
 	private function transition( string $trade_no, array $from, string $to ): bool {
+		return $this->update( $trade_no, $from, [ 'state' => $to ] );
+	}
+
+	/**
+	 * 鎖內更新某筆記錄
+	 *
+	 * @param string                                      $trade_no MerTradeNo
+	 * @param array<int, string>                          $from     允許的原狀態；空陣列 = 不限
+	 * @param array{state?: string, last_status?: string} $changes  要更新的欄位
+	 * @return bool 是否有更新
+	 */
+	private function update( string $trade_no, array $from, array $changes ): bool {
 		return OrderLock::run(
 			$this->order,
 			self::LOCK_SCOPE,
-			function () use ( $trade_no, $from, $to ): bool {
+			function () use ( $trade_no, $from, $changes ): bool {
 				$attempts = $this->meta_keys->get_attempts();
 				foreach ( $attempts as $index => $attempt ) {
-					if ( $attempt['no'] === $trade_no && \in_array( $attempt['state'], $from, true ) ) {
-						$attempts[ $index ]['state'] = $to;
+					if ( $attempt['no'] === $trade_no && ( [] === $from || \in_array( $attempt['state'], $from, true ) ) ) {
+						$attempts[ $index ] = [ ...$attempt, ...$changes ];
 						$this->meta_keys->update_attempts( $attempts );
 						return true;
 					}
@@ -636,18 +810,21 @@ final class AttemptManager {
 			$token,
 			[
 				[
-					'no'       => $trade_no,
-					'token_id' => self::token_id( $token ),
-					'token_at' => $token_at,
-					'sent_at'  => $token_at,
-					'amount'   => 0,
-					'state'    => self::STATE_SENT,
-					'mer_id'   => '',
-					'mode'     => '',
-					'legacy'   => 1,
+					'no'          => $trade_no,
+					'token_id'    => self::token_id( $token ),
+					'token_at'    => $token_at,
+					'sent_at'     => $token_at,
+					'amount'      => 0,
+					'state'       => self::STATE_SENT,
+					'mer_id'      => '',
+					'mode'        => '',
+					'legacy'      => 1,
+					'last_status' => '',
+					'noted'       => '',
 				],
 			]
 		);
+		ReconcileJob::schedule( $this->order ); // 舊版沒有背景對帳，補排才會繼續追蹤並提醒商家
 		return true;
 	}
 

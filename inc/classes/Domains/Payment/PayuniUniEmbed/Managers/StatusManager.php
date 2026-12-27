@@ -158,7 +158,8 @@ final class StatusManager {
 				return;
 			}
 			$trade_no = (string) ( $this->inner_payload['TradeNo'] ?? '' );
-			if ( '' !== $trade_no && ! ( new PayuniUniEmbedMetaKeys( $this->order ) )->mark_trade_noted( $trade_no ) ) {
+			// 記成另一個鍵：商家改好訂單金額後，這筆仍要能入帳（見 can_settle）
+			if ( '' !== $trade_no && ! ( new PayuniUniEmbedMetaKeys( $this->order ) )->mark_trade_noted( "amount:{$trade_no}" ) ) {
 				return; // 背景對帳會重複查到同一筆，備註只留一次
 			}
 			$this->order->add_order_note(
@@ -243,19 +244,24 @@ final class StatusManager {
 		return $this->order->has_status( [ ...\array_values( (array) $statuses ), 'checkout-draft' ] );
 	}
 
-	/** @return bool 訂單是否已有收款紀錄 */
+	/** @return bool 訂單是否已有收款紀錄（綠界站內付入帳時不寫交易編號，虛擬商品訂單也沒有付款日期，所以處理中 / 已完成也算；貨到付款除外） */
 	private function has_collected(): bool {
-		return null !== $this->order->get_date_paid() || '' !== (string) $this->order->get_transaction_id();
+		return ( $this->order->is_paid() && self::COD !== $this->order->get_payment_method() )
+		|| null !== $this->order->get_date_paid() || '' !== (string) $this->order->get_transaction_id();
 	}
 
 	/**
 	 * 這筆成功付款能不能拿來結算訂單
 	 *
-	 * 顧客現在就能付款的狀態一律可以。保留或自訂狀態（例：出貨中）要看有沒有收過款：收過就是另一筆付款。
+	 * 已請商家退款的那一筆不行：商家退款後把訂單改回待付款，PAYUNi 再重送通知時不能又入帳。
+	 * 其餘情況，顧客現在就能付款的狀態一律可以。保留或自訂狀態（例：出貨中）要看有沒有收過款：收過就是另一筆付款。
 	 *
 	 * @return bool
 	 */
 	private function can_settle(): bool {
+		if ( ( new PayuniUniEmbedMetaKeys( $this->order ) )->is_trade_noted( (string) ( $this->inner_payload['TradeNo'] ?? '' ) ) ) {
+			return false;
+		}
 		if ( $this->order->is_paid() || $this->order->has_status( [ OrderStatus::COMPLETED->value, OrderStatus::REFUNDED->value, OrderStatus::CANCELLED->value ] ) ) {
 			return false;
 		}

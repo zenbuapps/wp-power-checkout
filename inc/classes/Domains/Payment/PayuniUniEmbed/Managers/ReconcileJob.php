@@ -12,6 +12,7 @@ use J7\PowerCheckout\Plugin;
  *
  * NotifyURL 沒收到、顧客也沒回到完成頁時，仍能查到付款結果並結算。
  * 訂單已取消或已用別的方式付款時也會查：這時收到的款項要留備註請商家退款。
+ * 查 3 天：銀行處理中最多擋 24 小時就會放行改用別家付款，放行後仍要能發現舊的那筆成功了。
  */
 final class ReconcileJob {
 
@@ -21,8 +22,8 @@ final class ReconcileJob {
 	/** @var string Action Scheduler group */
 	public const GROUP = 'power_checkout';
 
-	/** @var array<int, int> 每次查詢前的等待秒數（送出後約 5、15、35、65、125、305 分鐘） */
-	public const DELAYS = [ 300, 600, 1200, 1800, 3600, 10800 ];
+	/** @var array<int, int> 每次查詢前的等待秒數（送出後約 5、15、35、65、125、305 分鐘，之後約 17、25、49、73 小時） */
+	public const DELAYS = [ 300, 600, 1200, 1800, 3600, 10800, 43200, 28800, 86400, 86400 ];
 
 	/** @var int 延遲下限秒數 */
 	private const MIN_DELAY = 60;
@@ -87,8 +88,8 @@ final class ReconcileJob {
 				self::cancel( $order->get_id() );
 				return;
 			}
-			if ( $is_last && $attempts->is_blocked() ) {
-				$order->add_order_note( \__( '⚠️ PAYUNi 站內付：多次查詢後仍無法確認上一次付款的結果，顧客暫時不能用 PAYUNi 重新付款。請到 PAYUNi 後台查詢這筆交易；確認沒有扣款後，可在「訂單動作」選擇「PAYUNi UNi Embed 允許重新付款」。', 'power_checkout' ) );
+			if ( $attempts->is_overdue() ) {
+				$attempts->note_blocked();
 			}
 		} catch ( \Throwable $e ) {
 			Plugin::logger(
