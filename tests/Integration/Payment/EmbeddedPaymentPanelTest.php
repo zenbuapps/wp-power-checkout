@@ -152,6 +152,7 @@ final class EmbeddedPaymentPanelTest extends TestCase {
 					],
 				]
 			);
+			EcpgGateway::delete_ecpg_token( $order ); // 取號成功時會清掉 Token
 		} else {
 			$this->mock_paynow_intent( 'pending_review', self::provide_paynow_codes()['ATM'][0] );
 		}
