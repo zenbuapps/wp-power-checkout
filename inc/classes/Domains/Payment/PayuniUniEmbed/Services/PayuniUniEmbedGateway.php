@@ -278,7 +278,7 @@ final class PayuniUniEmbedGateway extends AbstractPaymentGateway implements IPay
 					'sdk_token' => $sdk_token,
 					'order_id'  => (string) $order->get_id(),
 					'order_key' => $order->get_order_key(),
-					'panel'     => EmbeddedPaymentPanel::get_texts( $order ),
+					'panel'     => EmbeddedPaymentPanel::get_texts(),
 				]
 			)
 		);
