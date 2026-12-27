@@ -76,6 +76,13 @@ final class ProviderRegister {
 			);
 		}
 
+		// 綠界站內付 ReturnURL + ATM / 超商取號 —— 無條件註冊（gateway 停用後，已取號的訂單仍會收到繳費通知）。
+		Ecpg\Http\EcpgCallback::register_hooks();
+		Ecpg\Managers\OfflinePaymentManager::register_hooks();
+		// 上一筆綠界站內付結果未定時，擋下改用別家付款
+		Shared\Services\PendingPaymentWindow::register_hooks();
+		\add_filter( Shared\Services\PendingPaymentGuard::FILTER, [ Ecpg\Managers\PendingManager::class, 'get_pending_message' ], 10, 3 );
+
 		// 黑貓PAY APN 端點 + Action Scheduler 補單 hook + block 結帳整合 —— 無條件註冊（同 PayNow：server-to-server
 		// 通知端點須恆常可達，gateway 停用期間在途訂單仍須能補單；入帳一律以平台查詢為準；block 整合由 GatewayUtils 守衛，未啟用時 no-op）。
 		TcatPay\Http\TcatPayCallback::register_hooks();

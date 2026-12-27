@@ -11,6 +11,7 @@ import HelpNote from '@/components/HelpNote.vue'
 import TrimmedInput from '@/components/TrimmedInput.vue'
 import { env } from '@/index'
 import {
+	OFFLINE_PAYMENT_METHODS,
 	PAYMENT_METHODS,
 	TFormData,
 } from '@/pages/Payments/EcpayEcpg/Shared/types'
@@ -50,6 +51,7 @@ const form = reactive<TFormData>({
 
 	// --- 付款方式 --- //
 	allowedPayments: [],
+	offlinePayments: [],
 })
 
 watch(
@@ -284,6 +286,19 @@ const rules = reactive<FormRules<TFormData>>({
 					v-bind="paymentMethod"
 				/>
 			</el-checkbox-group>
+		</el-form-item>
+
+		<el-form-item prop="offlinePayments" label="ATM／超商繳費">
+			<el-checkbox-group v-model="form.offlinePayments">
+				<Checkbox
+					v-for="paymentMethod in OFFLINE_PAYMENT_METHODS"
+					:key="paymentMethod.value"
+					v-bind="paymentMethod"
+				/>
+			</el-checkbox-group>
+			<div class="text-xs leading-5 text-gray-500">
+				勾選後，顧客在付款畫面除了信用卡，還能選擇這些方式。取得號碼後訂單維持待付款，繳費後才會變成處理中；退款須到綠界廠商後台處理。金額超出綠界上下限時，該方式不會顯示。建議一併修改上方「描述」，讓顧客在結帳時就知道可以這樣付款。
+			</div>
 		</el-form-item>
 
 		<el-form-item class="[&_.el-form-item\_\_content]:justify-center">

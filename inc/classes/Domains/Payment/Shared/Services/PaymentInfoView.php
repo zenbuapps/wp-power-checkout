@@ -12,9 +12,10 @@ use J7\PowerCheckout\Domains\Payment\Payuni\Services\PayuniUppGateway;
 use J7\PowerCheckout\Domains\Payment\Shared\DTOs\PaymentInfoDTO;
 use J7\PowerCheckout\Domains\Payment\Shared\Helpers\PaymentInfoResolver;
 use J7\PowerCheckout\Plugin;
+use J7\WpUtils\Classes\WP;
 
 /**
- * 訂單完成頁「繳費資訊」區塊（綠界 / 藍新 / PAYUNi 共用）與「複製」按鈕資源
+ * 訂單完成頁與後台訂單的「繳費資訊」區塊（綠界 / 藍新 / PAYUNi 共用）與「複製」按鈕資源
  *
  * 「複製」按鈕輸出時帶 hidden，由 payment-info-copy.js 載入後才顯示：沒有 JS 時不會留下按了沒反應的按鈕。
  */
@@ -74,11 +75,15 @@ final class PaymentInfoView {
 	 */
 	public static function render_pending_notice( \WC_Order $order ): void {
 		$payment_info = PaymentInfoResolver::from_order( $order );
+		$expire_at    = $payment_info?->get_expire_timestamp();
+		$is_expired   = null !== $expire_at && $expire_at < \time();
 		if ( $payment_info ) {
 			echo self::get_html( // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- 內容已逐欄 escape
 				$payment_info,
 				'pc-embedded-payment-info',
-				\__( '請於繳費期限內完成付款，付款完成後訂單會自動更新。', 'power_checkout' )
+				$is_expired
+					? \__( '繳費期限已過，請勿再使用以下資訊繳費。若已在期限內繳費，付款確認後訂單會自動更新，請勿重複付款。', 'power_checkout' )
+					: \__( '請於繳費期限內完成付款，付款完成後訂單會自動更新。', 'power_checkout' )
 			);
 		}
 
@@ -121,6 +126,36 @@ final class PaymentInfoView {
 			\esc_html__( '繳費資訊', 'power_checkout' ),
 			\esc_html( $description ),
 			$items
+		);
+	}
+
+	/**
+	 * [Admin] 訂單編輯頁「繳費資訊」HTML（欄位名稱與訂單完成頁相同，不輸出金流原始代號）
+	 *
+	 * @param \WC_Order $order 已存有取號資訊的訂單
+	 * @param string    $title 區塊標題
+	 * @return string HTML
+	 */
+	public static function get_admin_html( \WC_Order $order, string $title ): string {
+		$info = PaymentInfoResolver::from_order( $order );
+		if ( null === $info ) {
+			// 舊訂單或通知缺欄位：訂單上沒有任何帳號 / 代碼 / 條碼
+			return \sprintf(
+				'<p><strong>%1$s</strong></p><p>%2$s</p>',
+				\esc_html( $title ),
+				\esc_html__( '訂單上沒有轉帳帳號或繳費代碼，請到金流後台查詢。', 'power_checkout' )
+			);
+		}
+
+		$rows = [];
+		foreach ( $info->get_rows() as $row ) {
+			$rows[ \esc_html( $row['label'] ) ] = \esc_html( $row['value'] );
+		}
+
+		// 外框 class 供 Bootstrap::custom_css() 調整欄寬，不影響其他 array_to_html 表格
+		return \sprintf(
+			'<div class="pc-admin-payment-info">%s</div>',
+			WP::array_to_html( $rows, [ 'title' => \esc_html( $title ) ] )
 		);
 	}
 

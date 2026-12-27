@@ -75,7 +75,7 @@ final class PaymentInfoResolver {
 	}
 
 	/**
-	 * 綠界站內付 2.0 幕後取號（與 AIO 同一個 meta key，但號碼與期限分別放在 ATMInfo / CVSInfo / BarcodeInfo 內）
+	 * 綠界站內付 2.0 取號（與 AIO 同一個 meta key，但號碼與期限分別放在 ATMInfo / CVSInfo / BarcodeInfo 內）
 	 *
 	 * 顧客重新付款改刷卡時舊的取號資訊仍留在訂單上，目前不是取號型付款就視為沒有繳費資訊。
 	 *
