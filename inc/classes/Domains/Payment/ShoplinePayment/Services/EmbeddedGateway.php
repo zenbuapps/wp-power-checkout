@@ -14,6 +14,7 @@ use J7\PowerCheckout\Domains\Payment\Shared\Exceptions\DispatchException;
 use J7\PowerCheckout\Domains\Payment\Shared\Helpers\EmbeddedPaymentPanel;
 use J7\PowerCheckout\Domains\Payment\Shared\Helpers\BlocksIntegration;
 use J7\PowerCheckout\Domains\Payment\Shared\Helpers\MetaKeys;
+use J7\PowerCheckout\Domains\Payment\Shared\Helpers\OrderLock;
 use J7\PowerCheckout\Domains\Payment\Shared\Interfaces\IEmbeddedPaymentProvider;
 use J7\PowerCheckout\Domains\Payment\Shared\Interfaces\IGateway;
 use J7\PowerCheckout\Domains\Payment\Shared\Utils\GatewayUtils;
@@ -28,6 +29,8 @@ use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Managers\SlpReconcileJob;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Shared\Abstracts\PaymentGateway;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Shared\Enums\ErrorCode as SlpErrorCode;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Shared\Enums\ResponseStatus;
+use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Shared\Exceptions\RequestException;
+use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Shared\Helpers\EmbeddedAttempt;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Shared\Helpers\EmbeddedReference;
 use J7\PowerCheckout\Domains\Settings\Services\SettingTabService;
 use J7\PowerCheckout\Plugin;
@@ -69,8 +72,11 @@ final class EmbeddedGateway extends PaymentGateway implements IGateway, IEmbedde
 	/** @var string confirm 防雙擊鎖 transient 前綴 */
 	public const LOCK_PREFIX = 'pc_slp_emb_lock_';
 
-	/** @var int confirm 鎖秒數 */
+	/** @var int 交易建立後，多久內不可再送出（秒） */
 	private const LOCK_TTL = 30;
+
+	/** @var int 建立交易期間的鎖秒數，須大於 Requester 的請求逾時（60 秒），否則請求還沒結束就能再送一次 */
+	private const SENDING_LOCK_TTL = 90;
 
 	/** @var int paySession 長度上限（bytes） */
 	public const MAX_PAY_SESSION_BYTES = 10240;
@@ -176,7 +182,7 @@ final class EmbeddedGateway extends PaymentGateway implements IGateway, IEmbedde
 				'sdk_url'               => self::SDK_URL,
 				'container_id'          => self::CONTAINER_ID,
 				'order_received_url'    => $this->get_return_url( $fresh ),
-				'awaiting_confirmation' => self::is_awaiting( $last_payment ) ? 'yes' : 'no',
+				'awaiting_confirmation' => self::is_awaiting( $fresh, $last_payment ) ? 'yes' : 'no',
 				'panel'                 => EmbeddedPaymentPanel::get_texts(),
 			]
 		);
@@ -186,12 +192,16 @@ final class EmbeddedGateway extends PaymentGateway implements IGateway, IEmbedde
 	 * 兩段式 dispatch（由 PaymentDispatchApiService 呼叫；REST 層已驗 order_key / gateway / needs_payment）
 	 *
 	 * @param \WC_Order            $order   訂單
-	 * @param array<string, mixed> $payload 前端參數（無 pay_session → init；有 → confirm）
+	 * @param array<string, mixed> $payload 前端參數（無 pay_session → init；有 → confirm；action=check → 查詢這次付款的結果）
 	 * @return array<string, mixed>
 	 * @throws DispatchException 參數錯誤（400）/ 重複送出（409）
-	 * @throws \Throwable 憑證未設定、SLP API 失敗、無 nextAction（REST 層回 500 通用訊息）
+	 * @throws \Throwable 憑證未設定等（REST 層回 500 通用訊息）
 	 */
 	public function dispatch( \WC_Order $order, array $payload ): array {
+		if ( 'check' === ( $payload['action'] ?? '' ) ) {
+			return $this->dispatch_check( $order );
+		}
+
 		if ( ! \array_key_exists( 'pay_session', $payload ) ) {
 			return $this->dispatch_init( $order );
 		}
@@ -235,14 +245,39 @@ final class EmbeddedGateway extends PaymentGateway implements IGateway, IEmbedde
 	}
 
 	/**
+	 * Check 階段：付款元件回報錯誤時，向 SLP 確認這次付款實際的結果（元件的錯誤不代表沒有扣款，例：網路中斷）
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @return array<string, mixed> state：done=訂單已不需付款、failed=明確失敗、unpaid=還沒扣款、waiting=結果未定
+	 */
+	private function dispatch_check( \WC_Order $order ): array {
+		$status = $this->query_previous( $order );
+		$state  = match ( true ) {
+			! $order->needs_payment()                    => 'done',
+			EmbeddedAttempt::is_failed_status( $status )  => 'failed',
+			EmbeddedAttempt::is_payable_status( $status ) => 'unpaid',
+			default                                      => 'waiting',
+		};
+		if ( \in_array( $state, [ 'failed', 'unpaid' ], true ) ) {
+			\delete_transient( self::LOCK_PREFIX . $order->get_id() ); // 已知沒有扣款，不必等鎖過期
+		}
+
+		return [
+			'mode'     => PaymentMode::CLIENT_SDK->value,
+			'provider' => self::ID,
+			'phase'    => 'check',
+			'state'    => $state,
+		];
+	}
+
+	/**
 	 * Confirm 階段：以 paySession 建立付款交易，回 nextAction（原樣 JSON 字串）
 	 *
 	 * @param \WC_Order $order       訂單
 	 * @param mixed     $pay_session SDK paySession（前端送來，未驗證）
 	 * @return array<string, mixed>
-	 * @throws DispatchException 參數錯誤（400）/ 已付款或重複送出 / SLP 重複下單（409）
-	 * @throws \RuntimeException 回應無 nextAction（建單失敗）
-	 * @throws \Throwable SLP API 失敗（原例外重新拋出）
+	 * @throws DispatchException 參數錯誤（400）/ 已付款或重複送出 / 上一筆結果未定（409）/ SLP 拒絕或沒有明確結果（424）
+	 * @throws RequestException 只在內部使用，會轉成 DispatchException
 	 */
 	private function dispatch_confirm( \WC_Order $order, mixed $pay_session ): array {
 		if ( ! \is_string( $pay_session ) || '' === \trim( $pay_session ) || \strlen( $pay_session ) > self::MAX_PAY_SESSION_BYTES ) {
@@ -253,66 +288,35 @@ final class EmbeddedGateway extends PaymentGateway implements IGateway, IEmbedde
 			);
 		}
 
-		// 已付款 / 無需付款的訂單不可再建交易（REST 層已擋；此處為 gateway 層防線，防過期分頁重複扣款）
-		if ( ! $order->needs_payment() ) {
-			throw new DispatchException(
-				ErrorCode::CONFLICT,
-				\__( '訂單已付款或無需付款', 'power_checkout' ),
-				409
-			);
-		}
-
-		$lock_key = self::LOCK_PREFIX . $order->get_id();
-		if ( \get_transient( $lock_key ) ) {
-			throw new DispatchException(
-				ErrorCode::CONFLICT,
-				\__( '付款處理中，請勿重複送出', 'power_checkout' ),
-				409
-			);
-		}
-		\set_transient( $lock_key, 1, self::LOCK_TTL );
+		$this->assert_not_locked( $order );
+		$this->assert_previous_resolved( $order );
 
 		$this->record_exception_to_order_note( $order );
+		[ $reference, $is_reused ] = $this->claim( $order );
 		try {
-			// 每次嘗試唯一 referenceOrderId（SLP 拒絕重複單號 1001），送出前先寫入歷史 meta
-			$reference = EmbeddedReference::next( $order );
-			$result    = ( new ApiClient( $this, $order ) )->create_sdk_payment(
-				CreateSdkPaymentDTO::create( $order, $pay_session, $this->get_return_url( $order ), $reference )
-			);
-		} catch ( \Throwable $e ) {
-			\delete_transient( $lock_key );
-			$order->add_order_note( "❌ {$this->method_title} 建立交易失敗：{$e->getMessage()}" );
-			if ( self::is_duplicate_order_error( $e ) ) {
-				throw new DispatchException(
-					ErrorCode::CONFLICT,
-					\__( '此訂單的付款交易已存在，請重新整理頁面後再試；若仍無法付款請聯繫商家', 'power_checkout' ),
-					409
-				);
+			try {
+				$result = $this->create_trade( $order, $pay_session, $reference );
+			} catch ( RequestException $e ) {
+				if ( ! self::is_duplicate_order_error( $e ) || ! $is_reused ) {
+					throw $e;
+				}
+				// 沿用的編號對方已建立過交易，但 nextAction 沒收到、無法接續。扣款由瀏覽器 pay( nextAction ) 發起，那一筆不會扣款，改用新編號
+				$order->add_order_note( "{$this->method_title} 上一次的交易其實已建立但沒有付款（referenceOrderId: {$reference}），改用新編號重新建立" );
+				$reference = EmbeddedReference::next( $order );
+				EmbeddedAttempt::save( $order, $reference );
+				$result = $this->create_trade( $order, $pay_session, $reference );
 			}
-			throw $e;
+		} catch ( \Throwable $e ) {
+			$this->fail_create( $order, $e );
 		}
 
 		// 官方：沒有 nextAction 代表建單失敗，不可呼叫 pay()
 		if ( null === $result['next_action'] ) {
-			\delete_transient( $lock_key );
-			$order->add_order_note(
-				\sprintf(
-					'❌ %1$s 建立交易失敗：回應無 nextAction（tradeOrderId: %2$s，狀態: %3$s）%4$s',
-					$this->method_title,
-					$result['trade_order_id'],
-					$result['status'],
-					'' !== $result['payment_msg'] ? "<br>{$result['payment_msg']}" : ''
-				)
-			);
-			throw new \RuntimeException( 'SLP trade/payment/create 回應無 nextAction' );
+			$this->fail_without_next_action( $order, $reference, $result );
 		}
 
-		if ( '' !== $result['trade_order_id'] ) {
-			// 建立後即寫入，供 webhook / order-received 主動查詢找單（伺服器端值，非前端帶入）
-			( new MetaKeys( $order ) )->update_payment_identity( $result['trade_order_id'] );
-			SlpReconcileJob::schedule( $order, $result['trade_order_id'] );
-			$order->add_order_note( "{$this->method_title} 交易已建立，等待顧客完成付款（tradeOrderId: {$result['trade_order_id']}）" );
-		}
+		\set_transient( self::LOCK_PREFIX . $order->get_id(), 1, self::LOCK_TTL );
+		$this->record_trade( $order, $reference, $result['trade_order_id'] );
 
 		return [
 			'mode'        => PaymentMode::CLIENT_SDK->value,
@@ -320,6 +324,204 @@ final class EmbeddedGateway extends PaymentGateway implements IGateway, IEmbedde
 			'phase'       => 'confirm',
 			'next_action' => $result['next_action'],
 		];
+	}
+
+	/**
+	 * @param \WC_Order $order       訂單
+	 * @param string    $pay_session SDK paySession
+	 * @param string    $reference   referenceOrderId
+	 * @return array{trade_order_id: string, status: string, next_action: string|null, payment_msg: string}
+	 * @throws RequestException 請求失敗
+	 */
+	private function create_trade( \WC_Order $order, string $pay_session, string $reference ): array {
+		return ( new ApiClient( $this, $order ) )->create_sdk_payment(
+			CreateSdkPaymentDTO::create( $order, $pay_session, $this->get_return_url( $order ), $reference )
+		);
+	}
+
+	/**
+	 * 取得送出權並決定這次的 referenceOrderId（鎖內完成，兩個分頁同時按只有一個能送）
+	 *
+	 * SLP 拒絕重複單號（1001），所以每次付款都用新編號；只有上一次建立交易沒有收到明確結果時沿用原編號，
+	 * 避免對方其實已建立、又多出一筆交易。
+	 *
+	 * @param \WC_Order $order 訂單（就地更新為最新內容）
+	 * @return array{string, bool} referenceOrderId、是否沿用上一次的編號
+	 * @throws DispatchException 已付款或重複送出（409）
+	 */
+	private function claim( \WC_Order $order ): array {
+		return OrderLock::run(
+			$order,
+			OrderLock::PAYMENT,
+			function () use ( $order ): array {
+				$this->assert_not_locked( $order );
+				// 已付款 / 無需付款的訂單不可再建交易（REST 層已擋；此處為 gateway 層防線，防過期分頁重複扣款）
+				self::assert_payable( $order );
+				\set_transient( self::LOCK_PREFIX . $order->get_id(), 1, self::SENDING_LOCK_TTL );
+
+				$attempt   = EmbeddedAttempt::from_order( $order );
+				$is_reused = $attempt->is_create_unknown();
+				$reference = $is_reused ? $attempt->reference : EmbeddedReference::next( $order );
+				EmbeddedAttempt::save( $order, $reference );
+				return [ $reference, $is_reused ];
+			}
+		);
+	}
+
+	/**
+	 * 上一筆交易還沒有明確結果時不可再建立新交易
+	 *
+	 * 查不到結果時最多擋 EmbeddedAttempt::WAIT，避免把顧客卡住；已知處理中則等到有結果為止。
+	 *
+	 * @param \WC_Order $order 訂單（就地更新為最新內容）
+	 * @return void
+	 * @throws DispatchException 已付款或結果未定（409）
+	 */
+	private function assert_previous_resolved( \WC_Order $order ): void {
+		self::assert_payable( $order );
+		$trade   = ( new MetaKeys( $order ) )->get_payment_identity();
+		$attempt = EmbeddedAttempt::from_order( $order );
+		if ( '' === $trade || ( $trade === $attempt->trade && EmbeddedAttempt::is_failed_status( $attempt->status ) ) ) {
+			return;
+		}
+
+		$status = $this->query_previous( $order );
+		self::assert_payable( $order );
+		if ( EmbeddedAttempt::is_payable_status( $status ) || ( '' === $status && ! ( $trade === $attempt->trade && $attempt->is_recent() ) ) ) {
+			return;
+		}
+		throw new DispatchException(
+			ErrorCode::CONFLICT,
+			'' === $status
+				? \__( '正在確認上一次付款的結果，這次沒有送出。請稍候幾分鐘後重新載入本頁，請勿重複付款。若一直沒有結果，約 30 分鐘後可重新付款。', 'power_checkout' )
+				: \__( '正在確認上一次付款的結果，這次沒有送出。請稍候幾分鐘後重新載入本頁，請勿重複付款。', 'power_checkout' ),
+			409
+		);
+	}
+
+	/**
+	 * 查詢上一筆交易並認列
+	 *
+	 * @param \WC_Order $order 訂單（就地更新為最新內容）
+	 * @return string SLP 狀態；空字串 = 沒有交易或查不到結果
+	 */
+	private function query_previous( \WC_Order $order ): string {
+		$sync = new EmbeddedSyncManager( $this, $order );
+		$sync->sync( false );
+		OrderLock::reload( $order );
+		return $sync->last_payment->status ?? '';
+	}
+
+	/**
+	 * @param \WC_Order $order 訂單
+	 * @return void
+	 * @throws DispatchException 訂單已付款或無需付款（409）
+	 */
+	private static function assert_payable( \WC_Order $order ): void {
+		if ( self::ID !== $order->get_payment_method() || ! $order->needs_payment() ) {
+			throw new DispatchException( ErrorCode::CONFLICT, \__( '訂單已付款或無需付款', 'power_checkout' ), 409 );
+		}
+	}
+
+	/**
+	 * @param \WC_Order $order 訂單
+	 * @return void
+	 * @throws DispatchException 剛送出過（409）
+	 */
+	private function assert_not_locked( \WC_Order $order ): void {
+		if ( \get_transient( self::LOCK_PREFIX . $order->get_id() ) ) {
+			throw new DispatchException( ErrorCode::CONFLICT, \__( '付款處理中，請勿重複送出', 'power_checkout' ), 409 );
+		}
+	}
+
+	/**
+	 * 建立交易失敗：釋放鎖、留備註，並區分「明確拒絕」與「沒有明確結果」
+	 *
+	 * 一律回 4xx：5xx 的內容可能被 CDN 換掉，前端也把 5xx 視為結果不明。
+	 *
+	 * @param \WC_Order  $order 訂單
+	 * @param \Throwable $e     原因
+	 * @return never
+	 * @throws DispatchException 沒有明確結果（424 NETWORK）
+	 * @throws DispatchException 對方已有這個編號（409 CONFLICT）
+	 * @throws DispatchException 明確拒絕（424 PROVIDER）
+	 */
+	private function fail_create( \WC_Order $order, \Throwable $e ): never {
+		\delete_transient( self::LOCK_PREFIX . $order->get_id() );
+		if ( $e instanceof RequestException && $e->is_unknown ) {
+			$order->add_order_note( "⚠️ {$this->method_title} 建立交易時沒有收到明確結果：{$e->getMessage()}。顧客再次付款時會沿用同一個編號，不會建立第二筆交易" );
+			throw self::unknown_result();
+		}
+
+		EmbeddedAttempt::clear( $order );
+		$order->add_order_note( "❌ {$this->method_title} 建立交易失敗：{$e->getMessage()}" );
+		if ( self::is_duplicate_order_error( $e ) ) {
+			throw new DispatchException(
+				ErrorCode::CONFLICT,
+				\__( '此訂單的付款交易已存在，請重新整理頁面後再試；若仍無法付款請聯繫商家', 'power_checkout' ),
+				409
+			);
+		}
+		throw self::rejected();
+	}
+
+	/**
+	 * 回應沒有 nextAction：不可呼叫 pay()
+	 *
+	 * @param \WC_Order                                                                                    $order     訂單
+	 * @param string                                                                                       $reference referenceOrderId
+	 * @param array{trade_order_id: string, status: string, next_action: string|null, payment_msg: string} $result    建立結果
+	 * @return never
+	 * @throws DispatchException 一律拋出
+	 */
+	private function fail_without_next_action( \WC_Order $order, string $reference, array $result ): never {
+		\delete_transient( self::LOCK_PREFIX . $order->get_id() );
+		$order->add_order_note(
+			\sprintf(
+				'❌ %1$s 建立交易失敗：回應無 nextAction（tradeOrderId: %2$s，狀態: %3$s）%4$s',
+				$this->method_title,
+				$result['trade_order_id'],
+				$result['status'],
+				'' !== $result['payment_msg'] ? "<br>{$result['payment_msg']}" : ''
+			)
+		);
+		if ( EmbeddedAttempt::is_payable_status( $result['status'] ) ) {
+			EmbeddedAttempt::clear( $order );
+			throw self::rejected();
+		}
+
+		// 回應不完整或狀態為處理中 / 成功：結果不明
+		$this->record_trade( $order, $reference, $result['trade_order_id'] );
+		throw self::unknown_result();
+	}
+
+	/**
+	 * 建立後即寫入，供 webhook / order-received 主動查詢找單（伺服器端值，非前端帶入）
+	 *
+	 * @param \WC_Order $order     訂單
+	 * @param string    $reference referenceOrderId
+	 * @param string    $trade     tradeOrderId
+	 * @return void
+	 */
+	private function record_trade( \WC_Order $order, string $reference, string $trade ): void {
+		if ( '' === $trade ) {
+			return;
+		}
+		( new MetaKeys( $order ) )->update_payment_identity( $trade );
+		EmbeddedAttempt::save( $order, $reference, $trade );
+		EmbeddedSyncManager::reset_throttle( $order->get_id() );
+		SlpReconcileJob::schedule( $order, $trade );
+		$order->add_order_note( "{$this->method_title} 交易已建立，等待顧客完成付款（tradeOrderId: {$trade}）" );
+	}
+
+	/** @return DispatchException 沒有收到明確結果；前端顯示「付款確認中」 */
+	private static function unknown_result(): DispatchException {
+		return new DispatchException( ErrorCode::NETWORK, \__( '沒有收到付款結果，正在確認中。請重新載入本頁查看訂單狀態，請勿重複付款。', 'power_checkout' ), 424 );
+	}
+
+	/** @return DispatchException SLP 明確拒絕（不外洩原始訊息，細節在訂單備註） */
+	private static function rejected(): DispatchException {
+		return new DispatchException( ErrorCode::PROVIDER, \__( '付款處理失敗，請稍後再試或聯繫商家', 'power_checkout' ), 424 );
 	}
 
 	/**
@@ -541,20 +743,17 @@ final class EmbeddedGateway extends PaymentGateway implements IGateway, IEmbedde
 	}
 
 	/**
-	 * 最近一次查詢的交易是否仍在處理中（此時不可再渲染收銀台，避免重複扣款）
+	 * 上一筆付款的結果是否未定（此時不可再渲染收銀台，避免重複扣款）
 	 *
-	 * @param PaymentDTO|null $payment 最近一次查詢結果
+	 * 節流跳過查詢時用上次查到的狀態；從來沒查到過（查詢失敗）則只在送出後的等待時間內視為未定。
+	 *
+	 * @param \WC_Order       $order   訂單
+	 * @param PaymentDTO|null $payment 這次的查詢結果
 	 * @return bool
 	 */
-	private static function is_awaiting( ?PaymentDTO $payment ): bool {
-		if ( null === $payment || ! isset( $payment->status ) ) {
-			return false;
-		}
-
-		return \in_array(
-			ResponseStatus::tryFrom( $payment->status ),
-			[ ResponseStatus::PROCESSING, ResponseStatus::PENDING ],
-			true
-		);
+	private static function is_awaiting( \WC_Order $order, ?PaymentDTO $payment ): bool {
+		$attempt = EmbeddedAttempt::from_order( $order );
+		$status  = $payment->status ?? $attempt->status;
+		return '' === $status ? '' !== $attempt->trade && $attempt->is_recent() : ! EmbeddedAttempt::is_payable_status( $status );
 	}
 }

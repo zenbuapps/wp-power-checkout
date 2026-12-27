@@ -83,6 +83,10 @@ final class StatusManager {
 			$this->order->add_order_note(
 				\sprintf( '綠界站內付付款失敗，RtnCode：%d，RtnMsg：%s', $rtn_code, $rtn_msg )
 			);
+			// 刷過的編號不能再送：完成頁不再顯示付款畫面，改為「前往付款」取得新編號
+			if ( $trade_no === ( new EcpayMetaKeys( $this->order ) )->get_trade_no() ) {
+				EcpgGateway::delete_ecpg_token( $this->order );
+			}
 		}
 
 		if ( OrderStatus::PROCESSING === $order_status ) {

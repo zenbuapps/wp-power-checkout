@@ -28,6 +28,7 @@ use J7\PowerCheckout\Domains\Payment\ShoplinePayment\DTOs\Trade\Payment\PaymentD
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Http\ApiClient;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Shared\Enums\ReturnSyncResult;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Shared\Enums\StatusSource;
+use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Shared\Helpers\EmbeddedAttempt;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Shared\Helpers\EmbeddedReference;
 
 /** SLP 嵌入式主動查詢與認列 */
@@ -109,6 +110,7 @@ final class EmbeddedSyncManager {
 		}
 
 		$this->last_payment = $payment_dto;
+		EmbeddedAttempt::save_status( $this->order, $trade_order_id, $payment_dto->status ?? '' );
 
 		try {
 			( new StatusManager( $payment_dto, $this->order, StatusSource::RETURN_SYNC ) )->update_order_status();
@@ -123,6 +125,16 @@ final class EmbeddedSyncManager {
 		}
 
 		return ReturnSyncResult::UPDATED;
+	}
+
+	/**
+	 * 建立新交易後取消節流：顧客付完款回到完成頁時要能立刻查詢
+	 *
+	 * @param int $order_id 訂單 ID
+	 * @return void
+	 */
+	public static function reset_throttle( int $order_id ): void {
+		\delete_transient( self::THROTTLE_PREFIX . $order_id );
 	}
 
 	/** @return int 同步查詢逾時秒數（與導回同步共用 filter） */

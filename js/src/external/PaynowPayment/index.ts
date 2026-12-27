@@ -33,6 +33,7 @@ import {
 	IPaynowCheckoutResponse,
 	IPaynowData,
 } from '@/external/PaynowPayment/types'
+import { isPaynowRejected } from '@/utils/embedded-payment'
 import { PAYNOW_DATA, SITE_URL } from '@/utils/env'
 
 /** 觸發付款的按鈕 id（本模組建立，附在容器下方） */
@@ -123,6 +124,12 @@ const startPaynow = async (data: IPaynowData): Promise<void> => {
 			.PayNow!.checkout()
 			.then((response: IPaynowCheckoutResponse) => {
 				const errMessage = resolveCheckoutError(response?.error)
+				if (errMessage && !isPaynowRejected(response.error)) {
+					// 網路中斷、5xx：PayNow 可能已收到付款，不可說成失敗
+					console.error('PayNow.checkout 沒有明確結果', response.error)
+					panel.showUnconfirmed(data.panel.unconfirmed, true)
+					return
+				}
 				if (errMessage) {
 					ElMessage.error(errMessage)
 					panel.setLoading(false)
@@ -134,8 +141,7 @@ const startPaynow = async (data: IPaynowData): Promise<void> => {
 				window.location.assign(buildOrderReceivedUrl(data))
 			})
 			.catch((err: unknown) => {
-				ElMessage.error('付款時發生錯誤，請稍後再試')
-				panel.setLoading(false)
+				panel.showUnconfirmed(data.panel.unconfirmed, true)
 				console.error('PayNow.checkout 失敗', err)
 			})
 	})

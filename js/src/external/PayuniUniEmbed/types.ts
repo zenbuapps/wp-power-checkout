@@ -70,10 +70,7 @@ export interface IPayuniUniData {
 	order_key: string
 
 	/** 付款區文字（EmbeddedPaymentPanel::get_texts） */
-	panel: IEmbeddedPaymentTexts & {
-		/** 瀏覽器沒收到商店回應時的說明 */
-		unconfirmed: string
-	}
+	panel: IEmbeddedPaymentTexts
 }
 
 /** create-payment 端點回應的 data 內容（{ code, message, data } 的 data） */
