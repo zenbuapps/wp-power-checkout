@@ -854,6 +854,8 @@ Three layers, same rules (blank or wrong company UBN never reaches a provider; i
 
 Citizen certificate (`moica`): MOF format is 2 uppercase letters + 14 digits; **Amego only accepts `^TP[0-9]{14}$`** (https://invoice.amego.tw/info_detail?mid=74), so all three layers use the stricter rule when the provider is `amego`. Other providers follow the MOF format. `IssueInvoiceParamsDTO::__construct()` re-runs `validate()`: the parent (wp-utils) DTO constructor only logs validation errors and leaves `SalesAmount = 0`, which used to be sent
 
+Amego cloud invoice (`CarrierType=amego`): `CarrierId1/2` = billing email, else `a` + Taiwan mobile (https://invoice.amego.tw/api_doc/ `CarrierType`), neither → `VALIDATION` + order note, no request (issue #183). The mobile goes into the carrier even with「只傳開立發票必要欄位」on, because the carrier id is mandatory; Amego sends no notification mail in that case (no `BuyerEmailAddress`)
+
 `InvoiceParams::create()` treats `''` for `invoiceType` / `individual` as "not specified" (Blocks checkout stores every key, unused ones as `''`).
 
 ## Invoice Issue Failure (shared by all invoice providers; issue #150)
