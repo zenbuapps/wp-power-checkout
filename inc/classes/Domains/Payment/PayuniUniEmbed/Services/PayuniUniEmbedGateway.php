@@ -296,11 +296,12 @@ final class PayuniUniEmbedGateway extends AbstractPaymentGateway implements IPay
 			return; // 剛查到已付款並結算，頁面顯示的就是付款後的訂單
 		}
 
-		$is_ready = AttemptOutcome::READY === $state;
-		$token_at = $attempts->current()['token_at'] ?? 0;
-		$panel    = EmbeddedPaymentPanel::get_texts(
+		$is_ready             = AttemptOutcome::READY === $state;
+		$token_at             = $attempts->current()['token_at'] ?? 0;
+		$panel                = EmbeddedPaymentPanel::get_texts(
 			$is_ready && $attempts->has_failed_before() ? \__( '上一次付款沒有成功，訂單還沒付款。請重新填寫信用卡資料付款。', 'power_checkout' ) : ''
 		);
+		$panel['unconfirmed'] = \__( '沒有收到付款結果，請重新載入本頁查看訂單狀態，請勿重複付款。', 'power_checkout' ); // 顧客的瀏覽器連不到商店時顯示
 		if ( AttemptOutcome::WAITING === $state ) {
 			$panel['waiting'] = $attempts->get_waiting_message();
 		}

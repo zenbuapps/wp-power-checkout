@@ -120,7 +120,18 @@ const submitPayment = async (
 			}),
 		})
 
+		// 5xx 可能發生在授權送出之後，不能當成失敗
+		if (resp.status >= 500) {
+			throw new Error(`HTTP ${resp.status}`)
+		}
+
 		const result = (await resp.json()) as ICreatePaymentResponse
+
+		// 已送出、結果未定（可能已經扣款）：與重新載入後相同的畫面
+		if (result.code === 'pending') {
+			panel.showUnconfirmed(result.message)
+			return
+		}
 
 		if (!resp.ok || result.code !== 'success') {
 			const message = result.message || '建立付款失敗，請稍後再試或聯繫商家'
@@ -151,9 +162,7 @@ const submitPayment = async (
 	} catch (err) {
 		// 不外洩內部細節（後端已寫 order note / log）
 		// 請求可能已送達並扣款，不可直接讓顧客再按一次
-		panel.showLoadError(
-			'沒有收到付款結果，請重新載入本頁查看訂單狀態，請勿重複付款。'
-		)
+		panel.showUnconfirmed(data.panel.unconfirmed, true)
 		console.error('PAYUNi UNi Embed create-payment 失敗', err)
 	}
 }

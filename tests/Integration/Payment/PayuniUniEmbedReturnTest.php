@@ -435,4 +435,150 @@ final class PayuniUniEmbedReturnTest extends TestCase {
 		$this->assertCount( $notes, \wc_get_order_notes( [ 'order_id' => $order->get_id() ] ) );
 		$this->assertCount( 1, $this->queried );
 	}
+
+	/** 用 PAYUNi 的 HTTP 回應（而不是測試 filter）送出授權 */
+	private function submit_with_http( \WC_Order $order, mixed $http ): \WP_REST_Response {
+		\remove_all_filters( MerchantTradeClient::FILTER_MOCK_RESPONSE );
+		\putenv( 'API_MODE=sandbox' );
+		$reply = static fn(): mixed => $http;
+		\add_filter( 'pre_http_request', $reply );
+		$response = $this->submit( $order );
+		\remove_filter( 'pre_http_request', $reply );
+		\putenv( 'API_MODE=mock' );
+		return $response;
+	}
+
+	/** @return array<string, mixed> */
+	private static function http( int $code, string $body ): array {
+		return [
+			'headers'  => [],
+			'body'     => $body,
+			'response' => [
+				'code'    => $code,
+				'message' => '',
+			],
+			'cookies'  => [],
+			'filename' => null,
+		];
+	}
+
+	/**
+	 * @group error
+	 * @dataProvider provide_unknown_results
+	 */
+	public function test_送出後結果未定_直接顯示確認中_與重新載入後文字相同( mixed $http ): void {
+		$order    = $this->checkout();
+		$response = $this->submit_with_http( $order, $http );
+		$data     = $response->get_data();
+
+		$this->assertSame( 202, $response->get_status() );
+		$this->assertSame( 'pending', $data['code'] );
+		$this->assertTrue( $data['data']['waiting'] );
+		$this->assertStringContainsString( '請勿重複付款', $data['message'] );
+		$this->assertStringNotContainsString( '失敗', $data['message'] );
+
+		$this->is_query_down = true;
+		$page                = $this->open_page( $order );
+		$this->assertStringContainsString( '"state":"waiting"', $page );
+		$this->assertStringContainsString( $data['message'], $page );
+		$this->assertCount( 1, ( new PayuniUniEmbedMetaKeys( $this->reload( $order ) ) )->get_attempts() );
+	}
+
+	/** @return array<string, array{mixed}> */
+	public static function provide_unknown_results(): array {
+		return [
+			'逾時'               => [ new \WP_Error( 'http_request_failed', 'cURL error 28: Operation timed out' ) ],
+			'連線中斷'           => [ new \WP_Error( 'http_request_failed', 'cURL error 56: Connection reset' ) ],
+			'5xx 網頁'           => [ self::http( 502, '<html>Bad Gateway</html>' ) ],
+			'5xx 但內容是 JSON'  => [ self::http( 500, '{"Status":"ERROR","Message":"Server Error"}' ) ],
+			'空白回應'           => [ self::http( 200, '' ) ],
+			'看不懂的 JSON'      => [ self::http( 200, '{"foo":"bar"}' ) ],
+			'無法解密'           => [ self::http( 200, '{"Status":"SUCCESS","EncryptInfo":"abcd","HashInfo":"x"}' ) ],
+			'PAYUNi 說結果未知'  => [ self::http( 200, '{"Status":"UNKNOWN","Message":"系統忙碌中"}' ) ],
+		];
+	}
+
+	/** @group error */
+	public function test_授權回應仍在銀行處理中_顯示確認中(): void {
+		$order                   = $this->checkout();
+		$this->merchant_response = $this->trade( $this->current_no( $order ), 8 );
+		$this->assertSame( 'pending', $this->submit( $order )->get_data()['code'] );
+	}
+
+	/** @group happy */
+	public function test_免3D授權成功_仍回成功(): void {
+		$order                   = $this->checkout();
+		$this->merchant_response = $this->trade( $this->current_no( $order ), 1 );
+		$this->assertSame( 'success', $this->submit( $order )->get_data()['code'] );
+	}
+
+	/**
+	 * @group error
+	 * @dataProvider provide_rejections
+	 */
+	public function test_PAYUNi明確拒絕_才顯示授權失敗與原因( array $reply, string $expected ): void {
+		$order                   = $this->checkout();
+		$this->merchant_response = $reply;
+		$response                = $this->submit( $order );
+		$data                    = $response->get_data();
+		$this->assertSame( 400, $response->get_status() );
+		$this->assertSame( 'error', $data['code'] );
+		$this->assertTrue( $data['data']['reload'] );
+		$this->assertSame( $expected, $data['message'] );
+	}
+
+	/** @return array<string, array{array<string, mixed>, string}> */
+	public static function provide_rejections(): array {
+		return [
+			'授權被拒'     => [
+				[
+					'Status'      => 'SUCCESS',
+					'TradeStatus' => '2',
+					'Message'     => '授權失敗',
+					'ResCodeMsg'  => '餘額不足',
+				],
+				'授權失敗：餘額不足。請重新載入本頁後再付款，或聯繫商家。',
+			],
+			'請求被拒'     => [
+				[
+					'Status'  => 'IFTRADE04001',
+					'Message' => 'Token 已過期。',
+				],
+				'授權失敗：Token 已過期。請重新載入本頁後再付款，或聯繫商家。',
+			],
+			'含標籤與卡號' => [
+				[
+					'Status'  => 'CREDIT03001',
+					'Message' => '<b>卡號</b> 4147631000000002 錯誤',
+				],
+				'授權失敗：卡號 *** 錯誤。請重新載入本頁後再付款，或聯繫商家。',
+			],
+			'沒有原因'     => [
+				[
+					'Status'      => 'SUCCESS',
+					'TradeStatus' => '3',
+				],
+				'授權失敗，請稍後再試或聯繫商家',
+			],
+		];
+	}
+
+	/** @group error */
+	public function test_送出授權前就出錯_不說成確認中(): void {
+		$order = $this->checkout();
+		$boom  = static function (): never {
+			throw new \RuntimeException( '送出前出錯' );
+		};
+		\add_filter( 'woocommerce_valid_order_statuses_for_payment', $boom );
+		$response = $this->submit( $order );
+		\remove_filter( 'woocommerce_valid_order_statuses_for_payment', $boom );
+		$this->assertSame( 400, $response->get_status() );
+		$this->assertSame( [], $this->sent );
+	}
+
+	/** @group error */
+	public function test_付款畫面帶有確認中文字_供連不到商店時使用(): void {
+		$order = $this->checkout();
+		$this->assertStringContainsString( '"unconfirmed":"沒有收到付款結果', $this->open_page( $order ) );
+	}
 }

@@ -61,9 +61,15 @@
     當 前端以正確 order_key POST 至 create-payment
     那麼 後端判定流程異常並拒絕，不呼叫 merchant_trade
 
-  場景: 授權傳輸層 / 業務層失敗回通用錯誤不外洩細節
+  場景: 授權送出後結果未定時顯示付款確認中
+    假設 訂單 #107 付款方式為 payuni_uni_embed 且已有 _pc_payuni_uni_sdk_token
+    當 前端以正確 order_key POST 至 create-payment，但 merchant_trade 逾時、連線中斷、回 5xx 或回應看不懂
+    那麼 回應 HTTP 202 且 code 為 "pending"，訊息與重新載入後的「付款確認中」相同
+    並且 不可顯示授權失敗，也不可讓顧客再送一次
+
+  場景: PAYUNi 明確拒絕授權時顯示原因
     假設 訂單 #106 付款方式為 payuni_uni_embed 且已有 _pc_payuni_uni_sdk_token
     並且 顧客以模擬授權失敗的測試卡 "4147631000000002" 完成綁卡
     當 前端以正確 order_key POST 至 create-payment 觸發 merchant_trade
-    那麼 後端 catch 例外，回前端通用錯誤訊息「授權失敗，請稍後再試或聯繫商家」
+    那麼 回前端「授權失敗：{PAYUNi 的原因}」；沒有原因時為「授權失敗，請稍後再試或聯繫商家」
     並且 失敗細節寫入 order note / log，不外洩內部細節至前端

@@ -126,17 +126,31 @@ export class EmbeddedPaymentPanel {
 
 	/** 付款已送出：欄位與按鈕移除，只留固定文字，無法再送第二次 */
 	showSent(): void {
-		const message = this.showMessage(this.texts.sent_title, this.texts.sent)
-		this.reveal(message)
-
-		// 剛按下的按鈕已移除，焦點移到訊息，讓螢幕報讀器唸出結果
-		message.tabIndex = -1
-		message.focus({ preventScroll: true })
+		this.announce(this.showMessage(this.texts.sent_title, this.texts.sent))
 	}
 
 	/** 交易已在處理中（重新整理後），不渲染付款元件 */
 	showWaiting(): void {
 		this.showMessage(this.texts.waiting_title, this.texts.waiting)
+	}
+
+	/**
+	 * 剛送出但結果未定：與重新載入後相同的「付款確認中」，不可說成失敗，也不留下可再按的付款按鈕
+	 *
+	 * @param text       要顯示的說明
+	 * @param withReload 是否提供「重新載入」（瀏覽器沒收到商店的回應，要重新載入才知道狀態）
+	 */
+	showUnconfirmed(text: string, withReload = false): void {
+		if (!this.body.isConnected) {
+			return
+		}
+		const message = this.showMessage(this.texts.waiting_title, text)
+		if (withReload) {
+			message.after(
+				this.createButton(this.texts.reload, () => window.location.reload())
+			)
+		}
+		this.announce(message)
 	}
 
 	/**
@@ -156,6 +170,13 @@ export class EmbeddedPaymentPanel {
 			this.createButton(this.texts.reload, () => window.location.reload())
 		)
 		this.reveal(message)
+	}
+
+	/** 剛按下的按鈕已移除，捲到訊息並把焦點移過去，讓螢幕報讀器唸出結果 */
+	private announce(message: HTMLElement): void {
+		this.reveal(message)
+		message.tabIndex = -1
+		message.focus({ preventScroll: true })
 	}
 
 	/**
