@@ -720,11 +720,18 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 			'PaymentType'     => $payment_type,
 			'TransactionNo'   => \is_scalar( $payment['transactionNo'] ?? null ) ? (string) $payment['transactionNo'] : '',
 		];
-		( new StatusManager( $payload, $order ) )->update_order_status();
-
-		if ( null === PaynowPaymentMethod::tryFrom( $payment_type ) ) {
-			$order->add_order_note( '⚠️ 無法辨識 PayNow 回傳的付款方式，這張訂單不能從網站退款；需要退款時請到 PayNow 商家後台處理' );
-		}
+		PendingPaymentWindow::settle(
+			$order,
+			static function () use ( $order, $payload, $payment_type ): void {
+				if ( $order->has_status( OrderStatus::PROCESSING->value ) ) { // 查詢期間付款通知可能已經入帳
+					return;
+				}
+				( new StatusManager( $payload, $order ) )->update_order_status();
+				if ( null === PaynowPaymentMethod::tryFrom( $payment_type ) ) {
+					$order->add_order_note( '⚠️ 無法辨識 PayNow 回傳的付款方式，這張訂單不能從網站退款；需要退款時請到 PayNow 商家後台處理' );
+				}
+			}
+		);
 	}
 
 	/**

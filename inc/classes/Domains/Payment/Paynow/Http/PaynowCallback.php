@@ -167,6 +167,19 @@ final class PaynowCallback extends ApiBase {
 			return;
 		}
 
+		/** @var array<string, mixed> $payload */
+		PendingPaymentWindow::settle( $order, static fn() => self::apply( $order, $payload, $payment_intent_id ) );
+	}
+
+	/**
+	 * 鎖內依最新訂單內容處理通知
+	 *
+	 * @param \WC_Order            $order             訂單
+	 * @param array<string, mixed> $payload           驗簽後的通知內容
+	 * @param string               $payment_intent_id 付款意圖 ID
+	 * @return void
+	 */
+	private static function apply( \WC_Order $order, array $payload, string $payment_intent_id ): void {
 		// 已付款的訂單又有另一筆 PayNow 收到款項（例：改刷卡後又繳了先前的代碼、已改用別家付款）：留備註請商家確認是否要退
 		$meta_keys  = new PaynowMetaKeys( $order );
 		$is_settled = $payment_intent_id === ( $meta_keys->get_payment_detail()['PaymentIntentId'] ?? '' );
@@ -204,7 +217,6 @@ final class PaynowCallback extends ApiBase {
 		}
 
 		// 8. 委派 StatusManager（內含幣別守衛 / 金額防竄改 / Status 分流 / 離線付款）
-		/** @var array<string, mixed> $payload */
 		( new StatusManager( $payload, $order ) )->update_order_status();
 	}
 
