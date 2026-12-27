@@ -31,7 +31,9 @@ namespace J7\PowerCheckout\Domains\Payment\Ecpg\Http;
 
 use J7\PowerCheckout\Domains\Payment\Ecpg\Managers\OfflinePaymentManager;
 use J7\PowerCheckout\Domains\Payment\Ecpg\Services\EcpgGateway;
+use J7\PowerCheckout\Domains\Payment\Ecpg\Shared\Exceptions\EcpgRejectedException;
 use J7\PowerCheckout\Domains\Payment\EcpayAIO\Shared\Helpers\EcpayMetaKeys;
+use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentWindow;
 use J7\PowerCheckout\Plugin;
 use J7\WpUtils\Classes\ApiBase;
 use J7\WpUtils\Traits\SingletonTrait;
@@ -108,6 +110,7 @@ final class EcpgFrontendApi extends ApiBase {
 			return self::error_response( '此訂單已付款，無需再次付款', 400 );
 		}
 
+		$merchant_trade_no = '';
 		try {
 			$merchant_trade_no = ( new EcpayMetaKeys( $order ) )->get_trade_no();
 			if ( '' === $merchant_trade_no ) {
@@ -115,10 +118,23 @@ final class EcpgFrontendApi extends ApiBase {
 				throw new \Exception( '訂單缺少 MerchantTradeNo，請重新結帳' );
 			}
 
+			// 送出前先記錄；同一編號只能送一次（顧客已改用別家付款時，這個編號也不能再送）
+			if ( ! PendingPaymentWindow::open( $order, EcpgGateway::ID, $merchant_trade_no ) ) {
+				return self::error_response( '付款已送出過，或已改用其他付款方式。請重新載入本頁查看訂單狀態，請勿重複付款', 409 );
+			}
+			// 記錄時已重讀訂單：等待期間可能已付款或改用別家
+			if ( ! self::is_payable( $order ) ) {
+				PendingPaymentWindow::close( $order, $merchant_trade_no );
+				return self::error_response( '訂單狀態已變更，請重新載入本頁。這次沒有送出付款', 409 );
+			}
+
 			$result = ( new EcpgApiClient( $order ) )->create_payment( $pay_token, $merchant_trade_no );
 
 			// ATM / 超商：回應直接帶號碼，回完成頁顯示繳費資訊
 			$is_code_issued = OfflinePaymentManager::handle_created( $order, $result['data'] );
+			if ( $is_code_issued ) {
+				PendingPaymentWindow::close( $order, $merchant_trade_no ); // 還沒繳費，可以改用別家付款
+			}
 
 			return new \WP_REST_Response(
 				[
@@ -137,6 +153,9 @@ final class EcpgFrontendApi extends ApiBase {
 				200
 			);
 		} catch ( \Throwable $e ) {
+			if ( $e instanceof EcpgRejectedException ) {
+				PendingPaymentWindow::close( $order, $merchant_trade_no ); // 綠界明確拒絕；逾時等不確定的錯誤維持等待
+			}
 			Plugin::logger(
 				'綠界站內付 2.0 CreatePayment 失敗',
 				'error',
@@ -148,6 +167,16 @@ final class EcpgFrontendApi extends ApiBase {
 			// 不外洩內部細節（細節已寫 order note / log）
 			return self::error_response( '建立付款失敗，請稍後再試或聯繫商家', 400 );
 		}
+	}
+
+	/**
+	 * 目前仍是綠界站內付的待付款訂單
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @return bool
+	 */
+	private static function is_payable( \WC_Order $order ): bool {
+		return EcpgGateway::ID === $order->get_payment_method() && $order->needs_payment();
 	}
 
 	/**

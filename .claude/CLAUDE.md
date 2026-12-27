@@ -506,6 +506,7 @@ ECPay callbacks use `permission_callback: __return_true`; auth is verified insid
 - ReturnURL: a code-issued notice (`RtnCode` 2 / 10100073, or `RtnCode` 1 with `TradeStatus` 0 on a code method) is never treated as paid; paid notices go through `StatusManager` as usual. `EcpgCallback` and `OfflinePaymentManager` are registered even when the gateway is disabled, so issued codes can still settle
 - Overdue: the order-received page says the deadline has passed; WooCommerce hold-stock does not cancel the order before deadline + 3 days (barcode payments are reported about 2 days later), afterwards the normal WooCommerce rule applies
 - Refund: not supported by API, handled manually in the ECPay back office
+- **Changing to another gateway** (`Ecpg/Managers/PendingManager` on filter `power_checkout_pending_payment_message`, blocked by `Payment/Shared/Services/PendingPaymentGuard`): `EcpgFrontendApi` records the MerchantTradeNo with `PendingPaymentWindow::open()` **before** CreatePayment; a number can be sent once (409 afterwards). Cleared by a code issued, an explicit rejection (`EcpgRejectedException`), or ReturnURL; a timeout keeps it. While recorded, another gateway is blocked for at most 30 minutes or until the order action `pc_pending_payment_release`; each attempt asks `Cashier/QueryTrade` (paid + same amount → settled; `TradeStatus` 0 also covers an unfinished 3DS, so it never means failed). A payment screen that was only opened is retired instead: the token is deleted and an old tab cannot submit. Paying again with ECPG itself is not blocked
 
 ### Smart Refund Routing (ecpay_aio + ecpay_ecpg)
 
@@ -1072,6 +1073,7 @@ Existing TW display format (`DefaultSetting::modify_tw_address_formats`) stays a
 | `_pc_payuni_uni_capture_status` | Credit card capture/void status (`''` / `'captured'` / `'voided'`) — UNi Embed |
 | `_pc_payuni_uni_credit_hash` | Buyer token (buyer credit card hash); **not** card number or CVC |
 | `_pc_payuni_uni_credit_life` | Buyer credit card expiry (MMYY format) |
+| `_pc_pending_payments` | Payments sent but not decided, per gateway-side number (`gateway`, `since`, `state` sent / released / retired); managed only by `PendingPaymentWindow`, blocks changing to another gateway |
 | `_pc_paynow_trade_no` | MerTradeNo idempotency key (format `PCN{order_id}`); written by `before_process_payment`; auxiliary for reconciliation (not Webhook lookup key) |
 | `_pc_paynow_payment_intent_id` | PaymentIntentId (`pp_xxx`); written by `before_process_payment`; **primary key for Webhook order lookup** (`get_order_by_payment_intent_id`) |
 | `_pc_paynow_payment_intent_history` | PayNow: replaced PaymentIntentIds (multi-row); webhook lookup fallback so an earlier ATM / CVS code still settles |

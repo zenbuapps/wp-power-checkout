@@ -29,6 +29,7 @@ use J7\PowerCheckout\Domains\Payment\Ecpg\DTOs\CreatePaymentParams;
 use J7\PowerCheckout\Domains\Payment\Ecpg\DTOs\EcpgSettingsDTO;
 use J7\PowerCheckout\Domains\Payment\Ecpg\DTOs\GetTokenParams;
 use J7\PowerCheckout\Domains\Payment\Ecpg\Managers\OfflinePaymentManager;
+use J7\PowerCheckout\Domains\Payment\Ecpg\Shared\Exceptions\EcpgRejectedException;
 use J7\PowerCheckout\Domains\Payment\Ecpg\Shared\Helpers\AesCrypto;
 use J7\PowerCheckout\Domains\Payment\EcpayAIO\Shared\Enums\EcpayPaymentMethod;
 use J7\PowerCheckout\Domains\Payment\EcpayAIO\Shared\Helpers\EcpayMetaKeys;
@@ -47,6 +48,12 @@ final class EcpgApiClient {
 
 	/** @var string CreatePayment 端點路徑（ecpg domain） */
 	private const PATH_CREATE_PAYMENT = '/Merchant/CreatePayment';
+
+	/** @var string 查詢訂單端點路徑（ecpayment domain） */
+	private const PATH_QUERY_TRADE = '/1.0.0/Cashier/QueryTrade';
+
+	/** @var int 查詢訂單逾時秒數（顧客在結帳頁等待） */
+	private const QUERY_TIMEOUT = 8;
 
 	/** @var string 信用卡請退款 DoAction 端點路徑（ecpayment domain，非 ecpg） */
 	private const PATH_DO_ACTION = '/1.0.0/Credit/DoAction';
@@ -221,6 +228,52 @@ final class EcpgApiClient {
 	}
 
 	/**
+	 * 查詢訂單（POST {ecpayment}/1.0.0/Cashier/QueryTrade；唯讀，失敗不寫訂單備註）
+	 *
+	 * 回應與 ReturnURL 的 Data 同格式。OrderInfo.TradeStatus：1 已付款、0 未付款（含 3D 驗證中）；
+	 * 沒有送出過 CreatePayment 的編號回 RtnCode 10000185。
+	 *
+	 * @param string $merchant_trade_no 特店交易編號
+	 * @return array<string, mixed> 解密後的 Data
+	 * @throws \Exception 連線失敗、回應無法解析或查詢失敗
+	 * @see https://developers.ecpay.com.tw/9083.md
+	 */
+	public function query_trade( string $merchant_trade_no ): array {
+		if ( self::is_mock() ) {
+			return [];
+		}
+
+		$response = \wp_remote_post(
+			$this->settings->paymentEndpoint . self::PATH_QUERY_TRADE,
+			[
+				'body'    => (string) \wp_json_encode(
+					$this->build_envelope(
+						[
+							'MerchantID'      => $this->settings->merchantId,
+							'MerchantTradeNo' => $merchant_trade_no,
+						]
+					)
+				),
+				'headers' => [ 'Content-Type' => 'application/json' ],
+				'timeout' => self::QUERY_TIMEOUT,
+			]
+		);
+		if ( \is_wp_error( $response ) ) {
+			throw new \Exception( "綠界站內付查詢訂單連線失敗：{$response->get_error_message()}" );
+		}
+
+		$body = \json_decode( \wp_remote_retrieve_body( $response ), true );
+		if ( ! \is_array( $body ) || 1 !== (int) ( $body['TransCode'] ?? 0 ) ) {
+			throw new \Exception( '綠界站內付查詢訂單回應無法解析' );
+		}
+		$data = $this->crypto->decrypt( (string) ( $body['Data'] ?? '' ) );
+		if ( 1 !== (int) ( $data['RtnCode'] ?? 0 ) ) {
+			throw new \Exception( '綠界站內付查詢訂單失敗 RtnCode=' . (int) ( $data['RtnCode'] ?? 0 ) );
+		}
+		return $data;
+	}
+
+	/**
 	 * 信用卡退款（DoAction Action=R，走 ecpayment domain）
 	 *
 	 * ⚠️ 雙 Domain：退款端點在 ecpayment domain（$settings->paymentEndpoint），非 ecpg，混用會 404。
@@ -374,7 +427,7 @@ final class EcpgApiClient {
 			$trans_msg = (string) ( $body['TransMsg'] ?? 'unknown' );
 			$msg       = "綠界站內付傳輸層失敗 TransCode={$trans_code}：{$trans_msg}";
 			$this->order->add_order_note( "❌ {$msg}" );
-			throw new \Exception( $msg );
+			throw 0 === $trans_code ? new \Exception( $msg ) : new EcpgRejectedException( $msg );
 		}
 
 		// 解密 Data
@@ -386,7 +439,7 @@ final class EcpgApiClient {
 			$rtn_msg = (string) ( $decrypted['RtnMsg'] ?? 'unknown' );
 			$msg     = "綠界站內付業務層失敗 RtnCode={$rtn_code}：{$rtn_msg}";
 			$this->order->add_order_note( "❌ {$msg}" );
-			throw new \Exception( $msg );
+			throw 0 === $rtn_code ? new \Exception( $msg ) : new EcpgRejectedException( $msg );
 		}
 
 		return $decrypted;

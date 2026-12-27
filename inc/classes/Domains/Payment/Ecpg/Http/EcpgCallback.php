@@ -21,10 +21,13 @@ declare(strict_types=1);
 namespace J7\PowerCheckout\Domains\Payment\Ecpg\Http;
 
 use J7\PowerCheckout\Domains\Payment\Ecpg\DTOs\EcpgSettingsDTO;
+use J7\PowerCheckout\Domains\Payment\Ecpg\Managers\OfflinePaymentManager;
 use J7\PowerCheckout\Domains\Payment\Ecpg\Managers\StatusManager;
+use J7\PowerCheckout\Domains\Payment\Ecpg\Services\EcpgGateway;
 use J7\PowerCheckout\Domains\Payment\Ecpg\Shared\Helpers\AesCrypto;
 use J7\PowerCheckout\Domains\Payment\EcpayAIO\Shared\Helpers\EcpayMetaKeys;
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\OrderStatus;
+use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentWindow;
 use J7\PowerCheckout\Plugin;
 use J7\WpUtils\Classes\ApiBase;
 use J7\WpUtils\Traits\SingletonTrait;
@@ -178,8 +181,23 @@ final class EcpgCallback extends ApiBase {
 	 * @return void
 	 */
 	private static function note_duplicate_payment( \WC_Order $order, array $decrypted, string $trade_no ): void {
-		$settled = ( new EcpayMetaKeys( $order ) )->get_trade_no();
-		if ( 1 !== (int) ( $decrypted['RtnCode'] ?? 0 ) || $trade_no === $settled ) {
+		PendingPaymentWindow::close( $order, $trade_no );
+		if ( 1 !== (int) ( $decrypted['RtnCode'] ?? 0 ) || OfflinePaymentManager::is_code_issued_notice( $decrypted ) ) {
+			return;
+		}
+
+		$meta_keys = new EcpayMetaKeys( $order );
+		$settled   = $meta_keys->get_trade_no();
+		if ( EcpgGateway::ID !== $order->get_payment_method() ) {
+			// 訂單已用別家付款：沒有這一筆的收款紀錄才提醒（有的話是商家事後改了付款方式）
+			$detail   = $meta_keys->get_payment_detail();
+			$recorded = \is_array( $detail['OrderInfo'] ?? null ) ? ( $detail['OrderInfo']['MerchantTradeNo'] ?? '' ) : '';
+			if ( 1 !== (int) ( $detail['RtnCode'] ?? 0 ) || $trade_no !== $recorded ) {
+				PendingPaymentWindow::note_extra_payment( $order, '綠界站內付', $trade_no );
+			}
+			return;
+		}
+		if ( $trade_no === $settled ) {
 			return;
 		}
 

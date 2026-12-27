@@ -350,6 +350,8 @@ final class EcpgOfflinePaymentTest extends TestCase {
 		$this->assertSame( [], $this->mails );
 		$this->assertNotSame( '', EcpgGateway::get_ecpg_token( $this->fresh( $order ) ) );
 
+		// 同一編號只能送一次：重新付款會換新編號
+		( new EcpgGateway() )->process_payment( $order->get_id() );
 		$this->created = self::created_response( 'ATM' );
 		$data          = $this->submit( $this->fresh( $order ) )->get_data()['data'];
 		$this->assertSame( $order->get_checkout_order_received_url(), $data['code_url'] );

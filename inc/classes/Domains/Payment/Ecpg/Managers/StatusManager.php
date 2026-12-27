@@ -19,7 +19,9 @@ declare(strict_types=1);
 namespace J7\PowerCheckout\Domains\Payment\Ecpg\Managers;
 
 use J7\PowerCheckout\Domains\Payment\EcpayAIO\Shared\Helpers\EcpayMetaKeys;
+use J7\PowerCheckout\Domains\Payment\Ecpg\Services\EcpgGateway;
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\OrderStatus;
+use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentWindow;
 use J7\WpUtils\Classes\WP;
 
 /** 綠界站內付 2.0 StatusManager */
@@ -45,11 +47,19 @@ final class StatusManager {
 		// 取號通知不是付款結果：不可當成已付款，也不可記成付款失敗
 		if ( OfflinePaymentManager::is_code_issued_notice( $this->_payload ) ) {
 			OfflinePaymentManager::handle_code_issued_notice( $this->order, $this->_payload );
+			PendingPaymentWindow::close( $this->order, $this->get_trade_no() );
 			return;
 		}
 
 		$rtn_code = (int) ( $this->_payload['RtnCode'] ?? 0 );
 		$rtn_msg  = (string) ( $this->_payload['RtnMsg'] ?? '' );
+
+		// 顧客已改選別家付款，先前的刷卡才失敗：只留備註，不動訂單目前的付款狀態
+		if ( 1 !== $rtn_code && EcpgGateway::ID !== $this->order->get_payment_method() ) {
+			$this->order->add_order_note( \sprintf( '綠界站內付先前的付款失敗，RtnCode：%d，RtnMsg：%s', $rtn_code, $rtn_msg ) );
+			PendingPaymentWindow::close( $this->order, $this->get_trade_no() );
+			return;
+		}
 
 		// 寫入付款明細（沿用 AIO 的 EcpayMetaKeys，key 為 _pc_ecpay_payment_detail）
 		( new EcpayMetaKeys( $this->order ) )->update_payment_detail( $this->_payload );
@@ -84,10 +94,12 @@ final class StatusManager {
 		}
 
 		if ( OrderStatus::PROCESSING === $order_status ) {
+			PendingPaymentWindow::restore_payment_method( $this->order, EcpgGateway::ID, '綠界站內付' );
 			$this->record_paid_trade_no();
 		}
 
 		$this->order->update_status( $order_status->value );
+		PendingPaymentWindow::close( $this->order, $this->get_trade_no() );
 	}
 
 	/**
@@ -100,18 +112,20 @@ final class StatusManager {
 	 * @return void
 	 */
 	private function record_paid_trade_no(): void {
-		$order_info    = $this->_payload['OrderInfo'] ?? [];
-		$paid_trade_no = \is_array( $order_info ) ? (string) ( $order_info['MerchantTradeNo'] ?? '' ) : '';
-		if ( '' === $paid_trade_no ) {
-			$paid_trade_no = (string) ( $this->_payload['MerchantTradeNo'] ?? '' );
-		}
-
-		$meta_keys = new EcpayMetaKeys( $this->order );
+		$paid_trade_no = $this->get_trade_no();
+		$meta_keys     = new EcpayMetaKeys( $this->order );
 		if ( '' === $paid_trade_no || $paid_trade_no === $meta_keys->get_trade_no() ) {
 			return;
 		}
 
 		$meta_keys->settle_trade_no( $paid_trade_no );
+	}
+
+	/** @return string 這筆付款的 MerchantTradeNo（站內付為巢狀，容錯扁平） */
+	private function get_trade_no(): string {
+		$order_info = $this->_payload['OrderInfo'] ?? [];
+		$trade_no   = \is_array( $order_info ) ? (string) ( $order_info['MerchantTradeNo'] ?? '' ) : '';
+		return '' !== $trade_no ? $trade_no : (string) ( $this->_payload['MerchantTradeNo'] ?? '' );
 	}
 
 	/**
