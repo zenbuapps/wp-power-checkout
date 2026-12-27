@@ -34,9 +34,7 @@ use J7\PowerCheckout\Domains\Invoice\ProviderRegister;
 use J7\PowerCheckout\Domains\Invoice\Shared\Helpers\CartInvoiceSession;
 use J7\PowerCheckout\Domains\Invoice\Shared\Helpers\InvoiceParamsValidator;
 use J7\PowerCheckout\Domains\Invoice\Shared\Helpers\MetaKeys;
-use J7\PowerCheckout\Domains\Invoice\Shared\Interfaces\IInvoiceService;
 use J7\PowerCheckout\Plugin;
-use J7\PowerCheckout\Shared\Utils\ProviderUtils;
 use J7\PowerCheckout\Shared\Utils\ViteAsset;
 
 /** 電子發票 block 結帳發票表單整合（後端串接） */
@@ -47,13 +45,6 @@ final class BlocksInvoiceIntegration {
 
 	/** @var string block JS script handle */
 	private const SCRIPT_HANDLE = 'pc-invoice-blocks';
-
-	/**
-	 * 已知發票 provider id（用於組裝前端 providers 清單）
-	 *
-	 * @var array<int, string>
-	 */
-	private static array $provider_ids = [ 'amego', 'ecpay' ];
 
 	/** Register hooks @return void */
 	public static function register_hooks(): void {
@@ -131,6 +122,13 @@ final class BlocksInvoiceIntegration {
 		);
 		// Vite 產出 ESM（含 import），須以 type="module" 載入，否則瀏覽器報 Cannot use import statement outside a module
 		Plugin::instance()->add_module_handle( self::SCRIPT_HANDLE );
+
+		\wp_enqueue_style(
+			self::SCRIPT_HANDLE,
+			Plugin::$url . '/inc/assets/css/blocks-invoice.css',
+			[],
+			Plugin::$version
+		);
 	}
 
 	/**
@@ -372,27 +370,20 @@ final class BlocksInvoiceIntegration {
 	// region helpers
 
 	/**
-	 * 取得已啟用的發票 providers（id + title），供前端表單渲染
+	 * 取得已啟用的發票 providers（id + 顯示名稱），清單與順序和傳統結帳相同
+	 *
+	 * 設定的標題留空時顯示服務的預設名稱（與傳統結帳的 providerLabel 相同），不改動已存的設定。
 	 *
 	 * @return array<int, array{id: string, title: string}>
 	 */
 	private static function get_enabled_providers(): array {
-		$result = [];
-		foreach ( self::$provider_ids as $id ) {
-			if (!ProviderUtils::is_enabled( $id )) {
-				continue;
-			}
-			$provider = ProviderUtils::get_provider( $id );
-			if (!$provider instanceof IInvoiceService) {
-				continue;
-			}
-			$settings = $provider::get_settings();
-			$result[] = [
-				'id'    => $id,
-				'title' => (string) ( $settings['title'] ?? $id ),
-			];
-		}
-		return $result;
+		return \array_map(
+			static fn( array $provider ): array => [
+				'id'    => $provider['id'],
+				'title' => \trim( $provider['title'] ) ?: \trim( $provider['method_title'] ) ?: $provider['id'],
+			],
+			ProviderRegister::get_public_provider_data()
+		);
 	}
 
 	/**

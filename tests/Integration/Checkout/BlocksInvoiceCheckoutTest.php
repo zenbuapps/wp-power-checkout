@@ -16,6 +16,10 @@ declare( strict_types=1 );
 
 namespace Tests\Integration\Checkout;
 
+use J7\PowerCheckout\Domains\Invoice\Amego\DTOs\IssueInvoiceParamsDTO as AmegoIssue;
+use J7\PowerCheckout\Domains\Invoice\Ecpay\DTOs\IssueParams as EcpayIssue;
+use J7\PowerCheckout\Domains\Invoice\Ezpay\DTOs\IssueParams as EzpayIssue;
+use J7\PowerCheckout\Domains\Invoice\Paynow\DTOs\IssueParams as PaynowIssue;
 use J7\PowerCheckout\Domains\Invoice\Shared\Helpers\CartInvoiceSession;
 use J7\PowerCheckout\Domains\Invoice\Shared\Helpers\MetaKeys;
 use J7\PowerCheckout\Domains\Invoice\Shared\Services\BlocksInvoiceIntegration;
@@ -120,6 +124,75 @@ final class BlocksInvoiceCheckoutTest extends CheckoutTestCase {
 		$this->assertSame( 400, $response->get_status() );
 		$this->assertSame( 'power_checkout_invalid_invoice', $response->get_data()['code'] );
 		$this->assertStringContainsString( $reason, $response->get_data()['message'] );
+	}
+
+	/** @return array<string, array{0: string}> 所有發票服務 */
+	public function provider_ids(): array {
+		return [
+			'光貿'     => [ 'amego' ],
+			'綠界'     => [ 'ecpay' ],
+			'ezPay'  => [ 'ezpay' ],
+			'PayNow' => [ 'paynow_invoice' ],
+		];
+	}
+
+	/**
+	 * @test
+	 * @group error
+	 * @dataProvider provider_ids
+	 * @param string $provider 發票服務
+	 */
+	public function test_每家服務格式錯誤都擋下單( string $provider ): void {
+		foreach ( $this->invalid_invoices() as [ $invoice, $reason ] ) {
+			$response = $this->checkout( [ 'provider' => $provider ] + $invoice );
+			$this->assertSame( 400, $response->get_status() );
+			$this->assertStringContainsString( $reason, $response->get_data()['message'] );
+		}
+	}
+
+	/**
+	 * 訂單存的內容要能讓開立流程直接使用
+	 *
+	 * @test
+	 * @group happy
+	 * @dataProvider provider_ids
+	 * @param string $provider 發票服務
+	 */
+	public function test_每家服務下單後開立時帶入顧客填的內容( string $provider ): void {
+		$carrier = [
+			'provider'    => $provider,
+			'invoiceType' => 'individual',
+			'individual'  => 'barcode',
+			'carrier'     => '/ABC+123',
+		];
+		$cases   = [
+			[ $carrier, '/ABC+123' ],
+			[ [ 'provider' => $provider ] + self::COMPANY, '04595257' ],
+			[
+				[
+					'provider'    => $provider,
+					'invoiceType' => 'donate',
+					'donateCode'  => '168001',
+				],
+				'168001',
+			],
+		];
+		foreach ( $cases as [ $invoice, $expected ] ) {
+			$this->add_to_cart( [ [ $this->create_product( '虛擬商品', 300, true ), 1 ] ] );
+			$response = $this->checkout( $invoice );
+			$this->assertSame( 200, $response->get_status(), (string) \wp_json_encode( $response->get_data(), 256 ) );
+			$order = \wc_get_order( $response->get_data()['order_id'] );
+			$this->assertInstanceOf( \WC_Order::class, $order );
+			$this->assertEquals( $invoice, \array_filter( (array) $order->get_meta( MetaKeys::get_issue_params_key() ) ) );
+
+			$payload = match ( $provider ) {
+				'amego'          => AmegoIssue::create( $order )->to_array(),
+				'ecpay'          => EcpayIssue::from_order( $order, '2000132' )->to_array(),
+				'ezpay'          => EzpayIssue::from_order( $order )->to_array(),
+				'paynow_invoice' => PaynowIssue::from_order( $order )->to_array(),
+			};
+			$this->assertStringContainsString( $expected, (string) \wp_json_encode( $payload, JSON_UNESCAPED_SLASHES ) );
+		}
 	}
 
 	/**
