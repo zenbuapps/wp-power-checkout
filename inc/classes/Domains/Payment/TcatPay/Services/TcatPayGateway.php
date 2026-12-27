@@ -65,6 +65,9 @@ final class TcatPayGateway extends AbstractPaymentGateway implements IGateway {
 	/** @var int process_code：繳款人已在刷卡頁確認，授權結果未定 */
 	private const CODE_CONFIRMED = 14;
 
+	/** @var int 平台時間與本站時間最多可以差多久（秒） */
+	private const CLOCK_SKEW = 300;
+
 	/** @var string 結帳子方式欄位名（classic POST key / block paymentMethodData key） */
 	public const FIELD_NAME = 'pc_tcat_pay_method';
 
@@ -915,7 +918,7 @@ final class TcatPayGateway extends AbstractPaymentGateway implements IGateway {
 			}
 			$meta = new TcatPayMetaKeys( $order );
 			if ( \is_numeric( $code ) && $trade_no === $meta->get_trade_no() ) {
-				$since = $meta->get_payment_url_at(); // 只記錄目前這一筆的時間；0（舊訂單）由現在起算
+				$since = self::get_confirmed_at( $meta->get_payment_url_at(), $query['process_code_update_time'] ?? null );
 			}
 		} catch ( \Throwable $e ) {
 			Plugin::logger( "黑貓PAY 改用別家付款前查詢失敗 #{$order->get_id()}", 'error', [ 'error' => $e->getMessage() ] );
@@ -924,6 +927,30 @@ final class TcatPayGateway extends AbstractPaymentGateway implements IGateway {
 			}
 		}
 		PendingPaymentWindow::open( $order, self::ID, $trade_no, $since );
+	}
+
+	/**
+	 * 代碼 14 從何時起算：前往刷卡頁與平台狀態時間取較晚的（顧客可能在刷卡頁停留很久才按確認）
+	 *
+	 * 兩個時間對不上（缺漏、格式不符、時區不符、未來時間，或早於前往刷卡頁）就不採用，回 0 由第一次改用別家起算：
+	 * 不會立刻放行，也最多只等 30 分鐘。
+	 *
+	 * @param int   $opened_at  前往刷卡頁的時間（0 = 舊訂單沒有記錄）
+	 * @param mixed $updated_at 平台回傳的狀態變更時間（台灣時間 Y-m-d H:i:s）
+	 * @return int 時間戳；0 = 由現在起算
+	 */
+	private static function get_confirmed_at( int $opened_at, mixed $updated_at ): int {
+		$updated_at = \is_string( $updated_at ) ? \trim( $updated_at ) : '';
+		$date       = \DateTimeImmutable::createFromFormat( '!Y-m-d H:i:s', $updated_at, new \DateTimeZone( 'Asia/Taipei' ) );
+		if ( $opened_at <= 0 || ! $date || $date->format( 'Y-m-d H:i:s' ) !== $updated_at ) {
+			return 0;
+		}
+		$now       = \time();
+		$timestamp = $date->getTimestamp();
+		if ( $timestamp < $opened_at - self::CLOCK_SKEW || $timestamp > $now + self::CLOCK_SKEW ) {
+			return 0;
+		}
+		return \min( $now, \max( $opened_at, $timestamp ) );
 	}
 
 	/**

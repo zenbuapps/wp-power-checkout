@@ -51,14 +51,32 @@ final class TcatPayPendingPaymentTest extends TestCase {
 		return $this->reload( $order );
 	}
 
-	/** 刷卡單的平台狀態；null = 查詢失敗 */
-	private function set_code( ?int $code ): void {
+	/**
+	 * 刷卡單的平台狀態；$code null = 查詢失敗
+	 *
+	 * @param int|null $code       狀態代碼
+	 * @param mixed    $updated_at 平台狀態時間（預設現在）
+	 */
+	private function set_code( ?int $code, mixed $updated_at = 'now' ): void {
+		$updated_at = 'now' === $updated_at ? $this->platform_time( 0 ) : $updated_at;
 		$this->fake_tcat_cmd(
 			TcatPayApiClient::CMD_COCS_ORDER_QUERY,
 			null === $code
 				? new \WP_Error( 'http_request_failed', 'cURL error 28: timeout' )
-				: fn( array $body ): array => $this->tcat_fixture( 'cocs_order_query_authorized', (string) $body['cust_order_no'], [ 'process_code' => $code ] )
+				: fn( array $body ): array => $this->tcat_fixture(
+					'cocs_order_query_authorized',
+					(string) $body['cust_order_no'],
+					[
+						'process_code'             => $code,
+						'process_code_update_time' => $updated_at,
+					]
+					)
 		);
+	}
+
+	/** $seconds 秒前的平台時間 */
+	private function platform_time( int $seconds, string $timezone = 'Asia/Taipei' ): string {
+		return (string) \wp_date( 'Y-m-d H:i:s', \time() - $seconds, new \DateTimeZone( $timezone ) );
 	}
 
 	/** 其他外掛在入帳途中丟例外 */
@@ -292,18 +310,88 @@ final class TcatPayPendingPaymentTest extends TestCase {
 	}
 
 	/** @group happy */
-	public function test_代碼14_由打開刷卡頁的時間起算30分鐘(): void {
-		$this->set_code( 14 );
+	public function test_代碼14_打開刷卡頁就觸發_由打開的時間起算30分鐘(): void {
 		$order = $this->create_order();
 		$this->opened_ago( $order, PendingPaymentWindow::WAIT - 60 );
+		$this->set_code( 14, $this->platform_time( PendingPaymentWindow::WAIT - 58 ) );
 		$this->assert_blocked( $order );
-		$this->travel( $order, 61 );
+		$this->travel( $order, 63 );
 		$this->assert_allowed( $order );
 
 		$order = $this->create_order();
-		$this->opened_ago( $order, PendingPaymentWindow::WAIT + 1 );
+		$this->opened_ago( $order, PendingPaymentWindow::WAIT + 10 );
+		$this->set_code( 14, $this->platform_time( PendingPaymentWindow::WAIT + 5 ) );
 		$this->assert_allowed( $order );
 		$this->assertContains( self::TRADE_NO, PendingPaymentWindow::get_unresolved( $this->reload( $order ), TcatPayGateway::ID ), '放行後仍要繼續查詢' );
+	}
+
+	/**
+	 * @group security
+	 * @testWith [1]
+	 *           [29]
+	 *           [31]
+	 *           [120]
+	 */
+	public function test_代碼14_在刷卡頁停留後才按確認_由狀態時間起算( int $opened_minutes ): void {
+		$order = $this->create_order();
+		$this->opened_ago( $order, $opened_minutes * 60 );
+		$this->set_code( 14, $this->platform_time( 60 ) );
+		$this->assert_blocked( $order );
+		$this->travel( $order, PendingPaymentWindow::WAIT - 90 );
+		$this->assert_blocked( $order );
+		$this->travel( $order, 60 );
+		$this->assert_allowed( $order );
+	}
+
+	/**
+	 * @group edge
+	 * @dataProvider provide_unusable_time
+	 */
+	public function test_代碼14_狀態時間不可用_不立刻放行也不永久擋住( callable $get_time ): void {
+		$order = $this->create_order();
+		$this->opened_ago( $order, 7200 );
+		$this->set_code( 14, $get_time( $this ) );
+		$this->assert_blocked( $order );
+		$this->travel( $order, PendingPaymentWindow::WAIT - 5 );
+		$this->assert_blocked( $order );
+		$this->travel( $order, 10 );
+		$this->assert_allowed( $order );
+	}
+
+	/** @return array<string, array{callable}> */
+	public static function provide_unusable_time(): array {
+		return [
+			'缺漏'         => [ static fn(): mixed => null ],
+			'空字串'        => [ static fn(): mixed => '' ],
+			'不是文字'       => [ static fn(): mixed => [ '2026-01-01 00:00:00' ] ],
+			'格式不符'       => [ static fn(): mixed => '2026/01/01 00:00' ],
+			'日期不存在'      => [ static fn(): mixed => '2026-02-31 00:00:00' ],
+			'零值'         => [ static fn(): mixed => '0000-00-00 00:00:00' ],
+			'以 UTC 回傳'   => [ static fn( self $test ): mixed => $test->platform_time( 60, 'UTC' ) ],
+			'以日本時間回傳'    => [ static fn( self $test ): mixed => $test->platform_time( 60, 'Asia/Tokyo' ) ],
+			'未來時間'       => [ static fn( self $test ): mixed => $test->platform_time( -86400 ) ],
+			'早於前往刷卡頁的時間' => [ static fn( self $test ): mixed => $test->platform_time( 86400 ) ],
+		];
+	}
+
+	/** @group edge */
+	public function test_代碼14_平台時鐘快一點_不會多等(): void {
+		$order = $this->create_order();
+		$this->opened_ago( $order, 7200 );
+		$this->set_code( 14, $this->platform_time( -120 ) );
+		$this->assert_blocked( $order );
+		$this->travel( $order, PendingPaymentWindow::WAIT + 5 );
+		$this->assert_allowed( $order );
+	}
+
+	/** @group edge */
+	public function test_代碼14_狀態時間一直更新_仍只等30分鐘(): void {
+		$order = $this->create_order();
+		$this->set_code( 14 );
+		$this->assert_blocked( $order );
+		$this->travel( $order, PendingPaymentWindow::WAIT + 5 );
+		$this->set_code( 14 );
+		$this->assert_allowed( $order );
 	}
 
 	/** @group edge */
