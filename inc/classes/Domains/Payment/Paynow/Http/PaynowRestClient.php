@@ -41,6 +41,7 @@ declare(strict_types=1);
 
 namespace J7\PowerCheckout\Domains\Payment\Paynow\Http;
 
+use J7\PowerCheckout\Domains\Payment\Paynow\DTOs\RefundResult;
 use J7\PowerCheckout\Domains\Payment\Paynow\Shared\Exceptions\PaynowApiException;
 use J7\PowerCheckout\Domains\Payment\Paynow\Shared\Helpers\PaynowErrorMessage;
 use J7\PowerCheckout\Shared\Errors\ErrorCode;
@@ -200,19 +201,28 @@ final class PaynowRestClient {
 	 * @param int $page  頁數（1 起算）
 	 * @param int $limit 每頁筆數
 	 * @return array{refunds: array<int, array<string, mixed>>, total_page: int|null} 這一頁的退款與總頁數（未提供為 null）
-	 * @throws \RuntimeException 連線失敗 / 非 JSON / type≠success
+	 * @throws PaynowApiException 連線失敗 / 非 JSON / type≠success / 列表格式與預期不同（不可當成沒有退款）
 	 */
 	public function list_refunds( int $page, int $limit ): array {
-		$res     = $this->request( 'GET', "/api/v1/refunds?Page={$page}&Limit={$limit}" );
-		$refunds = [];
-		foreach ( (array) ( $res['result'] ?? [] ) as $refund ) {
-			if ( \is_array( $refund ) ) {
-				/** @var array<string, mixed> $refund */
-				$refunds[] = $refund;
-			}
+		$res        = $this->request( 'GET', "/api/v1/refunds?Page={$page}&Limit={$limit}" );
+		$paginate   = \is_array( $res['paginate'] ?? null ) ? $res['paginate'] : [];
+		$total_page = $paginate['total_page'] ?? null;
+		$total      = $paginate['total_count'] ?? null;
+		$items      = $res['result'] ?? null;
+		// 官方文件沒寫列表格式：看不懂就當查詢失敗，否則會把已退款的訂單當成沒退過
+		if ( ! \is_array( $items ) || ! \array_is_list( $items ) || ( [] === $items && \is_numeric( $total ) && (int) $total > ( $page - 1 ) * $limit ) ) {
+			throw new PaynowApiException( 'PayNow 退款列表的格式與預期不同' );
 		}
-		$paginate   = $res['paginate'] ?? null;
-		$total_page = \is_array( $paginate ) ? ( $paginate['total_page'] ?? null ) : null;
+
+		$refunds = [];
+		foreach ( $items as $item ) {
+			$refund = \is_array( $item ) ? RefundResult::from( $item ) : null;
+			if ( null === $refund || '' === $refund->uuid || '' === $refund->intent_id ) {
+				throw new PaynowApiException( 'PayNow 退款列表的格式與預期不同（缺少退款編號或付款意圖編號）' );
+			}
+			/** @var array<string, mixed> $item */
+			$refunds[] = $item;
+		}
 
 		return [
 			'refunds'    => $refunds,

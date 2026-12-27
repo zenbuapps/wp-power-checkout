@@ -67,6 +67,9 @@ final class RefundManager {
 	/** @var int 主機與 PayNow 時間誤差容許秒數 */
 	private const CLOCK_SKEW = 300;
 
+	/** @var array<int, bool> 這個請求裡已核對舊備註、可以送出的訂單 [訂單 ID => 是否靠一次性放行] */
+	private static array $cleared = [];
+
 	/** Constructor */
 	public function __construct(
 		private readonly \WC_Order $order,
@@ -135,10 +138,6 @@ final class RefundManager {
 				if ( null !== $unknown ) {
 					throw new \RuntimeException( self::get_blocked_message( $unknown ) );
 				}
-				if ( self::needs_legacy_check( $this->order ) ) {
-					throw new \RuntimeException( '這張訂單有舊的退款失敗備註，還沒核對 PayNow 是否其實已經退款，這次沒有送出' );
-				}
-
 				// 兩個人同時按退款：先登記的先送，超出訂單金額的那筆不送
 				$sent = 0.0;
 				foreach ( self::get_refunds( $this->order ) as $other ) {
@@ -150,11 +149,11 @@ final class RefundManager {
 					throw new \RuntimeException( '退款金額超過訂單剩餘可退金額，可能有人同時送出退款，這筆沒有送出' );
 				}
 
+				$this->consume_legacy_clearance();
 				$refund->update_meta_data( self::STATE, self::SENDING );
 				$refund->update_meta_data( self::INTENT_ID, $intent_id );
 				$refund->update_meta_data( self::SENT_AT, (string) \time() );
 				$refund->save_meta_data();
-				self::mark_legacy_checked( $this->order ); // 之後的失敗備註都是這個版本寫的，不用再核對
 				return true;
 			}
 		);
@@ -491,37 +490,130 @@ final class RefundManager {
 	/**
 	 * 送出新退款前，核對舊版當成失敗的退款是否其實已經退了
 	 *
+	 * 可以送出時留下這個請求的通行記號，claim() 沒有記號就不送。
+	 *
 	 * @return string 不可送出的原因；空字串 = 可以送出
 	 */
 	public function get_legacy_block_reason(): string {
-		if ( ! self::needs_legacy_check( $this->order ) ) {
+		$order_id = $this->order->get_id();
+		unset( self::$cleared[ $order_id ] );
+		// 沒有付款意圖就不可能送出，也無從核對
+		if ( ! self::needs_legacy_check( $this->order ) || '' === ( new PaynowMetaKeys( $this->order ) )->get_payment_intent_id() ) {
 			return '';
 		}
-		$release = '確認後仍要退款，請重新整理訂單頁，在訂單操作選「已確認 PayNow 退款，允許再次退款」，再退一次';
 
+		$items       = [];
+		$is_complete = false;
+		$error       = '';
 		try {
 			$known                   = \array_map( fn( \WC_Order_Refund $refund ): string => $this->meta( $refund, self::UUID ), self::get_refunds( $this->order ) );
 			[ $items, $is_complete ] = $this->fetch_order_refunds( [ ...$known, ...$this->get_failed_uuids() ] );
+			$items                   = \array_filter( $items, static fn( array $item ): bool => ! $item[0]->is_failed() );
 		} catch ( \Throwable $e ) {
-			return "這張訂單有舊的退款失敗備註，可能其實已經退款，但向 PayNow 查詢失敗（{$e->getMessage()}），這次沒有送出。請稍後再試，或到 PayNow 商家後台確認。{$release}";
+			$error = $e->getMessage();
 		}
 
+		try {
+			$blocked = $this->locked( fn(): array => $this->decide_legacy( \array_keys( $items ), $is_complete ) );
+		} catch ( \Throwable $e ) {
+			return "還沒核對舊的退款失敗備註，這次沒有送出：{$e->getMessage()}";
+		}
+		if ( null === $blocked['uuids'] ) {
+			self::$cleared[ $order_id ] = $blocked['is_once'];
+			return '';
+		}
+
+		$release = '確認後仍要退款，請重新整理訂單頁，在訂單操作選「已確認 PayNow 退款，允許再次退款」，再退一次';
+		if ( '' !== $error ) {
+			return "這張訂單有舊的退款失敗備註，可能其實已經退款，但向 PayNow 查詢失敗（{$error}），這次沒有送出。請稍後再試，或到 PayNow 商家後台確認。{$release}（只限下一次）";
+		}
+		$incomplete = $is_complete ? '' : 'PayNow 的退款筆數太多，沒有查完，請到 PayNow 商家後台確認有沒有其他退款。';
+		if ( [] === $blocked['uuids'] ) {
+			return "這張訂單有舊的退款失敗備註，可能其實已經退款，這次沒有送出。{$incomplete}{$release}（只限下一次）";
+		}
 		$lines = [];
-		foreach ( $items as [ $result ] ) {
-			if ( ! $result->is_failed() ) {
-				$time    = 0 === $result->created_at ? '時間未提供' : (string) \wp_date( 'Y-m-d H:i', $result->created_at );
-				$lines[] = "{$time}，" . self::describe( $result, $result->uuid );
-			}
+		foreach ( $blocked['uuids'] as $uuid ) {
+			$result  = $items[ $uuid ][0];
+			$time    = 0 === $result->created_at ? '時間未提供' : (string) \wp_date( 'Y-m-d H:i', $result->created_at );
+			$lines[] = "{$time}，" . self::describe( $result, $uuid );
 		}
-		if ( [] !== $lines ) {
-			return 'PayNow 有訂單沒記錄到的退款，這次沒有送出：' . \implode( '；', $lines ) . "。如果就是這筆，請改用「手動退款」補上紀錄，不要再送一次。{$release}";
+		return 'PayNow 有訂單沒記錄到的退款，這次沒有送出：' . \implode( '；', $lines ) . "。如果就是這筆，請改用「手動退款」補上紀錄，不要再送一次。{$incomplete}{$release}";
+	}
+
+	/**
+	 * 依查到的退款與商家的放行決定能不能送出（在訂單鎖內執行）
+	 *
+	 * @param array<string> $uuids       PayNow 有、訂單沒記錄到的退款編號
+	 * @param bool          $is_complete 是否查完整份列表（查詢失敗為 false）
+	 * @return array{uuids: array<string>|null, is_once: bool} uuids：null = 可以送出，陣列 = 擋下（還沒放行的編號）；is_once：靠一次性放行才可以送出
+	 */
+	private function decide_legacy( array $uuids, bool $is_complete ): array {
+		$release = self::get_release( $this->order );
+		$new     = \array_values( \array_diff( $uuids, $release['uuids'] ) );
+		if ( [] === $new && $is_complete && [] === $release['uuids'] ) {
+			self::mark_legacy_checked( $this->order );
+			$this->order->delete_meta_data( PaynowMetaKeys::LEGACY_REFUND_RELEASE );
+			$this->order->save_meta_data();
 		}
-		if ( ! $is_complete ) {
-			return "這張訂單有舊的退款失敗備註，但 PayNow 的退款筆數太多，沒有查完，這次沒有送出。請到 PayNow 商家後台確認。{$release}";
+		if ( [] === $new && ( $is_complete || $release['once'] ) ) {
+			return [
+				'uuids'   => null,
+				'is_once' => ! $is_complete,
+			];
 		}
 
-		self::mark_legacy_checked( $this->order );
-		return '';
+		// 查到新的退款：先前因為查不到才給的放行不再算數
+		$release['once']                            = $release['once'] && [] === $new;
+		$release['shown'][ \get_current_user_id() ] = [
+			'uuids' => $new,
+			'once'  => ! $is_complete,
+		];
+		self::save_release( $this->order, $release );
+		return [
+			'uuids'   => $new,
+			'is_once' => false,
+		];
+	}
+
+	/**
+	 * 商家確認後放行：只略過這位使用者看到的退款編號；當時查詢失敗或沒查完，只放行下一次送出
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @return bool 是否有放行
+	 */
+	public static function release_legacy_block( \WC_Order $order ): bool {
+		return OrderLock::run(
+			$order,
+			OrderLock::PAYMENT,
+			static function () use ( $order ): bool {
+				if ( ! self::can_release( $order ) ) {
+					return false;
+				}
+				$release = self::get_release( $order );
+				$shown   = $release['shown'][ \get_current_user_id() ];
+				unset( $release['shown'][ \get_current_user_id() ] );
+				$release['uuids'] = \array_values( \array_unique( [ ...$release['uuids'], ...$shown['uuids'] ] ) );
+				$release['once']  = $release['once'] || $shown['once'];
+				self::save_release( $order, $release );
+
+				$note = '已人工確認 PayNow 的退款狀況，允許再次送出退款。';
+				if ( [] !== $shown['uuids'] ) {
+					$note .= '之後不再因為這些退款擋下：' . \implode( '、', $shown['uuids'] ) . '。';
+				}
+				$order->add_order_note( $note . ( $shown['once'] ? '這次沒有查完 PayNow 的退款，只放行下一次送出。' : '' ), 0, true );
+				return true;
+			}
+		);
+	}
+
+	/**
+	 * 目前的使用者是否看過擋下的結果，可以放行
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @return bool
+	 */
+	public static function can_release( \WC_Order $order ): bool {
+		return isset( self::get_release( $order )['shown'][ \get_current_user_id() ] ) && self::needs_legacy_check( $order );
 	}
 
 	/**
@@ -543,16 +635,67 @@ final class RefundManager {
 	}
 
 	/**
-	 * 記下已核對（或商家已確認），之後的退款不再查列表
+	 * 送出前確認舊備註已核對；靠一次性放行的，在這裡用掉（在訂單鎖內執行）
+	 *
+	 * @return void
+	 * @throws \RuntimeException 還沒核對，或放行已經被用掉
+	 */
+	private function consume_legacy_clearance(): void {
+		$order_id = $this->order->get_id();
+		$is_once  = self::$cleared[ $order_id ] ?? null;
+		unset( self::$cleared[ $order_id ] );
+		if ( ! self::needs_legacy_check( $this->order ) ) {
+			self::mark_legacy_checked( $this->order ); // 之後的失敗備註都是這個版本寫的，不用再核對
+			return;
+		}
+
+		$release = self::get_release( $this->order );
+		if ( null === $is_once || ( $is_once && ! $release['once'] ) ) {
+			throw new \RuntimeException( '這張訂單有舊的退款失敗備註，還沒核對 PayNow 是否其實已經退款，這次沒有送出' );
+		}
+		$release['once'] = false;
+		self::save_release( $this->order, $release );
+	}
+
+	/**
+	 * 記下已核對，之後的退款不再查列表
 	 *
 	 * @param \WC_Order $order 訂單
 	 * @return void
 	 */
-	public static function mark_legacy_checked( \WC_Order $order ): void {
+	private static function mark_legacy_checked( \WC_Order $order ): void {
 		if ( '' === (string) $order->get_meta( PaynowMetaKeys::LEGACY_REFUND_CHECKED ) ) {
 			$order->update_meta_data( PaynowMetaKeys::LEGACY_REFUND_CHECKED, 'yes' );
 			$order->save_meta_data();
 		}
+	}
+
+	/**
+	 * 取得放行紀錄
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @return array{shown: array<int, array{uuids: array<string>, once: bool}>, uuids: array<string>, once: bool}
+	 */
+	private static function get_release( \WC_Order $order ): array {
+		$release = $order->get_meta( PaynowMetaKeys::LEGACY_REFUND_RELEASE );
+		/** @var array{shown: array<int, array{uuids: array<string>, once: bool}>, uuids: array<string>, once: bool} */
+		return ( \is_array( $release ) ? $release : [] ) + [
+			'shown' => [],
+			'uuids' => [],
+			'once'  => false,
+		];
+	}
+
+	/**
+	 * 儲存放行紀錄
+	 *
+	 * @param \WC_Order            $order   訂單
+	 * @param array<string, mixed> $release 放行紀錄
+	 * @return void
+	 */
+	private static function save_release( \WC_Order $order, array $release ): void {
+		$order->update_meta_data( PaynowMetaKeys::LEGACY_REFUND_RELEASE, $release );
+		$order->save_meta_data();
 	}
 
 	// endregion

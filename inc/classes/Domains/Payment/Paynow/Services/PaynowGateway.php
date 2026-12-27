@@ -699,7 +699,7 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 
 		$actions[ self::ACTION_QUERY ]        = \__( 'PayNow 補查付款意圖（重新查詢付款狀態 / 補單）', 'power_checkout' );
 		$actions[ self::ACTION_REFUND_QUERY ] = \__( 'PayNow 退款查詢（更新退款明細）', 'power_checkout' );
-		if ( self::is_refundable_order( $order ) && RefundManager::needs_legacy_check( $order ) ) {
+		if ( self::is_refundable_order( $order ) && RefundManager::can_release( $order ) ) {
 			$actions[ self::ACTION_REFUND_RELEASE ] = \__( '已確認 PayNow 退款，允許再次退款', 'power_checkout' );
 		}
 
@@ -885,17 +885,22 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 	}
 
 	/**
-	 * 後台「已確認 PayNow 退款，允許再次退款」：商家到 PayNow 核對過，之後退款不再因舊的失敗備註被擋
+	 * 後台「已確認 PayNow 退款，允許再次退款」：只略過商家被擋下時看到的退款編號；當時查詢失敗的，只放行下一次送出
 	 *
 	 * @param \WC_Order $order 訂單
 	 * @return void
 	 */
 	public static function handle_refund_release_action( \WC_Order $order ): void {
-		if ( $order->get_payment_method() !== self::ID || ! RefundManager::needs_legacy_check( $order ) ) {
+		if ( $order->get_payment_method() !== self::ID ) {
 			return;
 		}
-		RefundManager::mark_legacy_checked( $order );
-		$order->add_order_note( '已人工確認 PayNow 的退款狀況，允許再次送出退款', 0, true );
+
+		try {
+			RefundManager::release_legacy_block( $order );
+		} catch ( \Throwable $e ) {
+			$order->add_order_note( "❌ 沒有放行 PayNow 退款：{$e->getMessage()}" );
+			Plugin::logger( "PayNow 退款放行失敗 #{$order->get_id()}", 'error', [ 'error' => $e->getMessage() ] );
+		}
 	}
 
 	// endregion

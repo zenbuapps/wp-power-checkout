@@ -798,6 +798,274 @@ final class PaynowRefundResultTest extends TestCase {
 		$this->assertArrayNotHasKey( 'pc_paynow_refund_release', PaynowGateway::add_order_actions( [], $fresh ) );
 	}
 
+	/** 讓退款列表回應指定的內容，傳回移除用的函式 */
+	private function override_list( callable $response ): \Closure {
+		$filter = static function ( mixed $pre, array $args, string $url ) use ( $response ): mixed {
+			return 'GET' === $args['method'] && \str_contains( $url, '/refunds?' ) ? $response( $url ) : $pre;
+		};
+		\add_filter( 'pre_http_request', $filter, 20, 3 );
+		return static fn(): bool => \remove_filter( 'pre_http_request', $filter, 20 );
+	}
+
+	/** 斷言沒有寫入「已核對」 */
+	private function assert_not_checked( \WC_Order $order ): void {
+		$fresh = \wc_get_order( $order->get_id() );
+		\assert( $fresh instanceof \WC_Order );
+		$this->assertSame( '', (string) $fresh->get_meta( PaynowMetaKeys::LEGACY_REFUND_CHECKED ) );
+	}
+
+	/**
+	 * @group security
+	 * @dataProvider provide_unreadable_lists
+	 * @param callable(array<string, mixed>): array<string, mixed> $body 由正常的一筆退款做出外層回應
+	 */
+	public function test_舊備註的訂單_退款列表格式不同時當查詢失敗( callable $body ): void {
+		$order   = $this->create_legacy_order();
+		$dto     = $this->refund_dto( 300.0, 'success' );
+		$restore = $this->override_list( fn(): array => $this->http( 200, $body( $dto ) ) );
+		$result  = $this->refund( $order, 300.0 );
+
+		$this->assertInstanceOf( \WP_Error::class, $result );
+		$this->assertStringContainsString( '查詢失敗', $result->get_error_message() );
+		$this->assertSame( [], $this->sent );
+		$this->assert_order( $order, 'processing', 0.0 );
+		$this->assert_not_checked( $order );
+
+		// 退款查詢同樣不可說「查不到退款」
+		$this->query( $order );
+		$this->assertStringContainsString( '退款查詢失敗', $this->notes( $order ) );
+		$this->assertStringNotContainsString( '查不到', $this->notes( $order ) );
+		$restore();
+
+		// 格式恢復正常：照常核對出那筆退款
+		$this->platform = [ $dto ];
+		$again          = $this->refund( $order, 300.0 );
+		$this->assertInstanceOf( \WP_Error::class, $again );
+		$this->assertStringContainsString( $dto['uuid'], $again->get_error_message() );
+		$this->assertSame( [], $this->sent );
+	}
+
+	/** @return array<string, array{callable}> */
+	public static function provide_unreadable_lists(): array {
+		$outer   = static fn( mixed $result, array $extra = [] ): array => [
+			'status'  => 200,
+			'type'    => 'success',
+			'message' => '',
+			'result'  => $result,
+		] + $extra;
+		$without = static fn( array $dto, string $key ): array => \array_diff_key( $dto, [ $key => 1 ] );
+		$other   = [
+			'uuid'            => 'rf_other',
+			'paymentIntentId' => 'pp_other',
+		];
+		return [
+			'多包一層 items'           => [ static fn( array $dto ): array => $outer( [ 'items' => [ $dto ] ] ) ],
+			'多包一層 data'            => [ static fn( array $dto ): array => $outer( [ 'data' => [ $dto ] ] ) ],
+			'多包一層且是空的'             => [ static fn(): array => $outer( [ 'items' => [] ] ) ],
+			'只有一筆、沒有包成清單'          => [ static fn( array $dto ): array => $outer( $dto ) ],
+			'項目缺 paymentIntentId'  => [ static fn( array $dto ): array => $outer( [ $without( $dto, 'paymentIntentId' ) ] ) ],
+			'paymentIntentId 是空字串' => [ static fn( array $dto ): array => $outer( [ [ 'paymentIntentId' => '' ] + $dto ] ) ],
+			'paymentIntentId 名稱不同' => [ static fn( array $dto ): array => $outer( [ $without( $dto, 'paymentIntentId' ) + [ 'intentId' => $dto['paymentIntentId'] ] ] ) ],
+			'項目缺 uuid'             => [ static fn( array $dto ): array => $outer( [ $without( $dto, 'uuid' ) ] ) ],
+			'uuid 是 null'          => [ static fn( array $dto ): array => $outer( [ [ 'uuid' => null ] + $dto ] ) ],
+			'第一筆正常、第二筆缺 uuid'      => [ static fn( array $dto ): array => $outer( [ $other, $without( $dto, 'uuid' ) ] ) ],
+			'項目不是物件'               => [ static fn( array $dto ): array => $outer( [ $dto['uuid'] ] ) ],
+			'result 為 null'        => [ static fn(): array => $outer( null ) ],
+			'result 是空字串'          => [ static fn(): array => $outer( '' ) ],
+			'result 是 false'       => [ static fn(): array => $outer( false ) ],
+			'沒有 result'            => [ static fn(): array => $without( $outer( null ), 'result' ) ],
+			'清單是空的，但總筆數不是 0'       => [
+				static fn(): array => $outer(
+				[],
+				[
+					'paginate' => [
+						'total_count' => 1,
+						'total_page'  => 1,
+					],
+				]
+			),
+			],
+		];
+	}
+
+	/** @group security */
+	public function test_舊備註的訂單_退款列表第二頁格式不同時也當查詢失敗(): void {
+		$order   = $this->create_legacy_order();
+		$others  = \array_map( fn(): array => $this->refund_dto( 10.0, 'success', 'pp_other' ), \range( 1, 50 ) );
+		$restore = $this->override_list( fn( string $url ): array => $this->http( 200, $this->envelope( \str_contains( $url, 'Page=1&' ) ? $others : null ) ) );
+		$result  = $this->refund( $order, 300.0 );
+		$restore();
+
+		$this->assertInstanceOf( \WP_Error::class, $result );
+		$this->assertSame( [], $this->sent );
+		$this->assert_not_checked( $order );
+	}
+
+	/** @group happy */
+	public function test_舊備註的訂單_合法的空清單才算沒有退過(): void {
+		$order   = $this->create_legacy_order();
+		$restore = $this->override_list( fn(): array => $this->http( 200, $this->envelope( [] ) ) );
+		$this->assertInstanceOf( \WC_Order_Refund::class, $this->refund( $order, 300.0 ) );
+		$restore();
+
+		$this->assertCount( 1, $this->sent );
+		$fresh = \wc_get_order( $order->get_id() );
+		\assert( $fresh instanceof \WC_Order );
+		$this->assertSame( 'yes', $fresh->get_meta( PaynowMetaKeys::LEGACY_REFUND_CHECKED ) );
+	}
+
+	/** @group security */
+	public function test_放行只略過看過的退款編號_出現新的編號再擋(): void {
+		$order          = $this->create_legacy_order();
+		$seen           = $this->refund_dto( 300.0, 'success' );
+		$this->platform = [ $seen ];
+		$this->assertInstanceOf( \WP_Error::class, $this->refund( $order, 200.0 ) );
+		$this->allow_again( $order );
+		$this->assertStringContainsString( $seen['uuid'], $this->notes( $order ) );
+
+		// 看過的不再擋，而且可以連續退
+		$this->assertInstanceOf( \WC_Order_Refund::class, $this->refund( $order, 200.0 ) );
+		$this->assertInstanceOf( \WC_Order_Refund::class, $this->refund( $order, 100.0 ) );
+		$this->assertCount( 2, $this->sent );
+		$this->assert_not_checked( $order );
+
+		// 新的編號：再擋，而且只列新的
+		$new = $this->refund_dto( 150.0, 'success' );
+		\array_unshift( $this->platform, $new );
+		$blocked = $this->refund( $order, 100.0 );
+		$this->assertInstanceOf( \WP_Error::class, $blocked );
+		$this->assertStringContainsString( $new['uuid'], $blocked->get_error_message() );
+		$this->assertStringNotContainsString( $seen['uuid'], $blocked->get_error_message() );
+		$this->assertCount( 2, $this->sent );
+
+		// 再放行一次：兩個編號都略過
+		$this->allow_again( $order );
+		$this->assertInstanceOf( \WC_Order_Refund::class, $this->refund( $order, 100.0 ) );
+		$this->assertCount( 3, $this->sent );
+	}
+
+	/** @group security */
+	public function test_放行後還沒退款就出現新的編號也會擋(): void {
+		$order          = $this->create_legacy_order();
+		$this->platform = [ $this->refund_dto( 300.0, 'success' ) ];
+		$this->refund( $order, 300.0 );
+		$this->allow_again( $order );
+
+		\array_unshift( $this->platform, $this->refund_dto( 300.0, 'processing' ) );
+		$this->assertInstanceOf( \WP_Error::class, $this->refund( $order, 300.0 ) );
+		$this->assertSame( [], $this->sent );
+	}
+
+	/** @group security */
+	public function test_放行後查詢失敗仍會擋(): void {
+		$order          = $this->create_legacy_order();
+		$this->platform = [ $this->refund_dto( 300.0, 'success' ) ];
+		$this->refund( $order, 300.0 );
+		$this->allow_again( $order );
+
+		$restore = $this->override_list( fn(): \WP_Error => new \WP_Error( 'http_request_failed', 'cURL error 28: timed out' ) );
+		$result  = $this->refund( $order, 300.0 );
+		$restore();
+		$this->assertInstanceOf( \WP_Error::class, $result );
+		$this->assertSame( [], $this->sent );
+	}
+
+	/** @group security */
+	public function test_查詢失敗時的放行只用於下一次送出(): void {
+		$order   = $this->create_legacy_order();
+		$restore = $this->override_list( fn(): \WP_Error => new \WP_Error( 'http_request_failed', 'cURL error 28: timed out' ) );
+		$this->refund( $order, 200.0 );
+		$this->allow_again( $order );
+		$this->assertInstanceOf( \WC_Order_Refund::class, $this->refund( $order, 200.0 ) );
+		$this->assertCount( 1, $this->sent );
+
+		$again = $this->refund( $order, 200.0 );
+		$this->assertInstanceOf( \WP_Error::class, $again );
+		$this->assertStringContainsString( '查詢失敗', $again->get_error_message() );
+		$this->assertCount( 1, $this->sent );
+		$this->assert_not_checked( $order );
+		$restore();
+
+		// 查詢恢復、PayNow 有訂單沒記錄到的退款：仍然擋下
+		$old              = $this->refund_dto( 300.0, 'success' );
+		$this->platform[] = $old;
+		$blocked          = $this->refund( $order, 200.0 );
+		$this->assertInstanceOf( \WP_Error::class, $blocked );
+		$this->assertStringContainsString( $old['uuid'], $blocked->get_error_message() );
+		$this->assertCount( 1, $this->sent );
+	}
+
+	/** @group security */
+	public function test_查詢失敗時放行_下次查得到退款就先擋並作廢放行(): void {
+		$order = $this->create_legacy_order();
+		$down  = fn(): \WP_Error => new \WP_Error( 'http_request_failed', 'cURL error 28: timed out' );
+
+		$restore = $this->override_list( $down );
+		$this->refund( $order, 300.0 );
+		$this->allow_again( $order );
+		$restore();
+
+		$this->platform = [ $this->refund_dto( 300.0, 'success' ) ];
+		$this->assertInstanceOf( \WP_Error::class, $this->refund( $order, 300.0 ) );
+		$restore = $this->override_list( $down );
+		$this->assertInstanceOf( \WP_Error::class, $this->refund( $order, 300.0 ) );
+		$restore();
+		$this->assertSame( [], $this->sent );
+	}
+
+	/** @group security */
+	public function test_放行只算按的人自己看過的編號(): void {
+		$order          = $this->create_legacy_order();
+		$first          = $this->refund_dto( 300.0, 'success' );
+		$this->platform = [ $first ];
+		$users          = [ self::factory()->user->create( [ 'role' => 'administrator' ] ), self::factory()->user->create( [ 'role' => 'administrator' ] ) ];
+		\wp_set_current_user( $users[0] );
+		$this->refund( $order, 300.0 );
+
+		// 另一個人看到兩筆；第一個人的畫面還是舊的
+		$second = $this->refund_dto( 300.0, 'success' );
+		\array_unshift( $this->platform, $second );
+		\wp_set_current_user( $users[1] );
+		$this->refund( $order, 300.0 );
+
+		\wp_set_current_user( $users[0] );
+		$this->allow_again( $order );
+		$result = $this->refund( $order, 300.0 );
+		$this->assertInstanceOf( \WP_Error::class, $result );
+		$this->assertStringContainsString( $second['uuid'], $result->get_error_message() );
+		$this->assertStringNotContainsString( $first['uuid'], $result->get_error_message() );
+		$this->assertSame( [], $this->sent );
+	}
+
+	/** @group edge */
+	public function test_還沒被擋下過就沒有放行選項_直接呼叫也無效(): void {
+		$order = $this->create_legacy_order();
+		$this->assertArrayNotHasKey( 'pc_paynow_refund_release', PaynowGateway::add_order_actions( [], $order ) );
+		PaynowGateway::handle_refund_release_action( $order );
+		$this->assertStringNotContainsString( '人工確認', $this->notes( $order ) );
+
+		$this->platform = [ $this->refund_dto( 300.0, 'success' ) ];
+		$this->assertInstanceOf( \WP_Error::class, $this->refund( $order, 300.0 ) );
+		$this->assertSame( [], $this->sent );
+	}
+
+	/** @group edge */
+	public function test_舊備註的訂單_列表沒查完時的放行只用一次(): void {
+		$order   = $this->create_legacy_order();
+		$others  = \array_map( fn(): array => $this->refund_dto( 10.0, 'success', 'pp_other' ), \range( 1, 50 ) );
+		$restore = $this->override_list( fn(): array => $this->http( 200, $this->envelope( $others ) ) );
+		$result  = $this->refund( $order, 200.0 );
+		$this->assertInstanceOf( \WP_Error::class, $result );
+		$this->assertStringContainsString( '沒有查完', $result->get_error_message() );
+
+		$this->allow_again( $order );
+		$this->assertInstanceOf( \WC_Order_Refund::class, $this->refund( $order, 200.0 ) );
+		$this->assertInstanceOf( \WP_Error::class, $this->refund( $order, 200.0 ) );
+		$restore();
+		$this->assertCount( 1, $this->sent );
+		$this->assert_not_checked( $order );
+	}
+
 	/** @group security */
 	public function test_舊備註的訂單_略過事前檢查直接送出也會擋下(): void {
 		$order  = $this->create_legacy_order();
