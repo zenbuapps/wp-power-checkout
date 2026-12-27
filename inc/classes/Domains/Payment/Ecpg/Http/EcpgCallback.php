@@ -147,13 +147,18 @@ final class EcpgCallback extends ApiBase {
 			throw new \Exception( "找不到訂單，MerchantTradeNo: {$trade_no}" );
 		}
 
-		// 冪等：已入帳則不重複處理（重送不重複入帳；另一編號的付款成功則加註重複付款）
-		if ( self::is_settled( $order ) ) {
-			self::note_duplicate_payment( $order, $decrypted, $trade_no );
-			return;
-		}
+		PendingPaymentWindow::settle(
+			$order,
+			static function () use ( $order, $decrypted, $trade_no ): void {
+				// 冪等：已入帳則不重複處理（重送不重複入帳；另一編號的付款成功則加註重複付款）
+				if ( self::is_settled( $order ) ) {
+					self::note_duplicate_payment( $order, $decrypted, $trade_no );
+					return;
+				}
 
-		( new StatusManager( $decrypted, $order ) )->update_order_status();
+				( new StatusManager( $decrypted, $order ) )->update_order_status();
+			}
+		);
 	}
 
 	/**

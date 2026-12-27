@@ -79,7 +79,14 @@ final class PendingManager {
 				Plugin::logger( "綠界站內付已付款但金額與訂單 #{$order->get_id()} 不符，未入帳", 'error', [ 'trade_no' => $trade_no ] );
 				continue;
 			}
-			( new StatusManager( $data, $order ) )->update_order_status();
+			PendingPaymentWindow::settle(
+				$order,
+				static function () use ( $order, $data ): void {
+					if ( $order->needs_payment() ) { // 查詢期間付款通知可能已經入帳
+						( new StatusManager( $data, $order ) )->update_order_status();
+					}
+				}
+			);
 			if ( ! $order->needs_payment() ) {
 				return;
 			}
