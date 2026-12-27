@@ -180,7 +180,7 @@ final class EcpgGateway extends AbstractPaymentGateway implements IGateway {
 					'merchant_trade_no' => ( new EcpayMetaKeys( $order ) )->get_trade_no(),
 					'order_id'          => (string) $order->get_id(),
 					'order_key'         => $order->get_order_key(),
-					'panel'             => EmbeddedPaymentPanel::get_texts( $order, $hint ),
+					'panel'             => EmbeddedPaymentPanel::get_texts( $hint ),
 				]
 			)
 		);

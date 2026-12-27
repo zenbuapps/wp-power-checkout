@@ -101,6 +101,12 @@ declare global {
 		 */
 		power_checkout_slp_embedded_data?: IShoplineEmbeddedData
 
+		/**
+		 * 站內付付款區的應付金額（訪客還沒登入或驗證 Email 時不存在）
+		 * @see inc/classes/Domains/Payment/Shared/Helpers/EmbeddedPaymentPanel.php
+		 */
+		power_checkout_embedded_payment_amount?: { text: string }
+
 		/** SHOPLINE Payments 官方 SDK 全域函式（由 cdn.shoplinepayments.com/sdk/v1/payment-web.js 注入） */
 		ShoplinePayments?: IShoplinePaymentsGlobal
 	}

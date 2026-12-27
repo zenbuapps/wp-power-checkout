@@ -20,14 +20,15 @@ section.pc-embedded-payment {
 
 .pc-embedded-payment .pc-embedded-payment__hint,
 .pc-embedded-payment .pc-embedded-payment__amount {
-	margin: 0 0 4px;
+	margin: 0 0 16px;
 	font-size: 16px;
 	line-height: 1.5;
 	color: inherit;
 }
 
+/* 未驗證的訪客沒有金額這一行，間距由提示負責；有金額時往上靠近提示 */
 .pc-embedded-payment .pc-embedded-payment__amount {
-	margin-bottom: 16px;
+	margin-top: -12px;
 	font-weight: 600;
 }
 

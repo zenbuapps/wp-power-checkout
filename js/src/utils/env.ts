@@ -52,3 +52,12 @@ export const PAYNOW_DATA: IPaynowData | undefined =
  */
 export const SLP_EMBEDDED_DATA: IShoplineEmbeddedData | undefined =
 	window?.power_checkout_slp_embedded_data
+
+/**
+ * 站內付付款區的「應付金額」文字
+ *
+ * 由 EmbeddedPaymentPanel::localize_amount 輸出；訪客還沒登入或驗證 Email 時 WooCommerce 不開放訂單資料，
+ * 此時為空字串，付款區不顯示金額。
+ */
+export const EMBEDDED_PAYMENT_AMOUNT: string =
+	window?.power_checkout_embedded_payment_amount?.text ?? ''

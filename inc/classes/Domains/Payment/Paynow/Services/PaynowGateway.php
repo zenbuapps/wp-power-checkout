@@ -218,7 +218,7 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 					'order_id'              => (string) $order->get_id(),
 					'order_key'             => $order->get_order_key(),
 					'awaiting_confirmation' => self::PENDING_CONFIRMATION === $pending_state ? 'yes' : 'no',
-					'panel'                 => EmbeddedPaymentPanel::get_texts( $order, \__( '訂單已建立，在下方完成付款後才算付款成功。', 'power_checkout' ) ),
+					'panel'                 => EmbeddedPaymentPanel::get_texts( \__( '訂單已建立，在下方完成付款後才算付款成功。', 'power_checkout' ) ),
 				]
 			)
 		);
