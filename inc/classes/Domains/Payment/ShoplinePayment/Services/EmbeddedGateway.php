@@ -24,6 +24,7 @@ use J7\PowerCheckout\Domains\Payment\ShoplinePayment\DTOs\Trade\Payment\CreateSd
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\DTOs\Trade\Payment\PaymentDTO;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Http\ApiClient;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Http\WebHook;
+use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Managers\EmbeddedPendingManager;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Managers\EmbeddedSyncManager;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Managers\SlpReconcileJob;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Shared\Abstracts\PaymentGateway;
@@ -350,6 +351,7 @@ final class EmbeddedGateway extends PaymentGateway implements IGateway, IEmbedde
 	 * @throws DispatchException 已付款或重複送出（409）
 	 */
 	private function claim( \WC_Order $order ): array {
+		EmbeddedPendingManager::reset( $order ); // 前面的付款都已確認過，這次重新計算等待時間
 		return OrderLock::run(
 			$order,
 			OrderLock::PAYMENT,

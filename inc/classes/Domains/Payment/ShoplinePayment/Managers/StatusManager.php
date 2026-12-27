@@ -26,6 +26,7 @@ use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Services\EmbeddedGateway;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Services\RedirectGateway;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Shared\Enums\ResponseStatus;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Shared\Enums\StatusSource;
+use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Shared\Helpers\EmbeddedAttempt;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Shared\Helpers\EmbeddedReference;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Shared\Helpers\SessionHistory;
 
@@ -122,6 +123,11 @@ final class StatusManager {
 	private function apply_status(): void {
 		$meta_keys     = new MetaKeys($this->order);
 		$processed_key = $this->get_processed_key();
+
+		// 站內付已收到明確失敗：記下來，之後查詢逾時也不必再等結果
+		if ( EmbeddedAttempt::is_failed_status( $this->_response_dto->status ) ) {
+			EmbeddedAttempt::save_status( $this->order, $this->_response_dto->tradeOrderId, $this->_response_dto->status );
+		}
 
 		// ① 冪等守衛：同一筆付款的同一狀態只處理一次（導回同步與 Webhook 共用）
 		if ($meta_keys->is_status_processed($processed_key)) {
