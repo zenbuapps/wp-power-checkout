@@ -110,7 +110,7 @@ final class EcpayReceiptSettingsDTO extends BaseSettingsDTO {
 	 * 實例化後：測試模式帶入綠界官方測試帳號（公開測試資訊，非正式憑證）。
 	 * 一般/公益用 2000132；政治獻金用 3002607。
 	 *
-	 * @see .claude/skills/ECPay-API-Skill/guides/25-receipt.md §前置需求
+	 * @see https://developers.ecpay.com.tw/64232/ 綠界電子收據「測試介接資訊」
 	 *
 	 * @return void
 	 */
@@ -130,7 +130,7 @@ final class EcpayReceiptSettingsDTO extends BaseSettingsDTO {
 
 		// 一般 / 公益測試帳號
 		$this->merchant_id = $this->merchant_id ?: '2000132';
-		$this->hash_key    = $this->hash_key ?: 'ejCk326UnaZWKisg';
-		$this->hash_iv     = $this->hash_iv ?: 'q9jcZX8Ib9LM8wYk';
+		$this->hash_key    = $this->hash_key ?: '5294y06JbISpM5x9';
+		$this->hash_iv     = $this->hash_iv ?: 'v77hoKGq4kWxNNIS';
 	}
 }
