@@ -43,6 +43,11 @@ section.pc-embedded-payment {
 	color: #1a1a1a;
 }
 
+/* 只由程式聚焦（給螢幕報讀器），不是可操作的元件，不畫焦點框 */
+.pc-embedded-payment .pc-embedded-payment__message:focus {
+	outline: none;
+}
+
 .pc-embedded-payment .pc-embedded-payment__message.is-error {
 	border-color: #b91c1c;
 	background: #fef2f2;

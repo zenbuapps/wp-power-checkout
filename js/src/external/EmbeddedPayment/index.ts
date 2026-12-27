@@ -120,12 +120,12 @@ export class EmbeddedPaymentPanel {
 
 	/** 付款已送出：欄位與按鈕移除，只留固定文字，無法再送第二次 */
 	showSent(): void {
-		this.showMessage(this.texts.sent_title, this.texts.sent)
+		const message = this.showMessage(this.texts.sent_title, this.texts.sent)
+		this.reveal(message)
 
-		// 手機上按鈕在長表單下方，表單移除後訊息會落在畫面上方之外，捲回來讓顧客看得到
-		if (this.root.getBoundingClientRect().top < 0) {
-			this.root.scrollIntoView({ block: 'center' })
-		}
+		// 剛按下的按鈕已移除，焦點移到訊息，讓螢幕報讀器唸出結果
+		message.tabIndex = -1
+		message.focus({ preventScroll: true })
 	}
 
 	/** 交易已在處理中（重新整理後），不渲染付款元件 */
@@ -145,6 +145,25 @@ export class EmbeddedPaymentPanel {
 		message.after(
 			this.createButton(this.texts.reload, () => window.location.reload())
 		)
+		this.reveal(message)
+	}
+
+	/**
+	 * 標題或訊息看不到時捲到畫面中央，已看得到就不捲動
+	 *
+	 * 手機上按鈕在長表單下方，表單移除後訊息會落在畫面外；用 elementFromPoint 檢查，
+	 * 被佈景的固定頁首蓋住也算看不到。
+	 */
+	private reveal(message: HTMLElement): void {
+		const isVisible = [this.title, message].every((element) => {
+			const { left, width, top, bottom } = element.getBoundingClientRect()
+			return [top + 1, bottom - 1].every((y) =>
+				this.root.contains(document.elementFromPoint(left + width / 2, y))
+			)
+		})
+		if (!isVisible) {
+			this.root.scrollIntoView({ block: 'center' })
+		}
 	}
 
 	private showMessage(title: string, text: string): HTMLElement {

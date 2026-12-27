@@ -40,6 +40,7 @@ use J7\PowerCheckout\Domains\Payment\EcpayAIO\Shared\Helpers\EcpayMetaKeys;
 use J7\PowerCheckout\Domains\Payment\EcpayAIO\Shared\Helpers\EcpayPaymentType;
 use J7\PowerCheckout\Domains\Payment\Shared\Abstracts\AbstractPaymentGateway;
 use J7\PowerCheckout\Domains\Payment\Shared\Interfaces\IGateway;
+use J7\PowerCheckout\Domains\Payment\Shared\Services\PaymentInfoView;
 use J7\PowerCheckout\Domains\Payment\Shared\Utils\GatewayUtils;
 use J7\PowerCheckout\Domains\Settings\Services\SettingTabService;
 use J7\PowerCheckout\Plugin;
@@ -99,6 +100,10 @@ final class EcpgGateway extends AbstractPaymentGateway implements IGateway {
 	 */
 	protected function before_process_payment( \WC_Order $order ): string {
 		$payment = ( new EcpgMetaKeys( $order ) )->get_payment();
+
+		// 每次付款都換新的 MerchantTradeNo，上一次的 Token 不能再用；本次失敗或改取號時不可留著讓完成頁顯示刷卡區
+		$order->delete_meta_data( self::TOKEN_META_KEY );
+		$order->save_meta_data();
 
 		if ( $payment->is_get_code_payment() ) {
 			$this->get_code( $order, $payment );
@@ -160,6 +165,31 @@ final class EcpgGateway extends AbstractPaymentGateway implements IGateway {
 	}
 
 	/**
+	 * 完成頁是否該顯示刷卡區：最後一次付款選信用卡，且已取得 Token
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @return bool
+	 */
+	private static function is_card_form_available( \WC_Order $order ): bool {
+		return '' !== self::get_ecpg_token( $order ) && ! ( new EcpgMetaKeys( $order ) )->get_payment()->is_get_code_payment();
+	}
+
+	/**
+	 * [thank-you 頁] 沒有刷卡區的待付款訂單顯示取號繳費資訊與「前往付款」（woocommerce_thankyou_ecpay_ecpg）
+	 *
+	 * @param int $order_id 訂單 ID
+	 * @return void
+	 */
+	public static function render_pending_payment_notice( int $order_id ): void {
+		$order = \wc_get_order( $order_id );
+		if ( ! $order instanceof \WC_Order || self::ID !== $order->get_payment_method() || ! $order->needs_payment() || self::is_card_form_available( $order ) ) {
+			return;
+		}
+
+		PaymentInfoView::render_pending_notice( $order );
+	}
+
+	/**
 	 * 於 order-received 頁曝露前端站內付 SDK 渲染所需的「逐訂單」資料
 	 *
 	 * 站內付 2.0 的 token 在 before_process_payment（下單時）才產生，block checkout「下單前」尚無
@@ -174,11 +204,11 @@ final class EcpgGateway extends AbstractPaymentGateway implements IGateway {
 	 * @return void
 	 */
 	protected function before_order_received( \WC_Order $order ): void {
-		$token = self::get_ecpg_token( $order );
-		if ( '' === $token ) {
-			// 無 token 代表未成功取號，不渲染 SDK（避免前端 throw）
+		// 沒有 Token，或最後一次選的是 ATM / 超商取號：不顯示刷卡區，由 render_pending_payment_notice 顯示繳費資訊
+		if ( ! self::is_card_form_available( $order ) ) {
 			return;
 		}
+		$token = self::get_ecpg_token( $order );
 
 		// 確保前端 bundle 已註冊 / enqueue（與退款、發票表單共用同一 handle）
 		SettingTabService::enqueue_vue_app();
@@ -437,6 +467,9 @@ final class EcpgGateway extends AbstractPaymentGateway implements IGateway {
 
 		// 整合區塊結帳
 		\add_action( 'woocommerce_blocks_loaded', [ __CLASS__, 'register_checkout_blocks' ] );
+
+		// 完成頁：取號繳費資訊與「前往付款」
+		\add_action( 'woocommerce_thankyou_' . self::ID, [ __CLASS__, 'render_pending_payment_notice' ] );
 	}
 
 	/** 註冊區塊結帳支援（仿 AIO / SLP） */

@@ -166,6 +166,13 @@ final class PaynowCallback extends ApiBase {
 			return;
 		}
 
+		// 已付款的訂單又有另一筆付款意圖收到款項（例：改刷卡後又繳了先前的代碼）：留備註請商家確認是否要退
+		if ( 'Success' === ( $payload['Status'] ?? '' ) && $order->is_paid()
+			&& ( new PaynowMetaKeys( $order ) )->get_payment_intent_id() !== $payment_intent_id ) {
+			$order->add_order_note( "⚠️ PayNow 疑似重複付款：訂單已付款，又收到另一筆付款成功通知（PaymentIntentId={$payment_intent_id}），請至 PayNow 後台確認是否需要退款" );
+			return;
+		}
+
 		// 7. 冪等：已 processing → skip（PayNow 重送通知不重複處理）
 		if ( $order->has_status( OrderStatus::PROCESSING->value ) ) {
 			return;

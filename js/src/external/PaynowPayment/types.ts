@@ -40,6 +40,9 @@ export interface IPaynowData {
 	/** 訂單 order_key（WC 原生擁有權憑證，組 order-received URL 用） */
 	order_key: string
 
+	/** 已送出付款、等待 PayNow 通知結果（'yes' 時付款元件不能再載入，只顯示「付款確認中」） */
+	awaiting_confirmation?: 'yes' | 'no'
+
 	/** 付款區文字（EmbeddedPaymentPanel::get_texts） */
 	panel: IEmbeddedPaymentTexts
 }

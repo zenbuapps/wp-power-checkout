@@ -11,6 +11,9 @@ use J7\PowerCheckout\Domains\Payment\Ecpg\Shared\Helpers\EcpgMetaKeys;
 use J7\PowerCheckout\Domains\Payment\NewebpayMpg\Services\MpgRedirectGateway;
 use J7\PowerCheckout\Domains\Payment\NewebpayMpg\Shared\Enums\MpgPaymentMethod;
 use J7\PowerCheckout\Domains\Payment\NewebpayMpg\Shared\Helpers\MpgMetaKeys;
+use J7\PowerCheckout\Domains\Payment\Paynow\Services\PaynowGateway;
+use J7\PowerCheckout\Domains\Payment\Paynow\Shared\Enums\PaynowPaymentMethod;
+use J7\PowerCheckout\Domains\Payment\Paynow\Shared\Helpers\PaynowMetaKeys;
 use J7\PowerCheckout\Domains\Payment\Payuni\Services\PayuniUppGateway;
 use J7\PowerCheckout\Domains\Payment\Payuni\Shared\Enums\PayuniPaymentMethod;
 use J7\PowerCheckout\Domains\Payment\Payuni\Shared\Helpers\PayuniMetaKeys;
@@ -29,6 +32,7 @@ final class PaymentInfoResolver {
 	 *
 	 * @param \WC_Order $order 訂單
 	 * @return PaymentInfoDTO|null 付款方式不支援或尚未取號回 null
+	 * @phpstan-impure 讀取的 meta 可能在兩次呼叫之間寫入
 	 */
 	public static function from_order( \WC_Order $order ): ?PaymentInfoDTO {
 		$info = match ( $order->get_payment_method() ) {
@@ -37,6 +41,7 @@ final class PaymentInfoResolver {
 			PayuniUppGateway::ID   => self::from_payuni( ( new PayuniMetaKeys( $order ) )->get_payment_info() ),
 			EcpgGateway::ID        => self::from_ecpg( $order ),
 			TcatPayGateway::ID     => self::from_tcat_pay( new TcatPayMetaKeys( $order ) ),
+			PaynowGateway::ID      => self::from_paynow( ( new PaynowMetaKeys( $order ) )->get_payment_info() ),
 			default                => null,
 		};
 
@@ -118,6 +123,36 @@ final class PaymentInfoResolver {
 			barcode_2: self::text( $info, 'st_barcode2' ),
 			barcode_3: self::text( $info, 'st_barcode3' ),
 			expire: self::text( $info, 'expire_date' ),
+		);
+	}
+
+	/**
+	 * PayNow（查詢付款意圖回應的 meta：ATM 為 atmInfo、超商代碼為 convenienceStoreInfo）
+	 *
+	 * @param array<string, mixed> $info _pc_paynow_payment_info
+	 * @return PaymentInfoDTO
+	 */
+	private static function from_paynow( array $info ): PaymentInfoDTO {
+		$atm   = \is_array( $info['atmInfo'] ?? null ) ? $info['atmInfo'] : [];
+		$store = \is_array( $info['convenienceStoreInfo'] ?? null ) ? $info['convenienceStoreInfo'] : [];
+		$code  = self::text( $atm, 'virtualAccountNo' );
+		$type  = self::text( $store, 'codeType' );
+
+		// 期限格式為 2026-12-29T23:59:59+08:00，換成顧客看得懂的台灣時間
+		$expire = self::text( '' !== $code ? $atm : $store, 'expiredAt' );
+		$date   = \date_create_immutable_from_format( \DATE_ATOM, $expire );
+
+		return new PaymentInfoDTO(
+			method: '' !== $code ? PaynowPaymentMethod::ATM->label() : PaynowPaymentMethod::ConvenienceStore->label(),
+			bank_code: self::text( $atm, 'bankCode' ),
+			store: match ( $type ) {
+				'ibon'      => '7-ELEVEN ibon',
+				'fami_port' => '全家 FamiPort',
+				default     => $type,
+			},
+			code_label: self::code_label( '' !== $code ),
+			code: '' !== $code ? $code : self::text( $store, 'payCodeNo' ),
+			expire: $date ? $date->setTimezone( new \DateTimeZone( 'Asia/Taipei' ) )->format( 'Y-m-d H:i:s' ) : $expire,
 		);
 	}
 

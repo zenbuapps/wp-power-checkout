@@ -80,6 +80,10 @@ const resolveCheckoutError = (
  */
 const startPaynow = async (data: IPaynowData): Promise<void> => {
 	const panel = new EmbeddedPaymentPanel(data.panel)
+	if (data.awaiting_confirmation === 'yes') {
+		panel.showWaiting()
+		return
+	}
 	panel.container(data.container_id)
 
 	try {

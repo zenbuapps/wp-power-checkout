@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace J7\PowerCheckout\Domains\Payment\Shared\Services;
 
 use J7\PowerCheckout\Domains\Payment\EcpayAIO\Services\AioRedirectGateway;
+use J7\PowerCheckout\Domains\Payment\Ecpg\Services\EcpgGateway;
 use J7\PowerCheckout\Domains\Payment\NewebpayMpg\Services\MpgRedirectGateway;
+use J7\PowerCheckout\Domains\Payment\Paynow\Services\PaynowGateway;
 use J7\PowerCheckout\Domains\Payment\Payuni\Services\PayuniUppGateway;
 use J7\PowerCheckout\Domains\Payment\Shared\DTOs\PaymentInfoDTO;
 use J7\PowerCheckout\Domains\Payment\Shared\Helpers\PaymentInfoResolver;
@@ -22,7 +24,7 @@ final class PaymentInfoView {
 	private const HANDLE = 'pc-payment-info';
 
 	/** @var array<int, string> 完成頁使用本區塊的付款方式 */
-	private const GATEWAY_IDS = [ AioRedirectGateway::ID, MpgRedirectGateway::ID, PayuniUppGateway::ID ];
+	private const GATEWAY_IDS = [ AioRedirectGateway::ID, MpgRedirectGateway::ID, PayuniUppGateway::ID, EcpgGateway::ID, PaynowGateway::ID ];
 
 	/** Register hooks */
 	public static function register_hooks(): void {
@@ -62,6 +64,36 @@ final class PaymentInfoView {
 		} catch ( \Throwable $e ) {
 			Plugin::logger( "PaymentInfoView::enqueue_assets 失敗：{$e->getMessage()}", 'error' );
 		}
+	}
+
+	/**
+	 * [站內付完成頁] 沒有顯示付款區的待付款訂單：已取號列出繳費資訊，並提供「前往付款」連結
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @return void
+	 */
+	public static function render_pending_notice( \WC_Order $order ): void {
+		$payment_info = PaymentInfoResolver::from_order( $order );
+		if ( $payment_info ) {
+			echo self::get_html( // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- 內容已逐欄 escape
+				$payment_info,
+				'pc-embedded-payment-info',
+				\__( '請於繳費期限內完成付款，付款完成後訂單會自動更新。', 'power_checkout' )
+			);
+		}
+
+		if ( ! $order->has_status( 'pending' ) ) {
+			return; // failed 訂單 WC 模板已自帶付款按鈕
+		}
+
+		\printf(
+			'<div class="woocommerce-info pc-embedded-pending-payment">%1$s <a href="%2$s" class="button pay">%3$s</a></div>',
+			$payment_info
+				? \esc_html__( '如需重新付款或改用其他付款方式，請點選「前往付款」。', 'power_checkout' )
+				: \esc_html__( '此訂單尚未完成付款，請點選「前往付款」。', 'power_checkout' ),
+			\esc_url( $order->get_checkout_payment_url() ),
+			\esc_html__( '前往付款', 'power_checkout' )
+		);
 	}
 
 	/**

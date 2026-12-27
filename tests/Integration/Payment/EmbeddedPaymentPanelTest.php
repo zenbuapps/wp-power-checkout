@@ -7,7 +7,11 @@ declare( strict_types=1 );
 
 namespace Tests\Integration\Payment;
 
+use J7\PowerCheckout\Domains\Payment\EcpayAIO\Shared\Enums\EcpayPaymentMethod;
+use J7\PowerCheckout\Domains\Payment\EcpayAIO\Shared\Helpers\EcpayMetaKeys;
 use J7\PowerCheckout\Domains\Payment\Ecpg\Services\EcpgGateway;
+use J7\PowerCheckout\Domains\Payment\Ecpg\Shared\Helpers\EcpgMetaKeys;
+use J7\PowerCheckout\Domains\Payment\Paynow\Managers\StatusManager;
 use J7\PowerCheckout\Domains\Payment\Paynow\Services\PaynowGateway;
 use J7\PowerCheckout\Domains\Payment\Paynow\Shared\Helpers\PaynowMetaKeys;
 use J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\Services\PayuniUniEmbedGateway;
@@ -35,6 +39,9 @@ final class EmbeddedPaymentPanelTest extends TestCase {
 
 	/** 清理 */
 	public function tear_down(): void {
+		\remove_all_filters( 'paynow_mock_retrieve_payment_intent_response' );
+		\remove_all_filters( 'paynow_mock_retrieve_exception' );
+		\remove_all_filters( 'pre_http_request' );
 		unset( $_GET['key'] );
 		$this->reset_slp_embedded_http();
 		\wp_deregister_script( SettingTabService::$handle );
@@ -98,6 +105,225 @@ final class EmbeddedPaymentPanelTest extends TestCase {
 			'PayNow'   => [ PaynowGateway::class, 'power_checkout_paynow_data' ],
 			'SHOPLINE' => [ EmbeddedGateway::class, 'power_checkout_slp_embedded_data' ],
 		];
+	}
+
+	/**
+	 * 綠界：最後一次選 ATM / 超商時不顯示刷卡區（即使還留著舊 Token），改列繳費資訊；改回信用卡再顯示刷卡區
+	 *
+	 * @group edge
+	 */
+	public function test_綠界取號後不顯示刷卡區_改回信用卡再顯示(): void {
+		$order = $this->create_embedded_order( EcpgGateway::ID );
+		$order->update_meta_data( '_pc_ecpay_ecpg_token', 'token' );
+		$order->save();
+		$meta = new EcpgMetaKeys( $order );
+
+		// 取號失敗：沒有號碼可列，只提供「前往付款」
+		$meta->update_payment( EcpayPaymentMethod::ATM );
+		$this->assertNull( $this->render_order_received( new EcpgGateway(), $order, 'power_checkout_ecpg_data' ) );
+		$html = $this->render_notice( EcpgGateway::class, $order );
+		$this->assertStringNotContainsString( '繳費資訊', $html );
+		$this->assertStringContainsString( '前往付款', $html );
+
+		// 已取號
+		( new EcpayMetaKeys( $order ) )->update_payment_info(
+			[
+				'ATMInfo' => [
+					'BankCode'   => '822',
+					'vAccount'   => '9103522175887271',
+					'ExpireDate' => '2099/12/31',
+				],
+			]
+		);
+		$this->assertNull( $this->render_order_received( new EcpgGateway(), $order, 'power_checkout_ecpg_data' ) );
+		$this->assertStringContainsString( '9103522175887271', $this->render_notice( EcpgGateway::class, $order ) );
+
+		// 改回信用卡
+		$meta->update_payment( EcpayPaymentMethod::CREDIT );
+		$this->assertNotNull( $this->render_order_received( new EcpgGateway(), $order, 'power_checkout_ecpg_data' ) );
+		$this->assertSame( '', $this->render_notice( EcpgGateway::class, $order ) );
+	}
+
+	/**
+	 * PayNow：完成頁向 PayNow 查到已取號 → 不顯示付款元件，列出帳號與台灣時間期限，且不存 QR code 圖檔
+	 *
+	 * @dataProvider provide_paynow_codes
+	 * @group happy
+	 *
+	 * @param array<string, mixed> $meta     付款意圖的 meta
+	 * @param array<int, string>   $expected 頁面應出現的文字
+	 */
+	public function test_PayNow取號後顯示繳費資訊( array $meta, array $expected ): void {
+		$order = $this->create_embedded_order( PaynowGateway::ID );
+		$this->mock_paynow_intent( 'pending_review', $meta );
+
+		$this->assertNull( $this->render_order_received( new PaynowGateway(), $order, 'power_checkout_paynow_data' ) );
+
+		$html = $this->render_notice( PaynowGateway::class, $order );
+		foreach ( $expected as $text ) {
+			$this->assertStringContainsString( $text, $html );
+		}
+		$this->assertArrayNotHasKey( 'qrCode', ( new PaynowMetaKeys( $order ) )->get_payment_info()['convenienceStoreInfo'] ?? [] );
+	}
+
+	/** @return array<string, array{array<string, mixed>, array<int, string>}> */
+	public static function provide_paynow_codes(): array {
+		return [
+			'ATM'  => [
+				[
+					'atmInfo'              => [
+						'bankCode'         => '009',
+						'virtualAccountNo' => '95533636300015',
+						'expiredAt'        => '2099-12-29T15:59:59+00:00',
+					],
+					'convenienceStoreInfo' => null,
+				],
+				[ 'ATM 虛擬帳號', '009', '95533636300015', '2099-12-29 23:59:59', '前往付款' ],
+			],
+			'ibon' => [
+				[
+					'atmInfo'              => null,
+					'convenienceStoreInfo' => [
+						'codeType'  => 'ibon',
+						'payCodeNo' => 'PNM7110163630000180',
+						'expiredAt' => '2099-12-29T23:59:59+08:00',
+						'qrCode'    => 'aaaa',
+					],
+				],
+				[ '超商代碼', '7-ELEVEN ibon', 'PNM7110163630000180', '2099-12-29 23:59:59' ],
+			],
+		];
+	}
+
+	/**
+	 * PayNow：尚未送出或查詢失敗照舊顯示付款元件；已送出刷卡只顯示「付款確認中」
+	 *
+	 * @group edge
+	 */
+	public function test_PayNow依付款意圖狀態顯示付款元件或確認中(): void {
+		$order = $this->create_embedded_order( PaynowGateway::ID );
+		foreach ( [ 'draft' => 'no', 'canceled' => 'no', 'pending_review' => 'yes', 'success' => 'yes' ] as $status => $awaiting ) {
+			$this->mock_paynow_intent( $status, [ 'atmInfo' => null ] );
+			$data = $this->render_order_received( new PaynowGateway(), $order, 'power_checkout_paynow_data' );
+			$this->assertSame( $awaiting, $data['awaiting_confirmation'] ?? null, $status );
+			\wp_deregister_script( SettingTabService::$handle );
+		}
+
+		\add_filter( 'paynow_mock_retrieve_exception', '__return_true' );
+		$data = $this->render_order_received( new PaynowGateway(), $order, 'power_checkout_paynow_data' );
+		$this->assertSame( 'no', $data['awaiting_confirmation'] ?? null );
+		$this->assertSame( '', $this->render_notice( PaynowGateway::class, $order ) );
+	}
+
+	/**
+	 * PayNow：取號後重新付款換新的付款意圖與編號；舊代碼仍能結算，之後再收到新的一筆只留備註
+	 *
+	 * @group edge
+	 */
+	public function test_PayNow取號後重新付款_舊代碼仍能結算(): void {
+		$order = $this->create_embedded_order( PaynowGateway::ID );
+		$meta  = new PaynowMetaKeys( $order );
+		$meta->update_trade_no( "PCN{$order->get_id()}" );
+		$meta->update_payment_info( [ 'atmInfo' => [ 'virtualAccountNo' => '95533636300015' ] ] );
+
+		$sent = [];
+		\add_filter(
+			'pre_http_request',
+			static function ( $pre, array $args ) use ( &$sent ): array {
+				$sent[] = \json_decode( (string) $args['body'], true )['paymentNo'] ?? '';
+				return [
+					'headers'  => [],
+					'body'     => '{"status":200,"type":"success","result":{"id":"pp_new","secret":"pp_new_st","status":"draft"}}',
+					'response' => [
+						'code'    => 200,
+						'message' => 'OK',
+					],
+					'cookies'  => [],
+				];
+			},
+			10,
+			2
+		);
+		$this->assertSame( 'success', ( new PaynowGateway() )->process_payment( $order->get_id() )['result'] );
+
+		$order = \wc_get_order( $order->get_id() );
+		$meta  = new PaynowMetaKeys( $order );
+		$this->assertCount( 1, $sent );
+		$this->assertMatchesRegularExpression( "/^PCN{$order->get_id()}_\\d+$/", $sent[0] );
+		$this->assertSame( [ 'pp_new', 'pp_new_st', [] ], [ $meta->get_payment_intent_id(), $meta->get_secret(), $meta->get_payment_info() ] );
+
+		// 舊意圖遲到的待繳通知不可蓋掉目前狀態
+		$notify = [
+			'Status'          => 'WaitForPayment',
+			'PaymentIntentId' => 'pp_old',
+			'PaymentType'     => 'ATM',
+			'Amount'          => '1000',
+		];
+		( new StatusManager( $notify, $order ) )->update_order_status();
+		$this->assertSame( [], $meta->get_payment_info() );
+
+		// 舊代碼收到款項：反查得到訂單並結算，退款 / 查詢改用實際付款的意圖
+		$found = PaynowMetaKeys::get_order_by_payment_intent_id( 'pp_old' );
+		$this->assertSame( $order->get_id(), $found?->get_id() );
+		( new StatusManager( \array_merge( $notify, [ 'Status' => 'Success' ] ), $found ) )->update_order_status();
+		$order = \wc_get_order( $order->get_id() );
+		$this->assertSame( 'processing', $order->get_status() );
+		$this->assertSame( 'pp_old', ( new PaynowMetaKeys( $order ) )->get_payment_intent_id() );
+		$this->assertSame( $order->get_id(), PaynowMetaKeys::get_order_by_payment_intent_id( 'pp_new' )?->get_id() );
+	}
+
+	/**
+	 * 建立待付款的站內付訂單（PayNow 另寫入付款意圖）
+	 *
+	 * @param string $gateway_id gateway id
+	 * @return \WC_Order
+	 */
+	private function create_embedded_order( string $gateway_id ): \WC_Order {
+		$order = $this->create_wc_order();
+		$order->set_payment_method( $gateway_id );
+		$order->set_currency( 'TWD' );
+		$order->set_total( '1000' );
+		$order->save();
+		if ( PaynowGateway::ID === $gateway_id ) {
+			$meta = new PaynowMetaKeys( $order );
+			$meta->update_payment_intent_id( 'pp_old' );
+			$meta->update_secret( 'pp_old_st' );
+		}
+		return $order;
+	}
+
+	/**
+	 * 模擬 PayNow 查詢付款意圖的回應
+	 *
+	 * @param string               $status 付款意圖狀態
+	 * @param array<string, mixed> $meta   付款意圖的 meta
+	 */
+	private function mock_paynow_intent( string $status, array $meta ): void {
+		\remove_all_filters( 'paynow_mock_retrieve_payment_intent_response' );
+		\add_filter(
+			'paynow_mock_retrieve_payment_intent_response',
+			static fn (): array => [
+				'status' => 200,
+				'type'   => 'success',
+				'result' => [
+					'status' => $status,
+					'meta'   => $meta,
+				],
+			]
+		);
+	}
+
+	/**
+	 * 取得完成頁繳費資訊 / 前往付款的輸出
+	 *
+	 * @param class-string $gateway_class gateway
+	 * @param \WC_Order    $order         訂單
+	 * @return string
+	 */
+	private function render_notice( string $gateway_class, \WC_Order $order ): string {
+		\ob_start();
+		$gateway_class::render_pending_payment_notice( $order->get_id() );
+		return (string) \ob_get_clean();
 	}
 
 	/**
