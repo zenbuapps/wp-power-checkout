@@ -298,7 +298,7 @@ final class PayuniUniEmbedGateway extends AbstractPaymentGateway implements IPay
 
 		$is_ready = AttemptOutcome::READY === $state;
 		$token_at = $attempts->current()['token_at'] ?? 0;
-		$panel    = EmbeddedPaymentPanel::get_texts( $order );
+		$panel    = EmbeddedPaymentPanel::get_texts();
 		if ( AttemptOutcome::WAITING === $state ) {
 			$panel['waiting'] = $attempts->get_waiting_message();
 		}

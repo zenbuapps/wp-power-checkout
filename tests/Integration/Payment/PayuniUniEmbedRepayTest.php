@@ -1241,7 +1241,7 @@ final class PayuniUniEmbedRepayTest extends TestCase {
 		$no = "PCE{$order->get_id()}";
 		$meta->update_trade_no( $no );
 		$this->trades[ $no ] = $this->trade( $no, 1 );
-		$amount_id = AttemptManager::amount_id( $order );
+		$amount_id           = AttemptManager::amount_id( $order );
 		$order->set_total( 1500 );
 		$order->save();
 		$this->assertSame( 409, $this->submit( $order, [ 'amount_id' => $amount_id ] )->get_status() );

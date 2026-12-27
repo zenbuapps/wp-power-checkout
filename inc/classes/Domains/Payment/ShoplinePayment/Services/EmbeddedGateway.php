@@ -177,7 +177,7 @@ final class EmbeddedGateway extends PaymentGateway implements IGateway, IEmbedde
 				'container_id'          => self::CONTAINER_ID,
 				'order_received_url'    => $this->get_return_url( $fresh ),
 				'awaiting_confirmation' => self::is_awaiting( $last_payment ) ? 'yes' : 'no',
-				'panel'                 => EmbeddedPaymentPanel::get_texts( $fresh ),
+				'panel'                 => EmbeddedPaymentPanel::get_texts(),
 			]
 		);
 	}
