@@ -37,6 +37,7 @@ use J7\PowerCheckout\Domains\Logistics\Ecpay\DTOs\CreateReturnParams;
 use J7\PowerCheckout\Domains\Logistics\Ecpay\DTOs\CreateShipmentParams;
 use J7\PowerCheckout\Domains\Logistics\Ecpay\DTOs\EcpayLogisticsSettingsDTO;
 use J7\PowerCheckout\Domains\Logistics\Ecpay\DTOs\StoreSelectionParams;
+use J7\PowerCheckout\Domains\Logistics\Ecpay\Shared\Exceptions\EcpayLogisticsException;
 use J7\PowerCheckout\Shared\Helpers\EcpayAesCrypto as AesCrypto;
 use J7\PowerCheckout\Plugin;
 
@@ -241,7 +242,7 @@ final class LogisticsApiClient {
 	 *
 	 * @param CreateReturnParams $params 退貨參數（超商欄位：ServiceType / SenderName / [SenderPhone]）
 	 *
-	 * @return array<string, mixed> 解密後 Data（含 ReturnLogisticsID）
+	 * @return array<string, mixed> 解密後 Data
 	 * @throws \Exception 傳輸層 / 業務層失敗
 	 */
 	public function return_cvs( CreateReturnParams $params ): array {
@@ -253,7 +254,7 @@ final class LogisticsApiClient {
 	 *
 	 * @param CreateReturnParams $params 退貨參數
 	 *
-	 * @return array<string, mixed> 解密後 Data（含 ReturnLogisticsID）
+	 * @return array<string, mixed> 解密後 Data
 	 * @throws \Exception 傳輸層 / 業務層失敗
 	 */
 	public function return_unimart_cvs( CreateReturnParams $params ): array {
@@ -265,7 +266,7 @@ final class LogisticsApiClient {
 	 *
 	 * @param CreateReturnParams $params 退貨參數
 	 *
-	 * @return array<string, mixed> 解密後 Data（含 ReturnLogisticsID）
+	 * @return array<string, mixed> 解密後 Data
 	 * @throws \Exception 傳輸層 / 業務層失敗
 	 */
 	public function return_hilife_cvs( CreateReturnParams $params ): array {
@@ -277,7 +278,7 @@ final class LogisticsApiClient {
 	 *
 	 * @param CreateReturnParams $params 退貨參數（宅配欄位：Temperature / Distance / Specification）
 	 *
-	 * @return array<string, mixed> 解密後 Data（含 ReturnLogisticsID）
+	 * @return array<string, mixed> 解密後 Data
 	 * @throws \Exception 傳輸層 / 業務層失敗
 	 */
 	public function return_home( CreateReturnParams $params ): array {
@@ -288,12 +289,14 @@ final class LogisticsApiClient {
 	 * 共用逆物流請求：注入啟用帳號 MerchantID（綠界逆物流 Data 內亦需）→ 雙層檢查
 	 *
 	 * MOCK 模式回固定 fixture（已是解密後 Data 格式，RtnCode 整數 1，含 ReturnLogisticsID）。
+	 * 實際回應：超商為 RtnMerchantTradeNo + RtnOrderNo，宅配只有 RtnCode + RtnMsg。
 	 *
 	 * @param string             $path   端點路徑
 	 * @param CreateReturnParams $params 退貨參數
 	 *
-	 * @return array<string, mixed> 解密後 Data（含 ReturnLogisticsID）
+	 * @return array<string, mixed> 解密後 Data
 	 * @throws \Exception 傳輸層 / 業務層失敗
+	 * @throws EcpayLogisticsException 結果不明（uncertain）
 	 */
 	private function request_return( string $path, CreateReturnParams $params ): array {
 		// MOCK 模式：回固定 fixture
@@ -306,8 +309,56 @@ final class LogisticsApiClient {
 			$params->to_ecpay_data()
 		);
 
-		$url = $this->settings->api_url . $path;
-		return $this->request_json( $url, $data );
+		$response = $this->send( $this->settings->api_url . $path, $data );
+		if (\is_wp_error( $response )) {
+			$msg = "綠界全方位物流 v2 連線失敗：{$response->get_error_message()}";
+			if (self::is_not_sent( $response )) {
+				$this->add_order_note( "❌ {$msg}" );
+				throw new \Exception( $msg );
+			}
+			throw new EcpayLogisticsException( $msg, uncertain: true );
+		}
+		return $this->parse_return_response( $response );
+	}
+
+	/**
+	 * 解析逆物流回應：區分「綠界明確回覆失敗」與「看不懂、可能已建立」
+	 *
+	 * @param array<string, mixed> $response wp_remote_post 回應
+	 *
+	 * @return array<string, mixed> 解密後 Data（RtnCode = 1）
+	 * @throws EcpayLogisticsException 回應看不懂（uncertain）；綠界明確回覆失敗時由 parse_response 拋出
+	 */
+	private function parse_return_response( array $response ): array {
+		$http_code = (int) \wp_remote_retrieve_response_code( $response );
+		$body      = \json_decode( \wp_remote_retrieve_body( $response ), true );
+		$raw_code  = "HTTP {$http_code}";
+		if (!\is_array( $body ) || !\is_numeric( $body['TransCode'] ?? null )) {
+			throw new EcpayLogisticsException( "綠界回應無法解讀（{$raw_code}）", raw_code: $raw_code, uncertain: true );
+		}
+		if (1 === (int) $body['TransCode']) {
+			try {
+				$data = $this->crypto->decrypt( (string) ( $body['Data'] ?? '' ) );
+			} catch ( \Throwable ) {
+				$data = [];
+			}
+			if (!\is_numeric( $data['RtnCode'] ?? null )) {
+				throw new EcpayLogisticsException( "綠界回應內容無法解讀（{$raw_code}）", raw_code: $raw_code, uncertain: true );
+			}
+		}
+		/** @var array{TransCode?: int|string, TransMsg?: string, Data?: string} $body */
+		return $this->parse_response( $body );
+	}
+
+	/**
+	 * 請求是否確定沒有送到綠界（查不到主機 / 連不上 / 被 WordPress 擋下）
+	 *
+	 * @param \WP_Error $error 連線錯誤
+	 * @return bool
+	 */
+	private static function is_not_sent( \WP_Error $error ): bool {
+		return 'http_request_not_executed' === $error->get_error_code()
+		|| 1 === \preg_match( '/^cURL error [67]:/', $error->get_error_message() );
 	}
 
 	// endregion
@@ -407,7 +458,7 @@ final class LogisticsApiClient {
 	}
 
 	/**
-	 * 共用 HTTP POST（組 envelope → wp_remote_post → 回 raw body）
+	 * 共用 HTTP POST（回 raw body）
 	 *
 	 * @param string               $url  端點 URL
 	 * @param array<string, mixed> $data 內層 Data 明文
@@ -416,23 +467,7 @@ final class LogisticsApiClient {
 	 * @throws \Exception 連線失敗
 	 */
 	private function post( string $url, array $data ): string {
-		$envelope = $this->build_envelope( $data );
-
-		Plugin::logger(
-			"綠界全方位物流 v2 請求 #{$this->get_order_id()}",
-			'info',
-			[ 'url' => $url ]
-		);
-
-		$response = \wp_remote_post(
-			$url,
-			[
-				'body'     => (string) \wp_json_encode( $envelope ),
-				'headers'  => [ 'Content-Type' => 'application/json' ],
-				'blocking' => true,
-				'timeout'  => self::TIMEOUT,
-			]
-		);
+		$response = $this->send( $url, $data );
 
 		if (\is_wp_error( $response )) {
 			$msg = "綠界全方位物流 v2 連線失敗：{$response->get_error_message()}";
@@ -441,6 +476,34 @@ final class LogisticsApiClient {
 		}
 
 		return \wp_remote_retrieve_body( $response );
+	}
+
+	/**
+	 * 組 envelope 並送出
+	 *
+	 * @param string               $url  端點 URL
+	 * @param array<string, mixed> $data 內層 Data 明文
+	 *
+	 * @return array<string, mixed>|\WP_Error
+	 */
+	private function send( string $url, array $data ): array|\WP_Error {
+		$envelope = $this->build_envelope( $data );
+
+		Plugin::logger(
+			"綠界全方位物流 v2 請求 #{$this->get_order_id()}",
+			'info',
+			[ 'url' => $url ]
+		);
+
+		return \wp_remote_post(
+			$url,
+			[
+				'body'     => (string) \wp_json_encode( $envelope ),
+				'headers'  => [ 'Content-Type' => 'application/json' ],
+				'blocking' => true,
+				'timeout'  => self::TIMEOUT,
+			]
+		);
 	}
 
 	/** @return bool 是否為 MOCK 模式（測試用，不打真 API） */

@@ -21,6 +21,7 @@ use J7\PowerCheckout\Domains\Logistics\Ecpay\DTOs\EcpayLogisticsSettingsDTO;
 use J7\PowerCheckout\Domains\Logistics\Ecpay\Http\LogisticsCallback;
 use J7\PowerCheckout\Domains\Logistics\Ecpay\Services\BlocksLogisticsIntegration;
 use J7\PowerCheckout\Domains\Logistics\Ecpay\Services\EcpayLogisticsProvider;
+use J7\PowerCheckout\Domains\Logistics\Ecpay\Services\ReturnOrderAdmin;
 use J7\PowerCheckout\Domains\Logistics\Ecpay\Services\WC_EcpayLogisticsShipping;
 use J7\PowerCheckout\Domains\Logistics\Hct\Services\HctLogisticsProvider;
 use J7\PowerCheckout\Domains\Logistics\Hct\Services\WC_HctLogisticsShipping;
@@ -71,6 +72,8 @@ final class ProviderRegister {
 		HctLogisticsProvider::register_hooks();
 		// 嘉里大榮：設定儲存時同步常溫 / 低溫號段到配號器（不需啟用）
 		KerrytjLogisticsProvider::register_hooks();
+		// 綠界退貨單：後台訂單頁顯示單號（停用後舊訂單仍要看得到）
+		ReturnOrderAdmin::register_hooks();
 		// 順豐軌跡推送接收端（不需啟用：關掉順豐後在途包裹的貨態仍要更新；未設推送金鑰則整批拒收）
 		SfTrackPushCallback::register_hooks();
 

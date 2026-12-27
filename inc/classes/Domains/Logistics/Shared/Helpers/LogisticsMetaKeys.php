@@ -34,6 +34,12 @@ final class LogisticsMetaKeys {
 	/** @var string 逆物流（退貨）單號（= 綠界 ReturnLogisticsID；建立退貨單後寫入；逆物流貨態反查用） */
 	private const RETURN_REF_KEY = '_pc_logistics_return_ref';
 
+	/** @var string 退貨單紀錄（陣列，舊 → 新；目前綠界物流使用） */
+	private const RETURN_RECORDS_KEY = '_pc_logistics_return_records';
+
+	/** @var string 逆物流交易編號（多筆 meta，每張退貨單一筆；逆物流貨態反查用） */
+	private const RETURN_TRADE_NO_KEY = '_pc_logistics_return_trade_no';
+
 	/** @var string 選定門市代碼（超商，選店回呼寫入） */
 	private const STORE_ID_KEY = '_pc_logistics_store_id';
 
@@ -183,6 +189,44 @@ final class LogisticsMetaKeys {
 	 */
 	public function update_return_ref( string $value ): void {
 		$this->update_string( self::RETURN_REF_KEY, $value );
+	}
+
+	/** @return array<int, array<string, mixed>> 取得退貨單紀錄（舊 → 新） */
+	public function get_return_records(): array {
+		$value = $this->_order->get_meta( self::RETURN_RECORDS_KEY );
+		/** @var array<int, array<string, mixed>> $records */
+		$records = \is_array( $value ) ? \array_values( \array_filter( $value, '\is_array' ) ) : [];
+		return $records;
+	}
+
+	/**
+	 * 儲存退貨單紀錄
+	 *
+	 * @param array<int, array<string, mixed>> $records 紀錄（舊 → 新）
+	 * @return void
+	 */
+	public function update_return_records( array $records ): void {
+		$this->_order->update_meta_data( self::RETURN_RECORDS_KEY, $records );
+		$this->_order->save_meta_data();
+	}
+
+	/**
+	 * 加入一個逆物流交易編號（空字串或已存在時略過）
+	 *
+	 * @param string $value 逆物流交易編號
+	 * @return void
+	 */
+	public function add_return_trade_no( string $value ): void {
+		if ('' === $value) {
+			return;
+		}
+		foreach ( (array) $this->_order->get_meta( self::RETURN_TRADE_NO_KEY, false ) as $meta ) {
+			if ($meta instanceof \WC_Meta_Data && $value === (string) ( $meta->get_data()['value'] ?? '' )) {
+				return;
+			}
+		}
+		$this->_order->add_meta_data( self::RETURN_TRADE_NO_KEY, $value );
+		$this->_order->save_meta_data();
 	}
 
 	// endregion
@@ -396,12 +440,33 @@ final class LogisticsMetaKeys {
 			return null;
 		}
 
-		foreach ( [ self::REF_KEY, self::RETURN_REF_KEY ] as $meta_key ) {
+		return self::find_order( [ self::REF_KEY, self::RETURN_REF_KEY ], $logistics_id );
+	}
+
+	/**
+	 * 以逆物流單號反查訂單（含先前的退貨單）
+	 *
+	 * @param string $value 逆物流交易編號
+	 * @return \WC_Order|null
+	 */
+	public static function get_order_by_return_trade_no( string $value ): \WC_Order|null {
+		return '' === $value ? null : self::find_order( [ self::RETURN_TRADE_NO_KEY, self::RETURN_REF_KEY ], $value );
+	}
+
+	/**
+	 * 依序以多個 meta key 反查訂單
+	 *
+	 * @param array<int, string> $meta_keys meta keys
+	 * @param string             $value     值
+	 * @return \WC_Order|null
+	 */
+	private static function find_order( array $meta_keys, string $value ): \WC_Order|null {
+		foreach ( $meta_keys as $meta_key ) {
 			$orders = \wc_get_orders(
 				[
 					'limit'      => 1,
 					'meta_key'   => $meta_key, // phpcs:ignore
-					'meta_value' => $logistics_id, // phpcs:ignore
+					'meta_value' => $value, // phpcs:ignore
 				]
 			);
 			$order  = \reset( $orders );
