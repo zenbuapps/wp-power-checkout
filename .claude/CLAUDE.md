@@ -721,7 +721,20 @@ C2C only: `cancel_shipment()` (C2C cancel), `_pc_logistics_cvs_payment_no` / `_p
 | HILIFE | `/Express/v2/ReturnHilifeCVS` | `ServiceType="4"`, `SenderName`, `[SenderPhone]` |
 | HOME | `/Express/v2/ReturnHome` | `Temperature`, `Distance`, `Specification` |
 
-All carry `LogisticsID` (original), `GoodsAmount`, `ServerReplyURL` (→ status-callback). On success writes `_pc_logistics_return_ref` (ReturnLogisticsID) + order note. Reverse-logistics status notifications reuse the existing AES-JSON status-callback; `get_order_by_ref()` looks up by both `_pc_logistics_ref` and `_pc_logistics_return_ref`. REST: `POST /logistics/{id}/return`.
+All carry `LogisticsID` (original), `GoodsAmount`, `ServerReplyURL` (→ status-callback, plus signed `pc_ret` / `pc_rt` query args identifying order + return record; omitted when the URL would exceed ECPay's 200 characters). REST: `POST /logistics/{id}/return`.
+
+**Success = `RtnCode` 1, never "has a number"** (docs 10151 / 10146 / 10156 / 10161 + stage; issue #181). CVS answers `RtnMerchantTradeNo` (reverse-logistics trade no.) + `RtnOrderNo` (the code the customer keys in at the kiosk); HOME answers **only** `RtnCode` / `RtnMsg`, its number arrives later with the status notification. `return_logistics_id` / `_pc_logistics_return_ref` = first non-empty of `ReturnLogisticsID` (old format) → `RtnMerchantTradeNo` → `RtnOrderNo` → `LogisticsID`; REST adds `return_trade_no`, `return_order_no`, and `idempotent` + `notice` when an existing return is returned.
+
+**No duplicates** (`Ecpay/Managers/ReturnOrderManager`, records in `_pc_logistics_return_records`): a `sending` record is written before the API call inside a per-order `GET_LOCK` (the lock is not held during the HTTP call).
+
+| Outcome | State | Pressing again |
+|---|---|---|
+| `RtnCode` 1 | `success` | returns the stored numbers, no API call |
+| `TransCode` / `RtnCode` ≠ 1, or never sent (cURL 6 / 7, blocked by WP) | record removed | sends again |
+| Timeout, non-JSON, undecryptable, no `RtnCode` (`EcpayLogisticsException::$uncertain`) | `unknown` (424, note asks to check the ECPay back office) | 409, not sent |
+| Still `sending` | `sending`, treated as `unknown` after 180 s | 409 |
+
+A second return (previous one expired) or a retry after `unknown` needs the order action `pc_ecpay_return_release` first: it only lifts the block (never calls ECPay), and earlier numbers stay in the records. Return notifications carry `RtnMerchantTradeNo`: matched by the signed query args, then by `_pc_logistics_return_trade_no`; they update the matching record (an `unknown` one becomes `success`) and never touch the forward `_pc_logistics_status`. Notifications that match no record keep the old path (`get_order_by_ref()`). `ReturnOrderAdmin` shows all returns on the order screen, including old orders that only have `_pc_logistics_return_ref`, also when the provider is disabled.
 
 ---
 
@@ -1030,7 +1043,9 @@ Existing TW display format (`DefaultSetting::modify_tw_address_formats`) stays a
 | `_pc_logistics_cvs_validation_no` | C2C CVSValidationNo (required for cancel shipment) |
 | `_pc_logistics_collection_paid` | COD collection completion flag (`yes`) |
 | `_pc_logistics_processed_status` | Idempotency guard array — elements: `"{LogisticsID}:{LogisticsStatus}"` |
-| `_pc_logistics_return_ref` | Reverse-logistics (return) ID (ECPay ReturnLogisticsID); written by `create_return`; also indexed by `get_order_by_ref` for reverse-logistics status callbacks |
+| `_pc_logistics_return_records` | ECPay returns, old → new (`status` sending / success / unknown, `trade_no`, `order_no`, `booking_no`, `released`, latest notification); managed only by `ReturnOrderManager` |
+| `_pc_logistics_return_trade_no` | Multi-row: every reverse-logistics trade no. of the order (notification lookup, including earlier returns) |
+| `_pc_logistics_return_ref` | Reverse-logistics (return) ID (ECPay `ReturnLogisticsID` / `RtnMerchantTradeNo`; empty for a HOME return until its first notification); written by `create_return`; also indexed by `get_order_by_ref` for reverse-logistics status callbacks |
 | `_pc_payuni_trade_no` | Current MerTradeNo (`PCU{order_id}_{ts}`; legacy `PCU{order_id}`); written when the UPP form is rendered, overwritten with the **paid** attempt on settle; query / refund / capture use it |
 | `_pc_payuni_trade_no_history` | Every MerTradeNo ever sent (multi-row meta); NotifyURL / ReturnURL lookup fallback so old attempts' ATM/CVS notices still settle |
 | `_pc_payment_reminder_sent` | Payment reminder email: md5 of gateway + code + deadline already reminded (at most one mail per code) |

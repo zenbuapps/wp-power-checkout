@@ -18,6 +18,8 @@ use J7\PowerCheckout\Domains\Logistics\Ecpay\DTOs\CreateShipmentParams;
 use J7\PowerCheckout\Domains\Logistics\Ecpay\DTOs\EcpayLogisticsSettingsDTO;
 use J7\PowerCheckout\Domains\Logistics\Ecpay\DTOs\StoreSelectionParams;
 use J7\PowerCheckout\Domains\Logistics\Ecpay\Http\LogisticsApiClient;
+use J7\PowerCheckout\Domains\Logistics\Ecpay\Managers\ReturnOrderManager;
+use J7\PowerCheckout\Domains\Logistics\Ecpay\Shared\Exceptions\EcpayLogisticsException;
 use J7\PowerCheckout\Domains\Logistics\Ecpay\Http\LogisticsCallback;
 use J7\PowerCheckout\Domains\Logistics\Shared\Enums\LogisticsAccountType;
 use J7\PowerCheckout\Domains\Logistics\Shared\Enums\LogisticsPaymentScenario;
@@ -521,13 +523,16 @@ final class EcpayLogisticsProvider extends BaseService implements ILogisticsProv
 	 * ServerReplyURL 公開可訪問。依原物流子類型分派四個逆物流端點：
 	 *   FAMI→ReturnCVS、UNIMART→ReturnUniMartCVS、HILIFE→ReturnHilifeCVS、HOME→ReturnHome。
 	 * 成功後寫入逆物流單號 _pc_logistics_return_ref 並記 order note；逆物流貨態沿用既有 status-callback。
+	 * 已有退貨單時直接回傳既有單號（idempotent=true），不呼叫綠界；防重複規則見 ReturnOrderManager。
 	 *
 	 * @param \WC_Order            $order 訂單
 	 * @param array<string, mixed> $ctx   上下文（保留擴充，如自訂溫層 / 規格）
 	 *
-	 * @return array<string, mixed> 含 return_logistics_id
+	 * @return array<string, mixed> return_logistics_id（宅配建立時綠界不提供單號，為空字串）/ return_trade_no / return_order_no
 	 *
 	 * @throws \Exception 前置驗證 / 傳輸層 / 業務層失敗
+	 * @throws EcpayLogisticsException 建立中 / 結果不明
+	 * @throws \Throwable 綠界明確回覆失敗（移除紀錄後原樣拋出）
 	 */
 	public function create_return( \WC_Order $order, array $ctx = [] ): array {
 		$settings = EcpayLogisticsSettingsDTO::instance();
@@ -547,6 +552,13 @@ final class EcpayLogisticsProvider extends BaseService implements ILogisticsProv
 			throw new \Exception( \__( '尚未成立物流單，無法退貨', 'power_checkout' ) );
 		}
 
+		// 已有退貨單（或上一次結果不明）時不再送出
+		$returns  = new ReturnOrderManager( $order );
+		$existing = $returns->get_existing_result();
+		if (null !== $existing) {
+			return $existing;
+		}
+
 		// 前置驗證 4：ServerReplyURL（逆物流貨態通知）須公開可訪問（R6）
 		$this->assert_public_reply_url( $settings->server_reply_url );
 
@@ -554,30 +566,42 @@ final class EcpayLogisticsProvider extends BaseService implements ILogisticsProv
 		$sub_type = $meta->get_sub_type() ?: LogisticsSubType::FAMI->value;
 		$total    = (int) \round( (float) $order->get_total() );
 
-		$params    = $this->build_return_params( $order, $ref, $sub_type, $total, $settings );
-		$decrypted = $this->dispatch_return( $order, $sub_type, $params );
+		$params = $this->build_return_params( $order, $ref, $sub_type, $total, $settings );
 
-		$return_logistics_id = (string) ( $decrypted['ReturnLogisticsID'] ?? $decrypted['LogisticsID'] ?? '' );
-		if ('' === $return_logistics_id) {
-			throw new \Exception( \__( '綠界未回傳逆物流單號，建立退貨單失敗', 'power_checkout' ) );
+		// 送出前先登記，同時送出的另一個請求會在這裡被擋下
+		$existing = $returns->begin( $sub_type );
+		if (null !== $existing) {
+			return $existing;
 		}
 
-		// 寫入逆物流單號（逆物流貨態反查用）
-		$meta->update_return_ref( $return_logistics_id );
+		try {
+			$params->ServerReplyURL = $returns->get_reply_url( $params->ServerReplyURL );
+			$decrypted              = $this->dispatch_return( $order, $sub_type, $params );
+		} catch ( \Throwable $e ) {
+			if ($e instanceof EcpayLogisticsException && $e->uncertain) {
+				$returns->mark_unknown( $e->getMessage() );
+				throw new EcpayLogisticsException( ReturnOrderManager::unknown_message(), $e->error_code, $e->raw_code, true );
+			}
+			$returns->discard();
+			throw $e;
+		}
+
+		$result = $returns->complete( $decrypted );
 
 		self::logger(
-			\sprintf( '↩️ 建立退貨單成功，ReturnLogisticsID：%s', $return_logistics_id ),
+			'' === $result['return_logistics_id']
+			? '↩️ 建立退貨單成功，綠界沒有提供退貨單號，請到綠界後台查看'
+			: \sprintf( '↩️ 建立退貨單成功，ReturnLogisticsID：%s', $result['return_logistics_id'] ),
 			'info',
 			[
-				'logistics_id'        => $ref,
-				'return_logistics_id' => $return_logistics_id,
-				'sub_type'            => $sub_type,
-			],
+				'logistics_id' => $ref,
+				'sub_type'     => $sub_type,
+			] + $result,
 			0,
 			$order
 		);
 
-		return [ 'return_logistics_id' => $return_logistics_id ];
+		return $result;
 	}
 
 	/**
@@ -602,7 +626,8 @@ final class EcpayLogisticsProvider extends BaseService implements ILogisticsProv
 		$data = [
 			'LogisticsID'    => $ref,
 			'GoodsAmount'    => $total,
-			'GoodsName'      => $this->get_goods_name( $order ),
+			// 綠界退貨的商品名稱不接受這些符號（宅配會直接拒絕），換成空格
+			'GoodsName'      => \trim( (string) \preg_replace( '/[\^‘’\'`!@#%&*+\\\\”“"<>|｜_\[\]\s]+/u', ' ', $this->get_goods_name( $order ) ) ) ?: '商品',
 			'ServerReplyURL' => $settings->server_reply_url,
 		];
 

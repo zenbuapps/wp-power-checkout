@@ -255,7 +255,7 @@ final class LogisticsApiService extends ApiBase {
 			static function ( ILogisticsProvider $provider, \WC_Order $order ): array {
 				$result = $provider->create_return( $order );
 				return [
-					'message' => \__( '退貨單成立成功', 'power_checkout' ),
+					'message' => $result['notice'] ?? \__( '退貨單成立成功', 'power_checkout' ),
 					'data'    => $result,
 				];
 			},

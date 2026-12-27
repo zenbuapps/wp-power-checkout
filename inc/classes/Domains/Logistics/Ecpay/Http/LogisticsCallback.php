@@ -30,6 +30,7 @@ declare(strict_types=1);
 namespace J7\PowerCheckout\Domains\Logistics\Ecpay\Http;
 
 use J7\PowerCheckout\Domains\Logistics\Ecpay\DTOs\EcpayLogisticsSettingsDTO;
+use J7\PowerCheckout\Domains\Logistics\Ecpay\Managers\ReturnOrderManager;
 use J7\PowerCheckout\Domains\Logistics\Ecpay\Services\EcpayLogisticsProvider;
 use J7\PowerCheckout\Domains\Logistics\Shared\Enums\LogisticsPaymentScenario;
 use J7\PowerCheckout\Domains\Logistics\Shared\Enums\LogisticsStatus;
@@ -162,6 +163,11 @@ final class LogisticsCallback extends ApiBase {
 		$logistics_status = (string) ( $decrypted['LogisticsStatus'] ?? '' );
 		if ('' === $logistics_status || 1 !== (int) ( $decrypted['RtnCode'] ?? 1 )) {
 			return 0;
+		}
+
+		// 逆物流狀態通知（Data 帶 RtnMerchantTradeNo）：記在對應的退貨單紀錄；對不到時走下方既有流程
+		if (ReturnOrderManager::handle_notification( $decrypted, (array) $request->get_query_params() )) {
+			return 1;
 		}
 
 		// 安全清單 2：以 LogisticsID 反查訂單（查無 → 不更新，仍回 AES-JSON 避免重送風暴）
