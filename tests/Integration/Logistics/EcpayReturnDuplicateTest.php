@@ -451,6 +451,27 @@ final class EcpayReturnDuplicateTest extends TestCase {
 		$this->assertSame( $order->get_id(), LogisticsMetaKeys::get_order_by_return_trade_no( 'OLD1' )?->get_id() );
 	}
 
+	/** @group happy */
+	public function test_結果不明的提示與訂單頁的區塊標題和選項名稱一致(): void {
+		global $wp_meta_boxes;
+		$this->setExpectedIncorrectUsage( 'Automattic\WooCommerce\Internal\Admin\Orders\PageController::is_order_screen' ); // 測試環境沒有 current_screen
+		$translate = static fn( string $text, string $origin, string $domain ): string => 'woocommerce' === $domain && '%s actions' === $origin ? '%s動作' : $text;
+		\add_filter( 'gettext', $translate, 10, 3 );
+		$name = (string) \get_post_type_object( 'shop_order' )?->labels->singular_name;
+		\Automattic\WooCommerce\Internal\Admin\Orders\Edit::add_order_meta_boxes( 'pc_test_screen', $name );
+		$title = $wp_meta_boxes['pc_test_screen']['side']['high']['woocommerce-order-actions']['title'];
+
+		$order       = $this->create_order();
+		$this->reply = new \WP_Error( 'http_request_failed', 'cURL error 28: Operation timed out' );
+		$message     = $this->press_return( $order )[1]['message'];
+		$option      = ReturnOrderAdmin::add_order_actions( [], \wc_get_order( $order->get_id() ) )[ ReturnOrderAdmin::ACTION_RELEASE ];
+		\remove_filter( 'gettext', $translate, 10 );
+		unset( $wp_meta_boxes['pc_test_screen'] );
+
+		$this->assertStringEndsWith( '動作', $title );
+		$this->assertStringContainsString( "「{$title}」選「{$option}」", $message );
+	}
+
 	/** @group security */
 	public function test_偽造的通知網址參數不會改到別的訂單(): void {
 		$order       = $this->create_order();
@@ -480,7 +501,7 @@ final class EcpayReturnDuplicateTest extends TestCase {
 	}
 
 	/** @group edge */
-	public function test_其他物流的訂單不顯示也沒有訂單操作(): void {
+	public function test_其他物流的訂單不顯示也沒有訂單動作(): void {
 		$order = $this->create_order();
 		$meta  = new LogisticsMetaKeys( $order );
 		$meta->update_provider_id( 'payuni_logistics' );

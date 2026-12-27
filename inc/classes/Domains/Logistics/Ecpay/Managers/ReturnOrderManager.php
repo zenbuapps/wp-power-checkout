@@ -18,7 +18,7 @@ use J7\PowerCheckout\Shared\Errors\ErrorCode;
  *  - unknown：逾時或回應看不懂，綠界可能已經建立。不可直接重送，店家確認後才放行
  * 綠界明確回覆失敗時移除紀錄，可以直接重試。
  *
- * 需要第二張退貨單（例如前一張過期）時，由訂單操作呼叫 release() 把目前這筆標記為 released，
+ * 需要第二張退貨單（例如前一張過期）時，由訂單動作呼叫 release() 把目前這筆標記為 released，
  * 舊單號留在紀錄與通知反查用的索引裡。
  *
  * @phpstan-type ReturnRecord array{id: string, status: string, ref: string, trade_no: string, order_no: string, booking_no: string, sub_type: string, created_at: int, released: bool, notify_status: string, notify_name: string}
@@ -212,7 +212,7 @@ final class ReturnOrderManager {
 	}
 
 	/**
-	 * 放行再建立一張退貨單（店家在訂單操作確認後）
+	 * 放行再建立一張退貨單（店家在訂單動作確認後）
 	 *
 	 * @return bool 目前沒有可放行的退貨單時為 false
 	 */
@@ -386,7 +386,33 @@ final class ReturnOrderManager {
 
 	/** @return string 結果不明時給店家的說明 */
 	public static function unknown_message(): string {
-		return \__( '無法確認綠界是否已經建立退貨單，請先到綠界後台確認，不要直接重新建立。確認綠界沒有這張退貨單後，在訂單頁的「訂單動作」選「綠界退貨單：已確認沒有建立，允許重新建立」再試一次。', 'power_checkout' );
+		return \sprintf(
+			/* translators: 1: WooCommerce 訂單頁「訂單動作」區塊的標題 2: 選項名稱 */
+			\__( '無法確認綠界是否已經建立退貨單，請先到綠界後台確認，不要直接重新建立。確認綠界沒有這張退貨單後，在訂單頁的「%1$s」選「%2$s」再試一次。', 'power_checkout' ),
+			self::order_actions_title(),
+			self::release_label( self::STATUS_UNKNOWN )
+		);
+	}
+
+	/**
+	 * 訂單動作選單的選項名稱（說明文字引用同一份，避免對不上）
+	 *
+	 * @param string $status 目前這筆退貨單的狀態
+	 * @return string 不能放行時為空字串
+	 */
+	public static function release_label( string $status ): string {
+		return match ( $status ) {
+			self::STATUS_SUCCESS => \__( '綠界退貨單：允許再建立一張（例如前一張已過期）', 'power_checkout' ),
+			self::STATUS_UNKNOWN => \__( '綠界退貨單：已確認沒有建立，允許重新建立', 'power_checkout' ),
+			default => '',
+		};
+	}
+
+	/** @return string WooCommerce 訂單頁「訂單動作」區塊的標題，與 WooCommerce Edit::add_order_meta_boxes() 同一組字串 */
+	private static function order_actions_title(): string {
+		$name = \get_post_type_object( 'shop_order' )?->labels->singular_name ?? \_x( 'Order', 'shop_order post type singular name', 'woocommerce' );
+		/* translators: %s: 訂單類型名稱 */
+		return \sprintf( \__( '%s actions', 'woocommerce' ), $name );
 	}
 
 	/**

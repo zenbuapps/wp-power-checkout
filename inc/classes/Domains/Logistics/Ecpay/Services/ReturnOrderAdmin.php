@@ -13,7 +13,7 @@ use J7\PowerCheckout\Shared\Utils\ProviderUtils;
 /** 後台訂單頁：顯示綠界退貨單號，並讓店家確認後放行再建立一張 */
 final class ReturnOrderAdmin {
 
-	/** @var string 訂單操作：放行再建立一張退貨單 */
+	/** @var string 訂單動作：放行再建立一張退貨單 */
 	public const ACTION_RELEASE = 'pc_ecpay_return_release';
 
 	/** Register hooks @return void */
@@ -93,9 +93,9 @@ final class ReturnOrderAdmin {
 	}
 
 	/**
-	 * 加入訂單操作
+	 * 加入訂單動作
 	 *
-	 * @param array<string, string> $actions 訂單操作
+	 * @param array<string, string> $actions 訂單動作
 	 * @param mixed                 $order   訂單
 	 * @return array<string, string>
 	 */
@@ -105,11 +105,7 @@ final class ReturnOrderAdmin {
 			return $actions;
 		}
 		$active = ( new ReturnOrderManager( $order ) )->get_active();
-		$label  = match ( $active['status'] ?? '' ) {
-			ReturnOrderManager::STATUS_SUCCESS => \__( '綠界退貨單：允許再建立一張（例如前一張已過期）', 'power_checkout' ),
-			ReturnOrderManager::STATUS_UNKNOWN => \__( '綠界退貨單：已確認沒有建立，允許重新建立', 'power_checkout' ),
-			default => '',
-		};
+		$label  = ReturnOrderManager::release_label( $active['status'] ?? '' );
 		if ( '' !== $label ) {
 			$actions[ self::ACTION_RELEASE ] = $label;
 		}
