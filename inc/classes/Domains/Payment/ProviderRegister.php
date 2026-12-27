@@ -60,6 +60,7 @@ final class ProviderRegister {
 		Shared\Services\PendingPaymentGuard::register_hooks();
 		\add_filter( Shared\Services\PendingPaymentGuard::FILTER, [ PayuniUniEmbed\Services\PayuniUniEmbedGateway::class, 'get_pending_message' ], 10, 3 );
 		PayuniUniEmbed\Managers\ReconcileJob::register_hooks();
+		PayuniUniEmbed\Services\BlocksCheckoutDefault::register_hooks();
 		PayuniUniEmbed\Http\PayuniUniEmbedReturn::register_hooks(); // 3D 驗證期間金流被停用，顧客仍要能回到商店
 
 		// PayNow Webhook（payment_result）NotifyURL + block 結帳整合 —— 無條件註冊（不依賴 gateway 啟用）。
