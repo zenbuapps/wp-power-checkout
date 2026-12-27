@@ -3,6 +3,7 @@
  * 綠界站內付 2.0（ECPG）StatusManager
  *
  * 依 ReturnURL 幕後通知（已解密的 Data）的 RtnCode（整數）轉換訂單狀態：
+ *  - 取號通知（RtnCode 2 / 10100073，或 RtnCode 1 但 TradeStatus 0 的 ATM / 超商）→ 只存繳費資訊，不改狀態
  *  - RtnCode === 1（付款成功）→ 處理中
  *  - 其他 RtnCode（付款失敗）→ 維持等待付款，記錄 RtnCode / RtnMsg
  *
@@ -41,6 +42,12 @@ final class StatusManager {
 	 * @return void
 	 */
 	public function update_order_status(): void {
+		// 取號通知不是付款結果：不可當成已付款，也不可記成付款失敗
+		if ( OfflinePaymentManager::is_code_issued_notice( $this->_payload ) ) {
+			OfflinePaymentManager::handle_code_issued_notice( $this->order, $this->_payload );
+			return;
+		}
+
 		$rtn_code = (int) ( $this->_payload['RtnCode'] ?? 0 );
 		$rtn_msg  = (string) ( $this->_payload['RtnMsg'] ?? '' );
 

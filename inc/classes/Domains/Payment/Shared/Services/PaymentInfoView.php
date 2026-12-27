@@ -75,11 +75,15 @@ final class PaymentInfoView {
 	 */
 	public static function render_pending_notice( \WC_Order $order ): void {
 		$payment_info = PaymentInfoResolver::from_order( $order );
+		$expire_at    = $payment_info?->get_expire_timestamp();
+		$is_expired   = null !== $expire_at && $expire_at < \time();
 		if ( $payment_info ) {
 			echo self::get_html( // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- 內容已逐欄 escape
 				$payment_info,
 				'pc-embedded-payment-info',
-				\__( '請於繳費期限內完成付款，付款完成後訂單會自動更新。', 'power_checkout' )
+				$is_expired
+					? \__( '繳費期限已過，請勿再使用以下資訊繳費。若已在期限內繳費，付款確認後訂單會自動更新，請勿重複付款。', 'power_checkout' )
+					: \__( '請於繳費期限內完成付款，付款完成後訂單會自動更新。', 'power_checkout' )
 			);
 		}
 

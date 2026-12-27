@@ -52,6 +52,9 @@ export interface ICreatePaymentData {
 
 	/** 是否需 3D 驗證（true → 導向 three_d_url） */
 	need_3ds: boolean
+
+	/** ATM / 超商已取號：訂單完成頁網址，前往後顯示繳費資訊；其他付款方式為空字串 */
+	code_url?: string
 }
 
 /** create-payment 端點回應（後端統一 { code, message, data } 格式） */

@@ -28,6 +28,7 @@ namespace J7\PowerCheckout\Domains\Payment\Ecpg\Http;
 use J7\PowerCheckout\Domains\Payment\Ecpg\DTOs\CreatePaymentParams;
 use J7\PowerCheckout\Domains\Payment\Ecpg\DTOs\EcpgSettingsDTO;
 use J7\PowerCheckout\Domains\Payment\Ecpg\DTOs\GetTokenParams;
+use J7\PowerCheckout\Domains\Payment\Ecpg\Managers\OfflinePaymentManager;
 use J7\PowerCheckout\Domains\Payment\Ecpg\Shared\Helpers\AesCrypto;
 use J7\PowerCheckout\Domains\Payment\EcpayAIO\Shared\Enums\EcpayPaymentMethod;
 use J7\PowerCheckout\Domains\Payment\EcpayAIO\Shared\Helpers\EcpayMetaKeys;
@@ -107,7 +108,7 @@ final class EcpgApiClient {
 	public function get_token(): array {
 		$trade_no = $this->start_trade_attempt();
 
-		$params = $this->build_get_token_params( $trade_no, EcpayPaymentMethod::CREDIT );
+		$params = $this->build_get_token_params( $trade_no, OfflinePaymentManager::get_payments( $this->order ) );
 
 		// MOCK 模式：不打真 API，回固定 fixture
 		if (self::is_mock()) {
@@ -128,18 +129,13 @@ final class EcpgApiClient {
 	}
 
 	/**
-	 * 非信用卡幕後取號（ATM / CVS / BARCODE）
+	 * 後端直接取號（ATM / CVS / BARCODE），不經過前端 SDK
 	 *
-	 * 與信用卡的關鍵差異（官方規格 02b-ecpg-atm-cvs-spa.md）：
-	 *  - 不需 JS SDK：CreatePayment 的 PayToken 直接填 GetTokenbyTrade 回傳的 Token（跳過前端收卡）。
-	 *  - 一氣呵成在後端完成：GetToken（帶非信用卡 ChoosePaymentList + 對應 Info）→ CreatePayment → 取得取號資訊。
-	 *  - CreatePayment 回應無 ThreeDURL，而是巢狀取號資訊：
-	 *      ATM：ATMInfo{BankCode, vAccount, ExpireDate}
-	 *      CVS：CVSInfo{PaymentNo, ExpireDate}
-	 *      BARCODE：BarcodeInfo{Barcode1, Barcode2, Barcode3, ExpireDate}
-	 *    RtnCode=1 代表「取號成功」（非付款成功）；訂單應維持待付款，待消費者實際繳費後 ReturnURL 才轉付款完成。
+	 * ⚠️ 綠界不接受這種用法：PayToken 必須由前端 SDK 的 getPayToken 取得（官方 9053），直接拿 GetTokenbyTrade 的 Token
+	 * 送 CreatePayment 會回 5100058「找不到對應的Token資料」。付款流程已改由 SDK 取號（OfflinePaymentManager），
+	 * 本方法只為既有客製程式保留。
 	 *
-	 * 每次取號都是新的付款嘗試：產生新的 MerchantTradeNo（{@see self::start_trade_attempt()}，已取號的舊編號不可重送）。
+	 * @deprecated 改用付款流程的 SDK 取號
 	 *
 	 * @param EcpayPaymentMethod $payment 付款方式（限 ATM / CVS / BARCODE）
 	 *
@@ -156,7 +152,7 @@ final class EcpgApiClient {
 		$trade_no = $this->start_trade_attempt();
 
 		// 步驟 1：GetTokenbyTrade（帶非信用卡 ChoosePaymentList + 對應 Info）取得 Token
-		$params = $this->build_get_token_params( $trade_no, $payment );
+		$params = $this->build_get_token_params( $trade_no, [ $payment ] );
 
 		// MOCK 模式：不打真 API，回固定取號 fixture
 		if ( self::is_mock() ) {
@@ -399,43 +395,36 @@ final class EcpgApiClient {
 	/**
 	 * 組裝 GetTokenbyTrade 內層 Data 參數
 	 *
-	 * 依付款方式組裝對應的 ChoosePaymentList 與付款方式專屬 Info：
-	 *  - 信用卡（Credit）：ChoosePaymentList='1'，帶 CardInfo.OrderResultURL（3DS 完成後導回）。
-	 *  - ATM（'3'）：帶 ATMInfo.ExpireDate（繳費天數）。
-	 *  - CVS（'4'）：帶 CVSInfo.StoreExpireDate（逾期分鐘數）。
-	 *  - BARCODE（'5'）：帶 BarcodeInfo.StoreExpireDate（繳費天數）。
+	 * ChoosePaymentList 是 SDK 付款畫面列出的項目（可多個，逗號分隔），各付款方式另帶專屬 Info。
+	 * 金額超出某個付款方式的上下限時綠界會自動不顯示該項，其他項目不受影響（stage 實測）。
 	 *
-	 * 非信用卡不帶 CardInfo（綠界規格：ATM/CVS/Barcode 不需 OrderResultURL）。空 Info 由 array_filter 濾除，
-	 * 避免送出與付款方式無關的空欄位。
-	 *
-	 * @param string             $trade_no MerchantTradeNo
-	 * @param EcpayPaymentMethod $payment  付款方式
+	 * @param string                         $trade_no MerchantTradeNo
+	 * @param array<int, EcpayPaymentMethod> $payments 付款畫面要列出的付款方式
 	 *
 	 * @return GetTokenParams
 	 * @throws \Exception ConsumerInfo 缺 Email/Phone 時
-	 * @see .claude/skills/ECPay-API-Skill/guides/02a-ecpg-quickstart.md §GetTokenbyTrade Data 必填欄位速查
+	 * @see https://developers.ecpay.com.tw/9040.md
 	 */
-	private function build_get_token_params( string $trade_no, EcpayPaymentMethod $payment ): GetTokenParams {
-		$return_url = EcpgCallback::get_return_url();
-
+	private function build_get_token_params( string $trade_no, array $payments ): GetTokenParams {
 		$data = [
 			'MerchantID'        => $this->settings->merchantId,
 			'RememberCard'      => 0,
 			'PaymentUIType'     => 2,
-			'ChoosePaymentList' => self::choose_payment_list( $payment ),
+			'ChoosePaymentList' => \implode( ',', \array_map( [ self::class, 'choose_payment_list' ], $payments ) ),
 			'OrderInfo'         => [
 				'MerchantTradeDate' => \wp_date( 'Y/m/d H:i:s' ) ?: \gmdate( 'Y/m/d H:i:s', \time() + 8 * 3600 ),
 				'MerchantTradeNo'   => $trade_no,
 				'TotalAmount'       => (int) \ceil( (float) $this->order->get_total() ),
-				'ReturnURL'         => $return_url,
+				'ReturnURL'         => EcpgCallback::get_return_url(),
 				'TradeDesc'         => "Order #{$this->order->get_id()}",
 				'ItemName'          => ItemName::get( $this->order ),
 			],
 			'ConsumerInfo'      => $this->build_consumer_info(),
 		];
 
-		// 付款方式專屬欄位（信用卡 CardInfo；ATM/CVS/BARCODE 各自的取號 Info）
-		$data = \array_merge( $data, $this->build_payment_specific_info( $payment ) );
+		foreach ( $payments as $payment ) {
+			$data += $this->build_payment_specific_info( $payment );
+		}
 
 		return new GetTokenParams( $data );
 	}
