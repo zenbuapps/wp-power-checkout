@@ -523,6 +523,13 @@ Each step writes an order note with the sent amount; the query-result note is wr
 - Default on/off: option `power_checkout_payment_reminder_default_enabled` resolved once on `init` p1 (must stay earlier than `TwoColumnLayoutService` p5, whose flag is one of the existing-site traces): existing site → `no`, new install → `yes`; missing → off. Admin-saved value always wins
 - Order link: member → My Account view-order; guest → order-received with key (WC empties the cart on order-received, so members are not sent there)
 
+## Unexpired ATM / CVS Codes vs WooCommerce "Hold stock"
+
+`Payment/Shared/Services/UnexpiredCodeOrderKeeper` (filter `woocommerce_cancel_unpaid_order` p20, registered unconditionally, never-throw): `wc_cancel_unpaid_orders()` no longer cancels an order that still has an unexpired code. Only turns "cancel" into "keep"; WooCommerce asks again every round, so once the deadline passes the normal rule applies. No code / no deadline / unparsable deadline → untouched. Manual cancellation never goes through this filter.
+
+- Looks at every payment-info meta on the order (ECPay AIO + ECPG, NewebPay, PAYUNi UPP, Tcat Pay, PayNow), not only the current payment method: a customer who switched to card but did not finish can still pay the old code. A new gateway with a code: `PaymentInfoResolver::from_order()` is enough for the current method; add its meta to `SOURCES` to cover switched orders
+- Stock reservation (`wc_reserved_stock`) still ends after the hold time as before; only the order status is kept. SHOPLINE virtual account is not covered (`dueDate` format not documented)
+
 ---
 
 ## NewebPay MPG Payment Flow (newebpay_mpg)
