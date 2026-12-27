@@ -119,16 +119,17 @@ final class SlpEmbeddedWebhookTest extends TestCase {
 	}
 
 	/**
-	 * Security：trade.succeeded 指向 bacs 訂單 → 不處理
+	 * Security：trade.succeeded 指向從沒送去 SHOPLINE 的 bacs 訂單 → 不處理
+	 *
+	 * 訂單上有這筆交易的識別碼（顧客付款後改選別的付款方式）時要入帳，見 SlpSwitchedMethodTest。
 	 *
 	 * @group security
 	 */
 	public function test_trade_succeeded指向bacs訂單時不處理(): void {
-		$trade_order_id = 'TRADE_EMB_WH_BACS';
-		$order          = $this->make_slp_embedded_order( 1000.0, 'pending', $trade_order_id, 'bacs' );
+		$order = $this->make_slp_embedded_order( 1000.0, 'pending', '', 'bacs' );
 
 		$response = WebHook::instance()->post_webhook_callback(
-			$this->signed_request( $this->slp_payment_payload( $trade_order_id, (string) $order->get_id() ) )
+			$this->signed_request( $this->slp_payment_payload( 'TRADE_EMB_WH_BACS', (string) $order->get_id() ) )
 		);
 
 		$this->assertSame( 200, $response->get_status() );
