@@ -52,6 +52,15 @@ final class PaynowMetaKeys {
 	/** @var string 退款結果明細 */
 	public const REFUND_DETAIL = '_pc_paynow_refund_detail';
 
+	/** @var string 已確定失敗的退款編號（多筆 meta）；對應的 WC 退款已刪除，查詢列表時用來排除 */
+	public const FAILED_REFUND = '_pc_paynow_failed_refund';
+
+	/** @var string 舊版「退款失敗」備註已核對過（PayNow 沒有訂單沒記錄到的退款），退款前不再查列表 */
+	public const LEGACY_REFUND_CHECKED = '_pc_paynow_legacy_refund_checked';
+
+	/** @var string 舊版「退款失敗」備註的放行紀錄：shown 各使用者最近看到的結果、uuids 已放行的退款編號、once 查詢失敗時的一次性放行 */
+	public const LEGACY_REFUND_RELEASE = '_pc_paynow_legacy_refund_release';
+
 	/** Constructor */
 	public function __construct(
 		private readonly \WC_Order $order,
@@ -146,7 +155,7 @@ final class PaynowMetaKeys {
 	}
 
 	/**
-	 * 儲存離線付款待繳資訊（ATM / 超商代碼）
+	 * 儲存離線付款待繳資訊（ATM / 超商代碼），並通知繳費提醒信重新排程
 	 *
 	 * @param array<string, mixed> $value 待繳資訊
 	 * @return void
@@ -154,6 +163,7 @@ final class PaynowMetaKeys {
 	public function update_payment_info( array $value ): void {
 		$this->order->update_meta_data( self::PAYMENT_INFO, $value );
 		$this->order->save_meta_data();
+		\do_action( 'power_checkout_payment_info_updated', $this->order );
 	}
 
 	/** @return array<string, mixed> 取得退款結果明細（未設定回空陣列） */

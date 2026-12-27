@@ -631,6 +631,16 @@ abstract class AbstractPaymentGateway extends \WC_Payment_Gateway implements IPa
 	}
 
 	/**
+	 * 訂單在本次請求中被改為 refunded 前的狀態（查不到回 processing）
+	 *
+	 * @param int $order_id 訂單 id
+	 * @return string 無 wc- 前綴
+	 */
+	public static function get_status_before_refund( int $order_id ): string {
+		return self::$status_before_refund[ $order_id ] ?? 'processing';
+	}
+
+	/**
 	 * 退款 API 失敗的共用收尾（各 gateway 的 process_gateway_refund catch 區塊於 ROLLBACK 後呼叫）
 	 *
 	 *  1. order note 記錄失敗原因
