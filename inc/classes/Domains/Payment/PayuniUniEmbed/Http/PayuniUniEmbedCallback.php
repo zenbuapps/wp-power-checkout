@@ -33,9 +33,9 @@ namespace J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\Http;
 
 use J7\PowerCheckout\Domains\Payment\Payuni\Shared\Helpers\PayuniCrypto;
 use J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\DTOs\PayuniUniEmbedSettingsDTO;
+use J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\Managers\ReconcileJob;
 use J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\Managers\StatusManager;
 use J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\Shared\Helpers\PayuniUniEmbedMetaKeys;
-use J7\PowerCheckout\Domains\Payment\Shared\Enums\OrderStatus;
 use J7\PowerCheckout\Plugin;
 use J7\WpUtils\Classes\ApiBase;
 use J7\WpUtils\Traits\SingletonTrait;
@@ -115,8 +115,7 @@ final class PayuniUniEmbedCallback extends ApiBase {
 	 *  6. HashInfo timing-safe 驗章（verify_hash 內含 hash_equals）→ 失敗 log + return。
 	 *  7. AES-256-GCM 解密 → 解密失敗 throw（呼叫端 catch 仍回 200）。
 	 *  8. 以 MerTradeNo（_pc_payuni_uni_trade_no，PCE）反查訂單 → 查無 log + return。
-	 *  9. 冪等：已付款、終態或相同 TradeNo → skip。
-	 *  10. StatusManager::update_order_status()。
+	 *  9. StatusManager::update_order_status()（冪等、終態、重複付款、金額都在訂單鎖內判斷）。
 	 *
 	 * @param array<string, mixed> $params 外層 Form POST body（含 Status / MerID / EncryptInfo / HashInfo）
 	 * @return void
@@ -179,16 +178,14 @@ final class PayuniUniEmbedCallback extends ApiBase {
 			return;
 		}
 
-		// 8. 已付款、終態或相同 TradeNo 不再處理
-		$trade_no = (string) ( $inner['TradeNo'] ?? '' );
-		if ( $order->is_paid()
-			|| $order->has_status( [ OrderStatus::COMPLETED->value, OrderStatus::REFUNDED->value, OrderStatus::CANCELLED->value ] )
-			|| ( '' !== $trade_no && $trade_no === (string) $order->get_transaction_id() ) ) {
-			return;
+		// 8. 委派 StatusManager：在訂單鎖內重讀訂單後判斷冪等 / 終態 / 重複付款，再檢查 Gateway=9 / 金額 / Status / MerID
+		try {
+			( new StatusManager( $inner, $order ) )->update_order_status();
+		} catch ( \Throwable $e ) {
+			// 一律回 200，PAYUNi 不會重送：排入背景對帳，稍後再查一次
+			ReconcileJob::schedule( $order );
+			throw $e;
 		}
-
-		// 9. 委派 StatusManager（內含 Gateway=9 / 金額防竄改 / Status / MerID 最後防線）
-		( new StatusManager( $inner, $order ) )->update_order_status();
 	}
 
 	// endregion

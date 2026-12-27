@@ -48,8 +48,20 @@ export interface IPayuniUniData {
 	/** SDK 約定的固定容器 id（put_card_no / put_card_exp / put_card_cvc / put_token_type） */
 	container_ids: IPayuniUniContainerIds
 
-	/** 後端 token_get 取得的 SDK_TOKEN（10 分鐘有效，供 SDK createSession + merchant_trade 共用） */
+	/** 後端 token_get 取得的 SDK_TOKEN（10 分鐘有效，供 SDK createSession + merchant_trade 共用）；state 非 ready 時為空 */
 	sdk_token: string
+
+	/** ready=可付款、waiting=上一次付款結果確認中、error=這次無法準備付款畫面 */
+	state: 'ready' | 'waiting' | 'error'
+
+	/** SDK_TOKEN 的識別碼，送出時帶回讓後端確認付款畫面沒有過期 */
+	token_id: string
+
+	/** 付款畫面顯示的金額（整數字串），送出時帶回讓後端確認金額沒有變更 */
+	amount: string
+
+	/** SDK_TOKEN 剩餘有效秒數（整數字串） */
+	expires_in: string
 
 	/** 訂單 id（POST create-payment 用） */
 	order_id: string
@@ -68,6 +80,9 @@ export interface ICreatePaymentData {
 
 	/** merchant_trade 回傳的 3D 導頁 URL（need_3ds=true 時才有；非 3D 不帶此鍵） */
 	three_d_url?: string
+
+	/** 失敗時：這個付款畫面已不能再用，要重新載入才能再付款 */
+	reload?: boolean
 }
 
 /** create-payment 端點回應（後端統一 { code, message, data } 格式） */

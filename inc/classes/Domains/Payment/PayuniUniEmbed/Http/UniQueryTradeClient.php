@@ -44,6 +44,9 @@ final class UniQueryTradeClient {
 	/** @var string 外層 / 內層成功狀態值 */
 	private const STATUS_SUCCESS = 'SUCCESS';
 
+	/** @var string 查無符合訂單資料（https://docs.payuni.com.tw/web/#/7/30） */
+	private const STATUS_NOT_FOUND = 'QUERY03001';
+
 	/** @var string 已付款 TradeStatus 值 */
 	private const TRADE_STATUS_PAID = '1';
 
@@ -55,6 +58,9 @@ final class UniQueryTradeClient {
 
 	/** @var PayuniUniEmbedSettingsDTO 設定（D1：UNi Embed 專屬，非 UPP） */
 	private readonly PayuniUniEmbedSettingsDTO $settings;
+
+	/** @var bool 本次回應是否為測試注入（沒有加密層） */
+	private bool $is_mocked = false;
 
 	/** Constructor */
 	public function __construct(
@@ -72,17 +78,59 @@ final class UniQueryTradeClient {
 	 */
 	public function query(): array {
 		$mer_trade_no = $this->get_mer_trade_no();
+		$outer        = $this->fetch( $mer_trade_no, self::TIMEOUT, true );
 
+		// 外層 Status 非 SUCCESS → throw（含 Status 字串）
+		if ( ! $this->is_mocked ) {
+			$this->parse_outer_response( $outer );
+		}
+
+		return $this->open( $outer, $mer_trade_no );
+	}
+
+	/**
+	 * 依指定的 MerTradeNo 查詢（重新付款前確認上一筆用；連線失敗不寫訂單備註）
+	 *
+	 * @param string $mer_trade_no MerTradeNo
+	 * @param int    $timeout      逾時秒數
+	 * @return array<string, mixed>|null 交易內容；null = PAYUNi 明確回覆查無此交易
+	 * @throws \Exception 連線失敗 / 其他錯誤代碼 / 驗章失敗 / 回應的編號不是這一筆
+	 */
+	public function find( string $mer_trade_no, int $timeout ): ?array {
+		$outer = $this->fetch( $mer_trade_no, $timeout, false );
+		if ( self::STATUS_NOT_FOUND === ( $outer['Status'] ?? '' ) ) {
+			return null;
+		}
+		$this->parse_outer_response( $outer );
+
+		$trade = $this->open( $outer, $mer_trade_no );
+		if ( $mer_trade_no !== ( $trade['MerTradeNo'] ?? '' ) ) {
+			throw new \Exception( 'PAYUNi UNi Embed 交易查詢回應的 MerTradeNo 不是查詢的編號' );
+		}
+		return $trade;
+	}
+
+	/**
+	 * 送出查詢並取得外層回應
+	 *
+	 * @param string $mer_trade_no MerTradeNo
+	 * @param int    $timeout      逾時秒數
+	 * @param bool   $note_failure 連線失敗是否寫訂單備註
+	 * @return array<string, mixed> 外層回應
+	 * @throws \Exception 連線失敗 / 回應非 JSON
+	 */
+	private function fetch( string $mer_trade_no, int $timeout, bool $note_failure ): array {
 		// 測試注入例外
 		if ( \apply_filters( self::FILTER_MOCK_EXCEPTION, false ) ) {
 			throw new \Exception( 'PAYUNi UNi Embed 交易查詢失敗（mock exception）' );
 		}
 
-		// 測試注入 mock 回應（陣列）→ 跳過真 HTTP（與真回應同樣攤平 Result）
-		$mock_response = \apply_filters( self::FILTER_MOCK_RESPONSE, null );
+		// 測試注入 mock 回應（陣列）→ 跳過真 HTTP
+		$mock_response   = \apply_filters( self::FILTER_MOCK_RESPONSE, null, $mer_trade_no );
+		$this->is_mocked = \is_array( $mock_response );
 		if ( \is_array( $mock_response ) ) {
 			/** @var array<string, mixed> $mock_response */
-			return QueryTradeClient::flatten_result( $mock_response, $mer_trade_no );
+			return $mock_response;
 		}
 
 		// MOCK 模式沒有注入 fixture → 不打真 API（視同查詢失敗，呼叫端沿用原本流程）
@@ -90,24 +138,25 @@ final class UniQueryTradeClient {
 			throw new \Exception( 'PAYUNi UNi Embed 交易查詢：MOCK 模式未提供查詢 fixture' );
 		}
 
-		$inner = [
-			'MerID'      => $this->settings->merchant_id,
-			'MerTradeNo' => $mer_trade_no,
-			'Timestamp'  => \time(),
-		];
-
 		$crypto       = new PayuniCrypto( $this->settings->hash_key, $this->settings->hash_iv );
-		$encrypt_info = $crypto->encrypt( $inner );
-		$hash_info    = $crypto->hash_info( $encrypt_info );
+		$encrypt_info = $crypto->encrypt(
+			[
+				'MerID'      => $this->settings->merchant_id,
+				'MerTradeNo' => $mer_trade_no,
+				'Timestamp'  => \time(),
+			]
+		);
 
-		$body = [
-			'MerID'       => $this->settings->merchant_id,
-			'Version'     => self::VERSION,
-			'EncryptInfo' => $encrypt_info,
-			'HashInfo'    => $hash_info,
-		];
-
-		$response_json = $this->request( $body );
+		$response_json = $this->request(
+			[
+				'MerID'       => $this->settings->merchant_id,
+				'Version'     => self::VERSION,
+				'EncryptInfo' => $encrypt_info,
+				'HashInfo'    => $crypto->hash_info( $encrypt_info ),
+			],
+			$timeout,
+			$note_failure
+		);
 		$decoded       = \json_decode( \trim( $response_json ), true );
 		if ( ! \is_array( $decoded ) ) {
 			throw new \Exception( 'PAYUNi UNi Embed 交易查詢回應解析失敗（非 JSON）' );
@@ -118,18 +167,32 @@ final class UniQueryTradeClient {
 		foreach ( $decoded as $key => $value ) {
 			$outer[ (string) $key ] = $value;
 		}
+		return $outer;
+	}
 
-		// 外層 Status 非 SUCCESS → throw（含 Status 字串）
-		$this->parse_outer_response( $outer );
+	/**
+	 * 驗章、解密並攤平交易明細
+	 *
+	 * @param array<string, mixed> $outer        外層回應
+	 * @param string               $mer_trade_no MerTradeNo
+	 * @return array<string, mixed>
+	 * @throws \Exception 驗章失敗 / 解密失敗
+	 */
+	private function open( array $outer, string $mer_trade_no ): array {
+		// 測試注入的回應沒有加密層，直接攤平 Result
+		if ( $this->is_mocked ) {
+			return QueryTradeClient::flatten_result( $outer, $mer_trade_no );
+		}
 
-		$resp_encrypt_info = (string) ( $outer['EncryptInfo'] ?? '' );
-		$resp_hash_info    = (string) ( $outer['HashInfo'] ?? '' );
+		$encrypt_info = \is_scalar( $outer['EncryptInfo'] ?? null ) ? (string) $outer['EncryptInfo'] : '';
+		$hash_info    = \is_scalar( $outer['HashInfo'] ?? null ) ? (string) $outer['HashInfo'] : '';
 
 		// 驗章（不符 throw）→ 解密內層
-		$this->verify_hash_info( $resp_encrypt_info, $resp_hash_info );
+		$this->verify_hash_info( $encrypt_info, $hash_info );
+		$crypto = new PayuniCrypto( $this->settings->hash_key, $this->settings->hash_iv );
 
 		// 沙盒實測：解密後交易明細在 Result[n]（與 UPP 相同），攤平到最上層，呼叫端才讀得到 TradeStatus / CloseStatus
-		return QueryTradeClient::flatten_result( $crypto->decrypt( $resp_encrypt_info ), $mer_trade_no );
+		return QueryTradeClient::flatten_result( $crypto->decrypt( $encrypt_info ), $mer_trade_no );
 	}
 
 	/** @return bool 是否為 MOCK 模式（API_MODE=mock） */
@@ -199,11 +262,13 @@ final class UniQueryTradeClient {
 	/**
 	 * 發送 POST 請求（form-urlencoded，Header User-Agent: payuni），回傳原始 body 字串
 	 *
-	 * @param array<string, string> $body 外層信封（MerID / Version / EncryptInfo / HashInfo）
+	 * @param array<string, string> $body         外層信封（MerID / Version / EncryptInfo / HashInfo）
+	 * @param int                   $timeout      逾時秒數
+	 * @param bool                  $note_failure 連線失敗是否寫訂單備註
 	 * @return string 原始回應 body（JSON）
 	 * @throws \Exception 連線失敗
 	 */
-	private function request( array $body ): string {
+	private function request( array $body, int $timeout, bool $note_failure ): string {
 		Plugin::logger(
 			"PAYUNi UNi Embed 交易查詢請求 #{$this->order->get_id()}",
 			'info',
@@ -216,13 +281,15 @@ final class UniQueryTradeClient {
 				'body'     => $body,
 				'headers'  => [ 'User-Agent' => 'payuni' ],
 				'blocking' => true,
-				'timeout'  => self::TIMEOUT,
+				'timeout'  => $timeout,
 			]
 		);
 
 		if ( \is_wp_error( $response ) ) {
 			$msg = "PAYUNi UNi Embed 交易查詢連線失敗：{$response->get_error_message()}";
-			$this->order->add_order_note( "❌ {$msg}" );
+			if ( $note_failure ) {
+				$this->order->add_order_note( "❌ {$msg}" );
+			}
 			throw new \Exception( $msg );
 		}
 

@@ -15,6 +15,7 @@
  *  - _pc_payuni_uni_capture_status 信用卡請款 / 取消授權狀態（''｜'captured'｜'voided'｜'refunded'）
  *  - _pc_payuni_uni_credit_hash    買方 Token Hash（CreditHash，⚠️ 僅存 hash，絕不存卡號 / CVC）
  *  - _pc_payuni_uni_credit_life    買方 Token 有效日期（CreditLife，MMYY 格式）
+ *  - 其餘（付款記錄 / 查詢時間 / 對帳輪次 / 已留備註）見各常數說明
  *
  * @see .claude/skills/payuni-uni-embed-v3/SKILL.md
  */
@@ -43,6 +44,18 @@ final class PayuniUniEmbedMetaKeys {
 
 	/** @var string 買方 Token 有效日期（CreditLife，MMYY） */
 	public const CREDIT_LIFE = '_pc_payuni_uni_credit_life';
+
+	/** @var string 每次付款的記錄（由舊到新；結構見 AttemptManager），舊編號之後才成功時據此找回訂單 */
+	public const ATTEMPTS = '_pc_payuni_uni_attempts';
+
+	/** @var string 最近一次在付款流程中查詢 PAYUNi 的時間（頻率限制） */
+	public const CHECKED_AT = '_pc_payuni_uni_checked_at';
+
+	/** @var string 背景對帳已完成輪次 */
+	public const RECONCILE_ROUND = '_pc_payuni_uni_reconcile_round';
+
+	/** @var string 已留過「重複付款 / 金額不符」備註的 TradeNo，同一筆只留一次 */
+	public const NOTED_TRADES = '_pc_payuni_uni_noted_trades';
 
 	/** Constructor */
 	public function __construct(
@@ -150,8 +163,97 @@ final class PayuniUniEmbedMetaKeys {
 		$this->order->save_meta_data();
 	}
 
+	/** @return array<int, array{no: string, token_id: string, token_at: int, sent_at: int, amount: int, state: string}> 每次付款的記錄（由舊到新） */
+	public function get_attempts(): array {
+		$value    = $this->order->get_meta( self::ATTEMPTS );
+		$attempts = [];
+		foreach ( \is_array( $value ) ? $value : [] as $attempt ) {
+			if ( ! \is_array( $attempt ) ) {
+				continue;
+			}
+			$attempts[] = [
+				'no'       => (string) ( $attempt['no'] ?? '' ),
+				'token_id' => (string) ( $attempt['token_id'] ?? '' ),
+				'token_at' => (int) ( $attempt['token_at'] ?? 0 ),
+				'sent_at'  => (int) ( $attempt['sent_at'] ?? 0 ),
+				'amount'   => (int) ( $attempt['amount'] ?? 0 ),
+				'state'    => (string) ( $attempt['state'] ?? '' ),
+			];
+		}
+		return $attempts;
+	}
+
 	/**
-	 * 以 MerTradeNo 反查訂單
+	 * @param array<int, array<string, int|string>> $attempts 每次付款的記錄
+	 * @return void
+	 */
+	public function update_attempts( array $attempts ): void {
+		$this->order->update_meta_data( self::ATTEMPTS, $attempts );
+		$this->order->save_meta_data();
+	}
+
+	/**
+	 * 開始新的一次付款：編號、token、記錄一次寫入
+	 *
+	 * @param string                                $trade_no  MerTradeNo
+	 * @param string                                $sdk_token SDK_TOKEN
+	 * @param array<int, array<string, int|string>> $attempts  含本次的完整記錄
+	 * @return void
+	 */
+	public function start_attempt( string $trade_no, string $sdk_token, array $attempts ): void {
+		$this->order->update_meta_data( self::TRADE_NO, $trade_no );
+		$this->order->update_meta_data( self::SDK_TOKEN, $sdk_token );
+		$this->update_attempts( $attempts );
+	}
+
+	/** @return int 最近一次在付款流程中查詢 PAYUNi 的時間 */
+	public function get_checked_at(): int {
+		return (int) $this->order->get_meta( self::CHECKED_AT );
+	}
+
+	/**
+	 * @param int $value 時間
+	 * @return void
+	 */
+	public function update_checked_at( int $value ): void {
+		$this->order->update_meta_data( self::CHECKED_AT, (string) $value );
+		$this->order->save_meta_data();
+	}
+
+	/** @return int 背景對帳已完成輪次 */
+	public function get_reconcile_round(): int {
+		return (int) $this->order->get_meta( self::RECONCILE_ROUND );
+	}
+
+	/**
+	 * @param int $value 輪次
+	 * @return void
+	 */
+	public function update_reconcile_round( int $value ): void {
+		$this->order->update_meta_data( self::RECONCILE_ROUND, (string) $value );
+		$this->order->save_meta_data();
+	}
+
+	/**
+	 * 記下這筆交易已留過備註
+	 *
+	 * @param string $trade_no TradeNo（UNi 序號）
+	 * @return bool 第一次回 true；已留過回 false
+	 */
+	public function mark_trade_noted( string $trade_no ): bool {
+		$value = $this->order->get_meta( self::NOTED_TRADES );
+		$noted = \is_array( $value ) ? $value : [];
+		if ( \in_array( $trade_no, $noted, true ) ) {
+			return false;
+		}
+		$noted[] = $trade_no;
+		$this->order->update_meta_data( self::NOTED_TRADES, $noted );
+		$this->order->save_meta_data();
+		return true;
+	}
+
+	/**
+	 * 以 MerTradeNo 反查訂單（目前的編號優先，其次為重新付款前的舊編號）
 	 *
 	 * @param string $trade_no MerTradeNo
 	 * @return \WC_Order|null 找不到回 null
@@ -169,6 +271,16 @@ final class PayuniUniEmbedMetaKeys {
 
 		$orders = \wc_get_orders( $args );
 		$order  = \reset( $orders );
-		return ( $order instanceof \WC_Order ) ? $order : null;
+		if ( $order instanceof \WC_Order ) {
+			return $order;
+		}
+
+		// 舊編號：由編號解出訂單 ID，再確認該訂單的付款記錄裡真的有這個編號
+		$order_id = PayuniUniEmbedTradeNo::parse_order_id( $trade_no );
+		$order    = null !== $order_id ? \wc_get_order( $order_id ) : false;
+		if ( ! $order instanceof \WC_Order ) {
+			return null;
+		}
+		return \in_array( $trade_no, \array_column( ( new self( $order ) )->get_attempts(), 'no' ), true ) ? $order : null;
 	}
 }

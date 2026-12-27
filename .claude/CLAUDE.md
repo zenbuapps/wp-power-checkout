@@ -585,14 +585,29 @@ Environment: sandbox `https://sandbox-api.payuni.com.tw/api/upp` / prod `https:/
 
 ## PAYUNi UNi Embed Payment Flow (payuni_uni_embed)
 
-1. `before_process_payment()` writes idempotency key `_pc_payuni_uni_trade_no` (format `PCE{order_id}`) → calls `TokenGetClient::get_token()` (`/api/iframe/token_get` V3.0, inner payload: MerID + Timestamp + IFrameDomain only) → stores SDK token in `_pc_payuni_uni_sdk_token` → returns order-received URL
-2. `before_order_received()` localizes SDK token + REST endpoint to page; frontend `MountPayuniUniEmbed()` loads PAYUNi iframe SDK, renders embedded card form, customer submits card details → SDK returns buyer credential
-3. Frontend POSTs buyer credential to `/wp-json/power-checkout/payuni/uni-embed/create-payment` (auth: `order_key` `hash_equals`)
-4. Backend calls `MerchantTradeClient::merchant_trade()` (`/api/iframe/merchant_trade` V1.0, TradeAmt computed server-side) → if `ThreeDURL` non-empty, returns `three_d_url` → frontend redirects to 3DS; stores `credit_hash` + `credit_life` (buyer token, never card number/CVC)
+1. `before_process_payment()` and `before_order_received()` both go through `AttemptManager::prepare()` (repay decision below) → `ready` = usable SDK token stored in `_pc_payuni_uni_sdk_token`, `waiting` = previous attempt unresolved, settled = the query found it paid. Always returns the order-received URL
+2. `before_order_received()` localizes `state` (`ready` / `waiting` / `error`), SDK token, `token_id`, `amount`, `expires_in`; frontend `MountPayuniUniEmbed()` renders the card form, 「付款確認中」 or the load-failure message
+3. Frontend POSTs to `/wp-json/power-checkout/payuni/uni-embed/create-payment` (auth: `order_key` `hash_equals`; `token_id` / `amount` optional for old cached JS) → `AttemptManager::begin_send()` writes `sent_at` + amount **before** the API call; stale token / changed amount / already sent / order no longer payable → 409, nothing sent
+4. Backend calls `MerchantTradeClient::execute()` (`/api/iframe/merchant_trade` V1.0, TradeAmt computed server-side) → `three_d_url` → frontend redirects to 3DS; failure → 400 with `data.reload=true` (a token works only once)
 5. PAYUNi sends server-to-server POST to `/wp-json/power-checkout/payuni/uni-embed/notify` (NotifyURL)
-6. Callback verification chain: outer `Status=SUCCESS` → `MerID` timing-safe compare → `EncryptInfo`/`HashInfo` present → `HashInfo` `hash_equals` verify → AES-256-GCM decrypt → lookup order by `_pc_payuni_uni_trade_no` → idempotency → `StatusManager`
-7. `StatusManager::update_order_status()` maps `TradeStatus`: `1`(paid) → amount guard + Gateway=9 guard → `payment_complete()` → processing; `2`/`3`/`8` → pending + order note
+6. Callback verification chain: outer `Status=SUCCESS` → `MerID` timing-safe compare → `EncryptInfo`/`HashInfo` present → `HashInfo` `hash_equals` verify → AES-256-GCM decrypt → lookup order by `_pc_payuni_uni_trade_no`, then by older numbers in `_pc_payuni_uni_attempts` → `StatusManager`
+7. `StatusManager::update_order_status()` runs inside `OrderLock` (MySQL `GET_LOCK`, order re-read in the lock), because NotifyURL, the order-received query and the background job can settle at the same time. `1`(paid) → amount + Gateway=9 guard → processing; paid amount equals what was sent but the order total changed since → `on-hold` + note; order already paid / cancelled / refunded → one「疑似重複付款」note per TradeNo, order untouched; order switched to another gateway but still unpaid → settled and the payment method set back; `2`/`3`/`8` → pending + order note
 8. All NotifyURL paths (including `\Throwable`) always return HTTP 200
+
+**Repay decision** (`Managers/AttemptManager`, records in `_pc_payuni_uni_attempts`; HTTP outside the lock, decisions inside). Previous attempt queried by its own MerTradeNo:
+
+| PAYUNi says | Action |
+|---|---|
+| never sent (`sent_at` empty) | new token, same number, no query |
+| `1` paid (DataSource A) | settle, no new token |
+| `2` / `3` / `4` | new token + new number `PCE{order_id}_{ts}` |
+| `9` unpaid (3DS not finished) | wait; released 30 min after sending, still tracked (the sandbox turns such trades into paid 2–3 min later, so `9` is **not** a failure) |
+| `QUERY03001` not found | wait, unless PAYUNi explicitly rejected it or the token expired > 5 min ago |
+| `8` / DataSource B / query failure / unknown | wait |
+
+Page-triggered queries: at most one round per 30 s per order, 8 s timeout, 3 numbers. `ReconcileJob` (`pc_payuni_uni_reconcile`) keeps querying after every send; when it gives up it leaves a note, and the order action `pc_payuni_uni_release` lets the merchant allow another payment.
+
+**`token_get` is deterministic**: the same MerID + Timestamp + IFrameDomain returns the same SDK_TOKEN, so two customers checking out in the same second shared one token and the card of one was charged for the other's order. Never pass `time()`; `TokenTimestamp::next()` hands out a unique Timestamp atomically (option `pc_payuni_uni_token_timestamp`).
 
 Refund support (determined by `PaymentType` in `_pc_payuni_uni_payment_detail`):
 
@@ -608,6 +623,7 @@ Admin order actions (credit card only):
 | 查詢補單 (`pc_payuni_uni_query_trade`) | `/api/trade/query` — if TradeStatus=1 + DataSource=A + not processing → `StatusManager` |
 | 請款 (`pc_payuni_uni_capture`) | Close CloseType=1; writes `_pc_payuni_uni_capture_status='captured'` |
 | 取消授權 (`pc_payuni_uni_cancel_auth`) | `/api/trade/cancel`; writes `_pc_payuni_uni_capture_status='voided'` |
+| 允許重新付款 (`pc_payuni_uni_release`) | shown only while the previous attempt blocks payment; queries once more, then releases it (still tracked) |
 
 Encryption: same **AES-256-GCM** as UPP (`PayuniCrypto` shared, no third copy); environment: sandbox `https://sandbox-api.payuni.com.tw` / prod `https://api.payuni.com.tw`.
 
@@ -1055,8 +1071,10 @@ Existing TW display format (`DefaultSetting::modify_tw_address_formats`) stays a
 | `_pc_payuni_payment_detail` | PAYUNi payment result detail from NotifyURL decrypted inner payload (includes `TradeNo`, `PaymentType` — used for refund routing) |
 | `_pc_payuni_payment_info` | ATM/CVS get-code info (BankType, PayNo, Store, ExpireDate etc.); written on TradeStatus=0 |
 | `_pc_payuni_capture_status` | Credit card capture/void status (`''` / `'captured'` / `'voided'`) |
-| `_pc_payuni_uni_trade_no` | MerTradeNo idempotency key (format `PCE{order_id}`); written by `before_process_payment`; primary key for NotifyURL order lookup — UNi Embed |
+| `_pc_payuni_uni_trade_no` | Current MerTradeNo (`PCE{order_id}`, repay `PCE{order_id}_{ts}`); overwritten with the **paid** attempt on settle; query / refund / capture use it — UNi Embed |
 | `_pc_payuni_uni_sdk_token` | SDK iframe token from token_get; stored for frontend use |
+| `_pc_payuni_uni_attempts` | Every payment attempt, old → new (`no`, `token_id`, `token_at`, `sent_at`, `amount`, `state` ready / sent / rejected / released / closed); managed only by `AttemptManager`; older numbers stay valid for NotifyURL lookup |
+| `_pc_payuni_uni_checked_at` / `_pc_payuni_uni_reconcile_round` / `_pc_payuni_uni_noted_trades` | Last page-triggered query time (30 s throttle) / finished background rounds / TradeNos that already got a warning note |
 | `_pc_payuni_uni_payment_detail` | Payment result detail from NotifyURL decrypted inner payload (includes `TradeNo`, `PaymentType` — used for refund routing) — UNi Embed |
 | `_pc_payuni_uni_capture_status` | Credit card capture/void status (`''` / `'captured'` / `'voided'`) — UNi Embed |
 | `_pc_payuni_uni_credit_hash` | Buyer token (buyer credit card hash); **not** card number or CVC |
@@ -1152,6 +1170,7 @@ Existing TW display format (`DefaultSetting::modify_tw_address_formats`) stays a
 | `pc_payment_reminder` (Action Scheduler action, group `power_checkout`) | `PaymentReminderJob::run( order_id )` — reminder email 24h before the payment deadline |
 | `woocommerce_email_classes` | Register `PaymentReminderEmail` (`pc_payment_reminder`) |
 | `pc_tcat_pay_reconcile` (Action Scheduler action, group `power_checkout`) | `TcatPayReconcileJob::run( order_id )` — 黑貓PAY reconcile safety net for missed APNs; scheduled after append, re-scheduled per method back-off; never cancels |
+| `pc_payuni_uni_reconcile` (Action Scheduler action, group `power_checkout`) | `PayuniUniEmbed\Managers\ReconcileJob::run( order_id )` — queries unresolved attempts 5 / 15 / 35 / 65 / 125 / 305 min after sending; filter `power_checkout_payuni_uni_reconcile_delay` `( int $delay, int $order_id, int $round )`, floor 60 |
 | filter `power_checkout_tcat_pay_reconcile_delay` | Reconcile delay seconds `( int $default, int $order_id, string $method, int $round )` (default credit 300→1800 back-off / CVS-ATM 14400); floor 60 |
 | filter `power_checkout_logistics_provider_ids` | Extend `LogisticsApiService::PROVIDER_IDS` (new providers / test doubles) |
 | `update_option_woocommerce_hct_logistics_settings` / `…kerrytj_logistics_settings` (+ `add_option_…`) | Sync waybill ranges into `WaybillNumberAllocator` on settings save (registered without requiring the provider to be enabled) |

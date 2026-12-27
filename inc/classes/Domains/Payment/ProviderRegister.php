@@ -54,6 +54,10 @@ final class ProviderRegister {
 			2
 		);
 
+		// PAYUNi UNi Embed 背景對帳 + 改用其他方式付款前先確認上一筆 —— 無條件註冊，金流停用後在途付款仍要能確認
+		PayuniUniEmbed\Managers\ReconcileJob::register_hooks();
+		\add_action( 'woocommerce_before_pay_action', [ PayuniUniEmbed\Services\PayuniUniEmbedGateway::class, 'redirect_paid_order' ] );
+
 		// PayNow Webhook（payment_result）NotifyURL + block 結帳整合 —— 無條件註冊（不依賴 gateway 啟用）。
 		// 理由：PayNow 為 server-to-server Webhook（source of truth），端點須恆常可達並 always 回 200
 		// （HMAC 驗簽 + provider 啟用判定在 callback 內完成）；block 整合由 GatewayUtils 守衛，未啟用時 no-op。
