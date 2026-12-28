@@ -20,6 +20,7 @@ use Tests\Integration\TestCase;
  */
 final class PaynowPaymentAfterClosedTest extends TestCase {
 	use PendingPaymentTestTrait;
+	use OrderStorageTestTrait;
 
 	private const PRIVATE_KEY = 'test_private_key_closed';
 
@@ -182,7 +183,7 @@ final class PaynowPaymentAfterClosedTest extends TestCase {
 	 * @dataProvider provide_untrusted
 	 * @param array<string, mixed> $extra 通知欄位
 	 */
-	public function test_金額不符_簽章錯誤_失敗通知_行為不變( array $extra, string $key ): void {
+	public function test_簽章錯誤_失敗通知_不留備註( array $extra, string $key ): void {
 		$order  = $this->create_order( 'cancelled' );
 		$before = $this->total_notes( $order );
 		$this->notify( $extra, $key );
@@ -195,7 +196,7 @@ final class PaynowPaymentAfterClosedTest extends TestCase {
 	/** @return array<string, array{array<string, mixed>, string}> */
 	public static function provide_untrusted(): array {
 		return [
-			'金額不符' => [ [ 'Amount' => '900' ], self::PRIVATE_KEY ],
+			'簽章錯誤而且金額不符' => [ [ 'Amount' => '900' ], 'wrong' ],
 			'簽章錯誤' => [ [], 'wrong' ],
 			'付款失敗' => [ [ 'Status' => 'Failed' ], self::PRIVATE_KEY ],
 		];
@@ -208,5 +209,153 @@ final class PaynowPaymentAfterClosedTest extends TestCase {
 		$this->notify();
 		$this->assertSame( 'cancelled', $this->reload( $order )->get_status() );
 		$this->assertSame( 1, $this->count_notes( $order, self::NOTE ) );
+	}
+
+	/** @return array<string, array{string, bool}> */
+	public static function provide_mismatch(): array {
+		$cases = [];
+		foreach ( [ 'processing', 'cancelled', 'refunded', 'completed' ] as $status ) {
+			foreach ( self::provide_storage() as $label => [ $hpos ] ) {
+				$cases[ "{$status}，{$label}" ] = [ $status, $hpos ];
+			}
+		}
+		return $cases;
+	}
+
+	/**
+	 * 結案後才收到、金額又不符的款項
+	 *
+	 * @group error
+	 * @dataProvider provide_mismatch
+	 */
+	public function test_結案後收到金額不符的款項_留一次備註_狀態不變( string $status, bool $hpos ): void {
+		$this->use_storage( $hpos );
+		$order = $this->create_order( $status );
+		$this->assert_stored( $order, $hpos );
+		$this->notify( [ 'Amount' => '900' ] );
+		$this->notify( [ 'Amount' => '900' ] );
+
+		$fresh = $this->reload( $order );
+		$this->assertSame( $status, $fresh->get_status() );
+		$this->assertSame( 1, $this->count_notes( $order, '900 元' ), '要寫明實收金額，同一筆只留一次' );
+		$this->assertSame( 1, $this->count_notes( $order, '訂單金額是 1000 元' ) );
+		$this->assertSame( 1, $this->count_notes( $order, 'TX1' ) );
+		$this->assertSame( 1, $this->count_notes( $order, '收到付款，請確認' ) );
+		$this->assertSame( 'TX1', $fresh->get_transaction_id() );
+		$is_refund = \in_array( $status, [ 'cancelled', 'refunded' ], true );
+		$this->assertSame( 1, $this->count_notes( $order, $is_refund ? '請依實收金額退款' : '再決定補收或退款' ) );
+		$this->assertSame( 0, $this->count_notes( $order, '不用處理' ), '金額不符一定要處理' );
+	}
+
+	/**
+	 * 商家先把訂單改成「處理中」，款項才到
+	 *
+	 * @group happy
+	 * @dataProvider provide_storage
+	 */
+	public function test_商家先改成處理中_款項才到_留一次備註並記下交易編號( bool $hpos ): void {
+		$this->use_storage( $hpos );
+		$order = $this->create_order( 'processing' );
+		$this->assert_stored( $order, $hpos );
+		$this->notify();
+		$this->notify();
+		PaynowGateway::handle_query_action( $this->reload( $order ) );
+
+		$fresh = $this->reload( $order );
+		$this->assertSame( 'processing', $fresh->get_status() );
+		$this->assertSame( 'TX1', $fresh->get_transaction_id() );
+		$this->assertSame( self::INTENT_ID, ( new PaynowMetaKeys( $fresh ) )->get_payment_detail()['PaymentIntentId'] ?? '' );
+		$this->assertSame( 1, $this->count_notes( $order, self::NOTE ) );
+		$this->assertSame( 1, $this->count_notes( $order, '1000 元（交易編號 TX1' ) );
+
+		// 之後商家出貨、改成已完成，同一筆重送也不再提醒
+		$fresh->update_status( 'completed' );
+		$this->notify();
+		$this->assertSame( 1, $this->count_notes( $order, self::NOTE ) );
+	}
+
+	/** @group security */
+	public function test_商家先改成處理中_已有別的交易編號時不覆蓋(): void {
+		$order = $this->create_order();
+		$order->payment_complete( 'MANUAL1' );
+		$this->notify();
+		$this->notify();
+
+		$fresh = $this->reload( $order );
+		$this->assertSame( 'MANUAL1', $fresh->get_transaction_id() );
+		$this->assertSame( 1, $this->count_notes( $order, 'TX1' ) );
+	}
+
+	/** @group security */
+	public function test_商家先改成處理中_偽造或失敗的通知不留備註(): void {
+		$order  = $this->create_order( 'processing' );
+		$before = $this->total_notes( $order );
+		$this->notify( [], 'wrong' );
+		$this->notify( [ 'Amount' => '900' ], 'wrong' );
+		$this->notify( [ 'Status' => 'Failed' ] );
+		$this->assertSame( $before, $this->total_notes( $order ) );
+		$this->assertSame( '', $this->reload( $order )->get_transaction_id() );
+	}
+
+	/** @return array<string, array{string, bool}> */
+	public static function provide_manual_status(): array {
+		return [
+			'保留，HPOS 開' => [ 'on-hold', true ],
+			'保留，HPOS 關' => [ 'on-hold', false ],
+			'等待付款'      => [ 'pending', true ],
+			'失敗'          => [ 'failed', true ],
+		];
+	}
+
+	/**
+	 * 入帳後商家手動改狀態，同一筆通知重送不可改回處理中
+	 *
+	 * @group error
+	 * @dataProvider provide_manual_status
+	 */
+	public function test_入帳後商家改了狀態_同一筆重送不變更( string $status, bool $hpos ): void {
+		$this->use_storage( $hpos );
+		$order = $this->create_order();
+		$this->notify();
+		$this->assertSame( 'processing', $this->reload( $order )->get_status() );
+		$this->reload( $order )->update_status( $status );
+		$before = $this->total_notes( $order );
+
+		$this->notify();
+		$this->notify( [ 'Amount' => '900' ] );
+		$this->assertSame( $status, $this->reload( $order )->get_status() );
+		$this->assertSame( $before, $this->total_notes( $order ), '正常重送不可誤報' );
+	}
+
+	/**
+	 * 還沒入帳過的訂單，商家先改成保留，第一次收到款項仍要入帳
+	 *
+	 * @group happy
+	 * @dataProvider provide_storage
+	 */
+	public function test_保留中的訂單第一次收到款項_照常入帳( bool $hpos ): void {
+		$this->use_storage( $hpos );
+		$order = $this->create_order( 'on-hold' );
+		$this->notify();
+		$fresh = $this->reload( $order );
+		$this->assertSame( 'processing', $fresh->get_status() );
+		$this->assertSame( 'TX1', $fresh->get_transaction_id() );
+	}
+
+	/**
+	 * 上一次入帳寫到一半中斷（有付款明細、沒有付款時間）：重送要補完入帳
+	 *
+	 * @group edge
+	 */
+	public function test_入帳中斷後重送_補完入帳(): void {
+		$order = $this->create_order();
+		( new PaynowMetaKeys( $order ) )->update_payment_detail(
+			[
+				'Status'          => 'Success',
+				'PaymentIntentId' => self::INTENT_ID,
+			]
+		);
+		$this->notify();
+		$this->assertSame( 'processing', $this->reload( $order )->get_status() );
 	}
 }
