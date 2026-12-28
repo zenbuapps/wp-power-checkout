@@ -232,11 +232,18 @@ final class PendingManager {
 			'TWD' !== $order->get_currency()  => \__( '⚠️ 收到付款，但訂單幣別不是新台幣，沒有自動入帳，請確認金額。', 'power_checkout' ),
 			$order->has_status( 'cancelled' ) => \__( '⚠️ 訂單已取消但收到付款，請確認並退款。', 'power_checkout' ),
 			$order->has_status( 'refunded' )  => \__( '⚠️ 訂單已退款但又收到付款，請確認並退款。', 'power_checkout' ),
+			$amount !== $order_amount         => \__( '⚠️ 訂單狀態改變後才收到付款，請確認是否重複收款。', 'power_checkout' ),
 			default                           => \__( '⚠️ 訂單狀態改變後才收到付款，請確認是否重複收款；沒有的話不用處理。', 'power_checkout' ),
 		};
 		if ( 'TWD' === $order->get_currency() && $amount !== $order_amount ) {
-			/* translators: %d: 訂單金額 */
-			$text .= \sprintf( \__( '金額不符：訂單金額是 %d 元，請補收差額或退款。', 'power_checkout' ), $order_amount );
+			$text .= \sprintf(
+				$order->has_status( [ 'cancelled', 'refunded' ] )
+					/* translators: %d: 訂單金額 */
+					? \__( '金額不符：訂單金額是 %d 元，請依實收金額退款。', 'power_checkout' )
+					/* translators: %d: 訂單金額 */
+					: \__( '金額不符：訂單金額是 %d 元，請核對差額，再決定補收或退款。', 'power_checkout' ),
+				$order_amount
+			);
 		}
 
 		$meta_keys = new EcpayMetaKeys( $order );
