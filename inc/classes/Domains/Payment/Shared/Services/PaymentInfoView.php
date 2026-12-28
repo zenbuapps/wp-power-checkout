@@ -11,11 +11,12 @@ use J7\PowerCheckout\Domains\Payment\Paynow\Services\PaynowGateway;
 use J7\PowerCheckout\Domains\Payment\Payuni\Services\PayuniUppGateway;
 use J7\PowerCheckout\Domains\Payment\Shared\DTOs\PaymentInfoDTO;
 use J7\PowerCheckout\Domains\Payment\Shared\Helpers\PaymentInfoResolver;
+use J7\PowerCheckout\Domains\Payment\TcatPay\Services\TcatPayGateway;
 use J7\PowerCheckout\Plugin;
 use J7\WpUtils\Classes\WP;
 
 /**
- * 訂單完成頁與後台訂單的「繳費資訊」區塊（綠界 / 藍新 / PAYUNi 共用）與「複製」按鈕資源
+ * 訂單完成頁與後台訂單的「繳費資訊」區塊（綠界 / 藍新 / PAYUNi / PayNow / 黑貓PAY 共用）與「複製」按鈕資源
  *
  * 「複製」按鈕輸出時帶 hidden，由 payment-info-copy.js 載入後才顯示：沒有 JS 時不會留下按了沒反應的按鈕。
  */
@@ -25,7 +26,7 @@ final class PaymentInfoView {
 	private const HANDLE = 'pc-payment-info';
 
 	/** @var array<int, string> 完成頁使用本區塊的付款方式 */
-	private const GATEWAY_IDS = [ AioRedirectGateway::ID, MpgRedirectGateway::ID, PayuniUppGateway::ID, EcpgGateway::ID, PaynowGateway::ID ];
+	private const GATEWAY_IDS = [ AioRedirectGateway::ID, MpgRedirectGateway::ID, PayuniUppGateway::ID, EcpgGateway::ID, PaynowGateway::ID, TcatPayGateway::ID ];
 
 	/** Register hooks */
 	public static function register_hooks(): void {
@@ -104,12 +105,13 @@ final class PaymentInfoView {
 	/**
 	 * 組「繳費資訊」區塊 HTML（逐欄 escape）
 	 *
-	 * @param PaymentInfoDTO $info        繳費資訊
-	 * @param string         $css_class   各金流的區塊 class
-	 * @param string         $description 說明文字
+	 * @param PaymentInfoDTO        $info        繳費資訊
+	 * @param string                $css_class   各金流的區塊 class
+	 * @param string                $description 說明文字
+	 * @param array<string, string> $extra_rows 接在共用欄位後的金流專屬欄位（欄位名稱 => 值，未 escape）
 	 * @return string HTML
 	 */
-	public static function get_html( PaymentInfoDTO $info, string $css_class, string $description ): string {
+	public static function get_html( PaymentInfoDTO $info, string $css_class, string $description, array $extra_rows = [] ): string {
 		$items = '';
 		foreach ( $info->get_rows() as $row ) {
 			$items .= \sprintf(
@@ -118,6 +120,9 @@ final class PaymentInfoView {
 				\esc_html( $row['value'] ),
 				$row['copyable'] ? self::get_copy_button_html( $row['label'] ) : ''
 			);
+		}
+		foreach ( $extra_rows as $label => $value ) {
+			$items .= \sprintf( '<li>%1$s：<strong>%2$s</strong></li>', \esc_html( $label ), \esc_html( $value ) );
 		}
 
 		return \sprintf(
