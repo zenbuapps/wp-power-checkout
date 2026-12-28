@@ -30,6 +30,9 @@ final class EcpayReturnDuplicateTest extends TestCase {
 	/** @var array<int, array<string, mixed>> 送給綠界的 Data */
 	private array $sent = [];
 
+	/** @var array<int, string> 送出的網址 */
+	private array $urls = [];
+
 	/** @var mixed 綠界的回應：Data 陣列 / \WP_Error / 原始 body 字串 */
 	private mixed $reply = [];
 
@@ -42,7 +45,7 @@ final class EcpayReturnDuplicateTest extends TestCase {
 	public function set_up(): void {
 		parent::set_up();
 		\putenv( 'API_MODE=sandbox' );
-		\add_filter( 'pre_http_request', [ $this, 'fake_ecpay' ], 10, 2 );
+		\add_filter( 'pre_http_request', [ $this, 'fake_ecpay' ], 10, 3 );
 		$this->enable_provider(
 			EcpayLogisticsProvider::ID,
 			[
@@ -71,9 +74,11 @@ final class EcpayReturnDuplicateTest extends TestCase {
 	 *
 	 * @param mixed                $pre  前值
 	 * @param array<string, mixed> $args 請求
+	 * @param string               $url  網址
 	 * @return array<string, mixed>|\WP_Error
 	 */
-	public function fake_ecpay( mixed $pre, array $args ): array|\WP_Error {
+	public function fake_ecpay( mixed $pre, array $args, string $url ): array|\WP_Error {
+		$this->urls[] = $url;
 		$crypto       = new AesCrypto( self::HASH_KEY, self::HASH_IV );
 		$body         = \json_decode( (string) $args['body'], true );
 		$this->sent[] = $crypto->decrypt( (string) $body['Data'] );
@@ -206,18 +211,35 @@ final class EcpayReturnDuplicateTest extends TestCase {
 		$this->assertSame( 'R1', \wc_get_order( $order->get_id() )->get_meta( '_pc_logistics_return_ref' ) );
 	}
 
-	/** @group happy */
-	public function test_宅配沒有單號也算成功並由貨態通知補上(): void {
+	/**
+	 * 結帳時存 HOME；經過綠界選店頁後改存 TCAT（黑貓）
+	 *
+	 * @return array<string, array{0: string}>
+	 */
+	public static function provide_home_sub_types(): array {
+		return [
+			'HOME' => [ 'HOME' ],
+			'TCAT' => [ 'TCAT' ],
+		];
+	}
+
+	/**
+	 * @group happy
+	 * @dataProvider provide_home_sub_types
+	 * @param string $sub_type 訂單存的子類型
+	 */
+	public function test_宅配沒有單號也算成功並由貨態通知補上( string $sub_type ): void {
 		$this->reply = [
 			'RtnCode' => 1,
 			'RtnMsg'  => '成功',
 		];
-		$order       = $this->create_order( 'HOME' );
+		$order       = $this->create_order( $sub_type );
 
 		[ $status, $body ] = $this->press_return( $order );
 		$this->press_return( $order );
 
 		$this->assertSame( 200, $status );
+		$this->assertStringEndsWith( '/Express/v2/ReturnHome', $this->urls[0] );
 		$this->assertSame( '', $body['data']['return_logistics_id'] );
 		$this->assertCount( 1, $this->sent );
 		$this->assertStringContainsString( '不會提供單號', self::render( $order ) );
@@ -242,6 +264,67 @@ final class EcpayReturnDuplicateTest extends TestCase {
 		$this->assertSame( '', $fresh->get_meta( '_pc_logistics_status' ), '不覆寫正向貨態' );
 		$notes = \array_filter( \wc_get_order_notes( [ 'order_id' => $order->get_id() ] ), static fn( $note ) => \str_contains( $note->content, '退貨單貨態更新' ) );
 		$this->assertCount( 1, $notes );
+	}
+
+	/**
+	 * 宅配必填欄位（綠界文件 10161）：兩種存法送出的內容要一樣，且不帶超商退貨的欄位
+	 *
+	 * @group happy
+	 */
+	public function test_TCAT與HOME送出相同的宅配退貨欄位(): void {
+		$this->reply = [ 'RtnCode' => 1 ];
+		foreach ( [ 'HOME', 'TCAT' ] as $sub_type ) {
+			$order = $this->create_order( $sub_type );
+			$order->update_meta_data( '_pc_logistics_temperature', '0003' );
+			$order->save();
+			$this->press_return( $order );
+		}
+
+		$pick = static fn( array $data ): array => \array_diff_key( $data, \array_flip( [ 'ServerReplyURL', 'GoodsName' ] ) );
+		$this->assertCount( 2, $this->sent );
+		$this->assertSame( $pick( $this->sent[0] ), $pick( $this->sent[1] ) );
+		foreach (
+			[
+				'LogisticsID'   => '1234567890',
+				'GoodsAmount'   => 100,
+				'Temperature'   => '0003',
+				'Distance'      => '00',
+				'Specification' => '0001',
+			] as $key => $value
+		) {
+			$this->assertSame( $value, $this->sent[1][ $key ], $key );
+		}
+		$this->assertArrayNotHasKey( 'ServiceType', $this->sent[1] );
+		$this->assertArrayNotHasKey( 'SenderName', $this->sent[1] );
+	}
+
+	/**
+	 * @group error
+	 * @dataProvider provide_unsupported_sub_types
+	 * @param string $sub_type 訂單存的子類型
+	 * @param string $reason   訊息要說明的原因
+	 */
+	public function test_綠界不提供退貨的物流直接說明原因且不送出( string $sub_type, string $reason ): void {
+		$order = $this->create_order( $sub_type );
+
+		[ $status, $body ] = $this->press_return( $order );
+
+		$this->assertSame( 400, $status );
+		$this->assertStringContainsString( $reason, $body['message'] );
+		$this->assertStringContainsString( '沒有建立退貨單', $body['message'] );
+		$this->assertCount( 0, $this->sent );
+		$this->assertSame( [], ( new ReturnOrderManager( \wc_get_order( $order->get_id() ) ) )->get_records(), '不留下退貨紀錄' );
+	}
+
+	/** @return array<string, array{0: string, 1: string}> */
+	public static function provide_unsupported_sub_types(): array {
+		return [
+			'中華郵政'       => [ 'POST', '中華郵政' ],
+			'全家店到店'      => [ 'FAMIC2C', '店到店（C2C）' ],
+			'7-11 店到店'   => [ 'UNIMARTC2C', '店到店（C2C）' ],
+			'萊爾富店到店'     => [ 'HILIFEC2C', '店到店（C2C）' ],
+			'7-11 冷凍店取'  => [ 'UNIMARTFREEZE', 'UNIMARTFREEZE' ],
+		];
 	}
 
 	/** @group edge */
@@ -321,10 +404,11 @@ final class EcpayReturnDuplicateTest extends TestCase {
 	/**
 	 * @group error
 	 * @dataProvider provide_uncertain_replies
-	 * @param mixed $reply 綠界的回應
+	 * @param mixed  $reply    綠界的回應
+	 * @param string $sub_type 物流子類型
 	 */
-	public function test_結果不明時提醒先到綠界後台確認且不能直接重按( mixed $reply ): void {
-		$order       = $this->create_order();
+	public function test_結果不明時提醒先到綠界後台確認且不能直接重按( mixed $reply, string $sub_type = 'FAMI' ): void {
+		$order       = $this->create_order( $sub_type );
 		$this->reply = $reply;
 
 		[ $status, $body ]   = $this->press_return( $order );
@@ -347,10 +431,11 @@ final class EcpayReturnDuplicateTest extends TestCase {
 		$this->assertCount( 2, $this->sent );
 	}
 
-	/** @return array<string, array{0: mixed}> */
+	/** @return array<string, array{0: mixed, 1?: string}> */
 	public static function provide_uncertain_replies(): array {
 		return [
 			'逾時'          => [ new \WP_Error( 'http_request_failed', 'cURL error 28: Operation timed out' ) ],
+			'黑貓宅配逾時'      => [ new \WP_Error( 'http_request_failed', 'cURL error 28: Operation timed out' ), 'TCAT' ],
 			'HTML 錯誤頁'    => [ '<html>502 Bad Gateway</html>' ],
 			'空白'          => [ '' ],
 			'解不開的內容'      => [ '{"TransCode":1,"TransMsg":"Success","Data":"xxxx"}' ],
