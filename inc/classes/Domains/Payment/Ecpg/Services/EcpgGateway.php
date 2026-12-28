@@ -468,9 +468,20 @@ final class EcpgGateway extends AbstractPaymentGateway implements IGateway {
 				if ( $gateway instanceof AbstractPaymentGateway ) {
 					// 用 ECPG 專屬 integration，block data 額外帶站內付 SDK 靜態設定
 					$payment_method_registry->register( new EcpgBlocksIntegration( $gateway ) );
+					\add_filter( 'woocommerce_saved_payment_methods_list', [ __CLASS__, 'hide_saved_cards_in_blocks' ], 20 );
 				}
 			}
 		);
+	}
+
+	/**
+	 * 區塊結帳不列出這家的儲存卡片：站內付每次都要重新填卡，選了儲存卡片會無法下單（會員中心與傳統結帳不受影響）
+	 *
+	 * @param mixed $methods 儲存的付款方式，類型 => 清單
+	 * @return mixed
+	 */
+	public static function hide_saved_cards_in_blocks( mixed $methods ): mixed {
+		return GatewayUtils::hide_saved_cards_in_blocks( $methods, self::ID );
 	}
 
 	/**

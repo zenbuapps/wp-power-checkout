@@ -85,6 +85,8 @@ registerPaymentMethod({
 })
 ```
 
+`showSavedCards: false` does not stop WooCommerce from listing stored tokens. A gateway whose stored cards cannot be used in the block registers `hide_saved_cards_in_blocks()` on `woocommerce_saved_payment_methods_list` next to its block registration (shared logic: `GatewayUtils::hide_saved_cards_in_blocks( $methods, self::ID )`; used by `ecpay_aio`, `ecpay_ecpg`, `payuni_uni_embed`). Only the block checkout page is filtered; tokens are never deleted.
+
 ## PHP Side Integration
 
 The `BlocksIntegration` class (extends WC `AbstractPaymentMethodType`) handles:
