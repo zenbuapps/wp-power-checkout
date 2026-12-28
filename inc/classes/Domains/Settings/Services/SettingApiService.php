@@ -166,9 +166,10 @@ final class SettingApiService extends ApiBase {
 			$stored_settings = ProviderUtils::get_option( $provider_id);
 			return new \WP_REST_Response(
 				[
-					'code'    => 'success',
-					'message' => "取得 {$provider_id} 設定成功（provider 未啟用，回傳已儲存設定）",
-					'data'    => self::with_notify_url( $provider_id, $stored_settings ),
+					'code'      => 'success',
+					'message'   => "取得 {$provider_id} 設定成功（provider 未啟用，回傳已儲存設定）",
+					'data'      => self::with_notify_url( $provider_id, $stored_settings ),
+					'test_mode' => TestModeGuard::get_notice( $provider_id ),
 				],
 				200
 			);
@@ -181,9 +182,10 @@ final class SettingApiService extends ApiBase {
 
 		return new \WP_REST_Response(
 			[
-				'code'    => 'success',
-				'message' => "取得 {$provider->method_title} 設定成功",
-				'data'    => $settings,
+				'code'      => 'success',
+				'message'   => "取得 {$provider->method_title} 設定成功",
+				'data'      => TestModeGuard::restore_stored_credentials( $provider_id, $settings ),
+				'test_mode' => TestModeGuard::get_notice( $provider_id ),
 			],
 			200
 		);

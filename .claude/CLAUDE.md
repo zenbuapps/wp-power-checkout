@@ -401,6 +401,8 @@ Frontend access: always use `utils/env.ts`, never read `window` directly.
 
 `GET /settings` additionally returns `data.provider_meta.{payments,logistics}` (id → meta array) (intended for Vue to hide unsupported buttons; not consumed by any page yet).
 
+**Test mode on a live site** (`Settings/Services/TestModeGuard`, issue #214): in test mode the settings DTOs overwrite (SLP, Amego) or fill in (others) the credentials with public test keys, and a non-local settings page always submits `mode=prod`. So on a non-local site `GET /settings/{id}` returns the **stored** credentials (missing = `''`) and a top-level `test_mode` = `{is_explicit, recovery, parent_id}` (`null` on local sites / live mode); `components/TestModeNotice.vue` shows the warning. DTOs and options are never changed. A new provider with test keys in its DTO: add its credential keys to `CREDENTIAL_KEYS` (and to `DEFAULT_TEST` when its default mode is test).
+
 Nonce auth requires `X-WP-Nonce` header (`wp_create_nonce('wp_rest')`).
 ECPay callbacks use `permission_callback: __return_true`; auth is verified inside callback.
 
