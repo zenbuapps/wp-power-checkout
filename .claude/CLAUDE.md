@@ -534,6 +534,13 @@ Each step writes an order note with the sent amount; the query-result note is wr
 
 ---
 
+## Hiding Pay / Cancel While an Embedded Payment Is Being Confirmed
+
+`Payment/Shared/Services/PendingPaymentActions`: while one of the four embedded gateways (ECPG, PayNow, SHOPLINE, PAYUNi UNi Embed) has a payment sent but not decided, `woocommerce_my_account_my_orders_actions` (p100; shared by the order list, order details and the thank-you order table) drops `pay` / `cancel`, the list gets a「付款確認中」link, the order page (`woocommerce_view_order` p5) and — only when the order's current method is not the one being confirmed, so there is no panel — the thank-you page explain it. Display only; the real block stays in `PendingPaymentGuard`.
+
+- Reads order meta only (no API call, no write): `PendingPaymentWindow::get_waiting_until()` (ECPG / PayNow), `EmbeddedPendingManager::get_waiting_until()`, `AttemptManager::get_waiting_until()`. Same time limit as the server-side block, so PAYUNi「銀行處理中」is up to 24 hours and「已查到付款但未入帳」has no limit; explicit failure or the merchant's release brings the buttons back at once
+- Failed orders: WooCommerce hardcodes the「pay again」button on the thank-you page (classic and block), hidden with inline CSS while confirming
+
 ## Embedded Payment Background Query (ECPay ECPG + PayNow)
 
 `Payment/Shared/Services/PendingPaymentReconcileJob` (AS hook `pc_pending_payment_reconcile`, group `power_checkout`, args `{order_id}`, one action per order covering both gateways, registered unconditionally, never-throw): when a payment notice never arrives, queries the platform for numbers that are still unresolved in `PendingPaymentWindow` (sent / released, max 3 each).

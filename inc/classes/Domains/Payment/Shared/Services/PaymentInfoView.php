@@ -90,6 +90,11 @@ final class PaymentInfoView {
 		if ( ! $order->has_status( 'pending' ) ) {
 			return; // failed 訂單 WC 模板已自帶付款按鈕
 		}
+		if ( PendingPaymentActions::is_confirming( $order ) ) {
+			// 在確認的是別家付款時，頁面上方已經有說明（PendingPaymentActions::render_thankyou_notice）
+			echo PendingPaymentActions::is_own_gateway_confirming( $order ) ? PendingPaymentActions::get_notice_html( $order ) : ''; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- 已 escape
+			return;
+		}
 
 		\printf(
 			'<div class="woocommerce-info pc-embedded-pending-payment">%1$s <a href="%2$s" class="button pay">%3$s</a></div>',

@@ -37,6 +37,7 @@ final class ProviderRegister {
 		Shared\Helpers\EmbeddedPaymentPanel::register_hooks();
 		Shared\Services\PaymentReminderJob::register_hooks();
 		Shared\Services\UnexpiredCodeOrderKeeper::register_hooks();
+		Shared\Services\PendingPaymentActions::register_hooks();
 		ShoplinePayment\Managers\SlpReconcileJob::register_hooks();
 
 		\add_filter( 'woocommerce_payment_gateways', [ __CLASS__, 'add_method' ] );

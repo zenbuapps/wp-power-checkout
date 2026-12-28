@@ -258,12 +258,35 @@ final class PendingPaymentWindow {
 	 * @return bool
 	 */
 	public static function is_waiting( \WC_Order $order, string $gateway = '' ): bool {
+		return self::get_waiting_until( $order, $gateway ) > \time();
+	}
+
+	/**
+	 * 擋到何時（可能已經過了）
+	 *
+	 * @param \WC_Order $order   訂單
+	 * @param string    $gateway 金流 ID（空字串 = 不分金流）
+	 * @return int 時間戳；0 = 沒有在等
+	 */
+	public static function get_waiting_until( \WC_Order $order, string $gateway = '' ): int {
+		$until = 0;
 		foreach ( self::get_records( $order ) as $record ) {
-			if ( self::STATE_SENT === $record['state'] && \time() < $record['since'] + self::WAIT && \in_array( $gateway, [ '', $record['gateway'] ], true ) ) {
-				return true;
+			if ( self::STATE_SENT === $record['state'] && \in_array( $gateway, [ '', $record['gateway'] ], true ) ) {
+				$until = \max( $until, $record['since'] + self::WAIT );
 			}
 		}
-		return false;
+		return $until;
+	}
+
+	/**
+	 * 這一筆是否已有紀錄（不論狀態）
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @param string    $ref   付款編號
+	 * @return bool
+	 */
+	public static function has_record( \WC_Order $order, string $ref ): bool {
+		return isset( self::get_records( $order )[ $ref ] );
 	}
 
 	/**
