@@ -113,7 +113,7 @@ final class PaynowCallback extends ApiBase {
 	 *  4. json_decode raw body → 非陣列 → log + return（畸形 JSON）。
 	 *  5. 取 PaymentIntentId → 空 → log + return。
 	 *  6. 以 PaymentIntentId 反查訂單 → 查無 → log + return。
-	 *  7. 冪等：已 processing → skip。
+	 *  7. 冪等：已 processing → 不改狀態（還沒記錄過的款項留備註）。
 	 *  8. StatusManager::update_order_status()（金額防竄改 + 幣別守衛 + 狀態分流）。
 	 *
 	 * @param string $raw_body  原始 request body（驗簽對象 + decode 來源）
@@ -184,20 +184,20 @@ final class PaynowCallback extends ApiBase {
 		$meta_keys  = new PaynowMetaKeys( $order );
 		$is_settled = $payment_intent_id === ( $meta_keys->get_payment_detail()['PaymentIntentId'] ?? '' );
 		$is_current = self::PROVIDER_ID === $order->get_payment_method() && $meta_keys->get_payment_intent_id() === $payment_intent_id;
+		$manager    = new StatusManager( $payload, $order );
 		if ( 'Success' === ( $payload['Status'] ?? '' ) && $order->is_paid() && ! $is_settled && ! $is_current ) {
-			PendingPaymentWindow::close( $order, $payment_intent_id );
-			PendingPaymentWindow::note_extra_payment( $order, 'PayNow ', $payment_intent_id );
+			$manager->note_extra_payment();
 			return;
 		}
 
-		// 7. 冪等：已 processing → skip（PayNow 重送通知不重複處理）
+		// 7. 冪等：已 processing → 不改狀態；商家先手動改成處理中、款項才到時留備註
 		if ( $order->has_status( OrderStatus::PROCESSING->value ) ) {
+			$manager->note_payment_after_closed();
 			return;
 		}
 
 		// 7-1. 終態守衛（資安 F-1）：訂單已為終態（refunded / cancelled / completed）→ 一律不改狀態，
 		// 避免合法 Webhook 重放讓終態訂單復活為 processing。確實收到新款項時留備註，請商家確認並退款。
-		$manager = new StatusManager( $payload, $order );
 		if ( $order->has_status(
 			[
 				OrderStatus::REFUNDED->value,

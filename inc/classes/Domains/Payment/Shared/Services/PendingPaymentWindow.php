@@ -269,9 +269,11 @@ final class PendingPaymentWindow {
 	 * @param \WC_Order $order    訂單
 	 * @param string    $provider 金流名稱
 	 * @param string    $ref      付款編號
+	 * @param string    $amount   實收金額（空字串 = 不寫金額與交易編號）
+	 * @param string    $transaction_id 交易編號
 	 * @return void
 	 */
-	public static function note_extra_payment( \WC_Order $order, string $provider, string $ref ): void {
+	public static function note_extra_payment( \WC_Order $order, string $provider, string $ref, string $amount = '', string $transaction_id = '' ): void {
 		$is_noted = \array_filter(
 			\wc_get_order_notes( [ 'order_id' => $order->get_id() ] ),
 			static fn( $note ): bool => \str_contains( (string) $note->content, $ref ) && \str_contains( (string) $note->content, '疑似重複付款' )
@@ -284,7 +286,8 @@ final class PendingPaymentWindow {
 				/* translators: 1: 金流名稱 2: 付款編號 3: 訂單目前的付款方式 */
 				\__( '⚠️ %1$s疑似重複付款：訂單的付款方式是「%3$s」，又收到一筆%1$s的付款（%2$s）。訂單狀態沒有變更，請到%1$s後台確認是否需要退款；若這張是貨到付款，請不要再向顧客收款。', 'power_checkout' ),
 				$provider,
-				$ref,
+				/* translators: 1: 付款編號 2: 金額 3: 交易編號 */
+				'' === $amount ? $ref : \sprintf( \__( '%1$s，金額 %2$s 元，交易編號 %3$s', 'power_checkout' ), $ref, $amount, $transaction_id ),
 				$order->get_payment_method_title()
 			)
 		);
