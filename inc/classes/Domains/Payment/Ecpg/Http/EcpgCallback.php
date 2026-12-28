@@ -147,25 +147,37 @@ final class EcpgCallback extends ApiBase {
 			throw new \Exception( "找不到訂單，MerchantTradeNo: {$trade_no}" );
 		}
 
-		PendingPaymentWindow::settle(
-			$order,
-			static function () use ( $order, $decrypted, $trade_no ): void {
-				// 冪等：已入帳則不重複處理（重送不重複入帳；另一編號的付款成功則加註重複付款）
-				if ( self::is_settled( $order ) ) {
-					self::note_duplicate_payment( $order, $decrypted, $trade_no );
-					return;
-				}
+		PendingPaymentWindow::settle( $order, static fn() => self::apply( $order, $decrypted, $trade_no ) );
+	}
 
-				// 訂單因另一筆付款保留中：後到的這筆不可入帳
-				if ( self::is_paid_notice( $decrypted ) && ! self::is_recorded( $order, $trade_no ) && PendingPaymentWindow::is_held_by_other( $order, $trade_no ) ) {
-					PendingPaymentWindow::close( $order, $trade_no );
-					PendingPaymentWindow::note_extra_payment( $order, '綠界站內付', $trade_no );
-					return;
-				}
+	/**
+	 * 鎖內依最新訂單內容處理付款結果（背景查詢查到已付款時也走這裡）
+	 *
+	 * @param \WC_Order            $order     訂單
+	 * @param array<string, mixed> $decrypted 解密後的 Data
+	 * @param string               $trade_no  MerchantTradeNo
+	 * @return void
+	 */
+	public static function apply( \WC_Order $order, array $decrypted, string $trade_no ): void {
+		// 冪等：已入帳則不重複處理（重送不重複入帳；另一編號的付款成功則加註重複付款）
+		if ( self::is_settled( $order ) ) {
+			self::note_duplicate_payment( $order, $decrypted, $trade_no );
+			return;
+		}
 
-				( new StatusManager( $decrypted, $order ) )->update_order_status();
-			}
-		);
+		// 訂單已取消，這筆款項也記錄過（背景查詢已留備註請商家退款）：通知晚到不可讓訂單復活
+		if ( $order->has_status( OrderStatus::CANCELLED->value ) && self::is_recorded( $order, $trade_no ) ) {
+			return;
+		}
+
+		// 訂單因另一筆付款保留中：後到的這筆不可入帳
+		if ( self::is_paid_notice( $decrypted ) && ! self::is_recorded( $order, $trade_no ) && PendingPaymentWindow::is_held_by_other( $order, $trade_no ) ) {
+			PendingPaymentWindow::close( $order, $trade_no );
+			PendingPaymentWindow::note_extra_payment( $order, '綠界站內付', $trade_no );
+			return;
+		}
+
+		( new StatusManager( $decrypted, $order ) )->update_order_status();
 	}
 
 	/**
@@ -237,7 +249,7 @@ final class EcpgCallback extends ApiBase {
 	 * @param string    $trade_no MerchantTradeNo
 	 * @return bool
 	 */
-	private static function is_recorded( \WC_Order $order, string $trade_no ): bool {
+	public static function is_recorded( \WC_Order $order, string $trade_no ): bool {
 		$detail   = ( new EcpayMetaKeys( $order ) )->get_payment_detail();
 		$recorded = \is_array( $detail['OrderInfo'] ?? null ) ? ( $detail['OrderInfo']['MerchantTradeNo'] ?? '' ) : '';
 		return 1 === (int) ( $detail['RtnCode'] ?? 0 ) && $trade_no === $recorded;

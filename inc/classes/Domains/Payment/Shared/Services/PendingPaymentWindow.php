@@ -94,6 +94,49 @@ final class PendingPaymentWindow {
 	}
 
 	/**
+	 * 同一個付款編號又送出一次（例：刷卡失敗後再按一次）：從現在重新開始等
+	 *
+	 * @param \WC_Order $order   訂單
+	 * @param string    $gateway 金流 ID
+	 * @param string    $ref     付款編號
+	 * @return void
+	 */
+	public static function restart( \WC_Order $order, string $gateway, string $ref ): void {
+		if ( self::open( $order, $gateway, $ref ) || 0 === self::get_since( $order, $ref ) ) {
+			return;
+		}
+		OrderLock::run(
+			$order,
+			self::LOCK_SCOPE,
+			static function () use ( $order, $gateway, $ref ): void {
+				$records = \array_diff_key( self::get_records( $order ), [ $ref => 0 ] );
+				self::save( $order, $records );
+				self::open( $order, $gateway, $ref );
+			}
+		);
+	}
+
+	/**
+	 * 查到沒有付款：結束等待；查詢期間顧客又送出一次的話，這個結果已經過時，繼續等
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @param string    $ref   付款編號
+	 * @param int       $since 查詢前的 get_since()
+	 * @return void
+	 */
+	public static function close_unchanged( \WC_Order $order, string $ref, int $since ): void {
+		OrderLock::run(
+			$order,
+			self::LOCK_SCOPE,
+			static function () use ( $order, $ref, $since ): void {
+				if ( self::get_since( $order, $ref ) === $since ) {
+					self::close( $order, $ref );
+				}
+			}
+		);
+	}
+
+	/**
 	 * 同一張訂單的入帳一次只處理一個（付款通知、改用別家付款前的查詢可能同時到），$callback 內要重新判斷是否已付款
 	 *
 	 * 等不到鎖時仍重讀訂單後照常處理：給沒有背景對帳的金流使用，寧可少了互斥也不能漏掉付款通知。
@@ -221,6 +264,18 @@ final class PendingPaymentWindow {
 			}
 		}
 		return false;
+	}
+
+	/**
+	 * 結果未定的這一筆從何時開始等
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @param string    $ref   付款編號
+	 * @return int 時間戳；0 = 沒有在等這一筆
+	 */
+	public static function get_since( \WC_Order $order, string $ref ): int {
+		$record = self::get_records( $order )[ $ref ] ?? null;
+		return null !== $record && \in_array( $record['state'], [ self::STATE_SENT, self::STATE_RELEASED ], true ) ? $record['since'] : 0;
 	}
 
 	/**

@@ -34,6 +34,7 @@ use J7\PowerCheckout\Domains\Payment\Ecpg\Managers\PendingManager;
 use J7\PowerCheckout\Domains\Payment\Ecpg\Services\EcpgGateway;
 use J7\PowerCheckout\Domains\Payment\Ecpg\Shared\Exceptions\EcpgRejectedException;
 use J7\PowerCheckout\Domains\Payment\EcpayAIO\Shared\Helpers\EcpayMetaKeys;
+use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentReconcileJob;
 use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentWindow;
 use J7\PowerCheckout\Plugin;
 use J7\WpUtils\Classes\ApiBase;
@@ -130,6 +131,8 @@ final class EcpgFrontendApi extends ApiBase {
 				PendingPaymentWindow::close( $order, $merchant_trade_no );
 				return self::error_response( '訂單狀態已變更，請重新載入本頁。這次沒有送出付款', 409, [ 'reload' => true ] );
 			}
+
+			PendingPaymentReconcileJob::schedule( $order ); // 沒收到付款通知時，由背景查詢結果
 
 			$is_sent = true;
 			$result  = ( new EcpgApiClient( $order ) )->create_payment( $pay_token, $merchant_trade_no );

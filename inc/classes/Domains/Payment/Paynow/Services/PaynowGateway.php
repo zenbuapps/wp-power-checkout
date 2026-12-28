@@ -30,7 +30,9 @@ use J7\PowerCheckout\Domains\Payment\Paynow\DTOs\CreatePaymentIntentParams;
 use J7\PowerCheckout\Domains\Payment\Paynow\DTOs\PaynowSettingsDTO;
 use J7\PowerCheckout\Domains\Payment\Paynow\DTOs\RefundParams;
 use J7\PowerCheckout\Domains\Payment\Paynow\Http\PaynowCallback;
+use J7\PowerCheckout\Domains\Payment\Paynow\Http\PaynowSubmittedApi;
 use J7\PowerCheckout\Domains\Payment\Paynow\Http\PaynowRestClient;
+use J7\PowerCheckout\Domains\Payment\Paynow\Managers\PendingManager;
 use J7\PowerCheckout\Domains\Payment\Paynow\Managers\RefundManager;
 use J7\PowerCheckout\Domains\Payment\Paynow\Managers\StatusManager;
 use J7\PowerCheckout\Domains\Payment\Paynow\Shared\Enums\PaynowIntentStatus;
@@ -219,6 +221,7 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 					'secret'                => $secret,
 					'order_id'              => (string) $order->get_id(),
 					'order_key'             => $order->get_order_key(),
+					'submitted_url'         => PaynowSubmittedApi::get_submitted_url(),
 					'awaiting_confirmation' => self::PENDING_CONFIRMATION === $pending_state ? 'yes' : 'no',
 					'panel'                 => EmbeddedPaymentPanel::get_texts( \__( '訂單已建立，在下方完成付款後才算付款成功。', 'power_checkout' ) ),
 				]
@@ -239,7 +242,7 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 	 * 目前的付款意圖是否已送出付款；已取號時一併把繳費資訊寫入訂單
 	 *
 	 * 顧客在 PayNow 元件內才選付款方式，後端不知道選了什麼，取號也只回給瀏覽器，因此向 PayNow 查詢。
-	 * 送出後的付款意圖不能再載入付款元件。查詢失敗回空字串（照舊顯示付款元件）。
+	 * 送出後的付款意圖不能再載入付款元件。查詢失敗時，送出過的繼續顯示「付款確認中」，沒送出過的照舊顯示付款元件。
 	 *
 	 * @param \WC_Order $order 訂單
 	 * @return string PENDING_CODE｜PENDING_CONFIRMATION｜''（尚未送出付款）
@@ -252,13 +255,18 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 		$meta_keys = new PaynowMetaKeys( $order );
 		try {
 			$intent = self::make_rest_client( self::PAGE_QUERY_TIMEOUT )->retrieve_payment_intent( $meta_keys->get_payment_intent_id() );
+			$status = PaynowIntentStatus::tryFrom( (string) ( $intent['status'] ?? '' ) );
 		} catch ( \Throwable $e ) {
 			Plugin::logger( "PayNow 完成頁查詢付款意圖失敗 #{$order->get_id()}", 'error', [ 'error' => $e->getMessage() ] );
-			return '';
+			$intent = [];
+			$status = null;
+		}
+		if ( null === $status ) { // 沒有明確結果：顧客送出過就繼續等，不可讓顧客再付一次
+			return PendingPaymentWindow::is_waiting( $order, self::ID ) ? self::PENDING_CONFIRMATION : '';
 		}
 
-		$status = PaynowIntentStatus::tryFrom( (string) ( $intent['status'] ?? '' ) );
 		if ( ! \in_array( $status, [ PaynowIntentStatus::PendingReview, PaynowIntentStatus::Processing, PaynowIntentStatus::Success ], true ) ) {
+			PendingManager::close_unpaid( $order, $meta_keys->get_payment_intent_id() );
 			return '';
 		}
 
@@ -269,7 +277,7 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 			}
 		}
 
-		PendingPaymentWindow::open( $order, self::ID, $meta_keys->get_payment_intent_id() ); // 改用別家付款的等待時間從這裡起算
+		PendingManager::open( $order ); // 改用別家付款的等待時間從這裡起算
 		return self::PENDING_CONFIRMATION;
 	}
 
@@ -280,7 +288,7 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 	 * @param array<string, mixed> $intent 付款意圖查詢結果
 	 * @return void
 	 */
-	private static function store_payment_info( \WC_Order $order, array $intent ): void {
+	public static function store_payment_info( \WC_Order $order, array $intent ): void {
 		if ( null !== PaymentInfoResolver::from_order( $order ) ) {
 			return;
 		}
@@ -715,27 +723,59 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 	 * @return void
 	 */
 	private static function settle_from_intent( \WC_Order $order, string $intent_id, array $intent ): void {
-		$payment      = \is_array( $intent['payment'] ?? null ) ? $intent['payment'] : [];
-		$payment_type = \is_string( $payment['paymentMethod'] ?? null ) ? $payment['paymentMethod'] : '';
-		$payload      = [
-			'Status'          => 'Success',
-			'Amount'          => $intent['amount'] ?? '',
-			'PaymentIntentId' => $intent_id,
-			'PaymentType'     => $payment_type,
-			'TransactionNo'   => \is_scalar( $payment['transactionNo'] ?? null ) ? (string) $payment['transactionNo'] : '',
-		];
+		$payload = self::get_success_payload( $intent_id, $intent );
 		PendingPaymentWindow::settle(
 			$order,
-			static function () use ( $order, $payload, $payment_type ): void {
+			static function () use ( $order, $payload, $intent ): void {
 				if ( $order->has_status( OrderStatus::PROCESSING->value ) ) { // 查詢期間付款通知可能已經入帳
 					return;
 				}
 				( new StatusManager( $payload, $order ) )->update_order_status();
-				if ( null === PaynowPaymentMethod::tryFrom( $payment_type ) ) {
-					$order->add_order_note( '⚠️ 無法辨識 PayNow 回傳的付款方式，這張訂單不能從網站退款；需要退款時請到 PayNow 商家後台處理' );
-				}
+				self::note_unknown_method( $order, $intent );
 			}
 		);
+	}
+
+	/**
+	 * 已付款的付款意圖查詢結果，轉成和付款通知相同的格式
+	 *
+	 * @param string               $intent_id PaymentIntentId
+	 * @param array<string, mixed> $intent    付款意圖查詢結果
+	 * @return array<string, mixed>
+	 */
+	public static function get_success_payload( string $intent_id, array $intent ): array {
+		$payment = \is_array( $intent['payment'] ?? null ) ? $intent['payment'] : [];
+		return [
+			'Status'          => 'Success',
+			'Amount'          => $intent['amount'] ?? '',
+			'PaymentIntentId' => $intent_id,
+			'PaymentType'     => \is_string( $payment['paymentMethod'] ?? null ) ? $payment['paymentMethod'] : '',
+			'TransactionNo'   => \is_scalar( $payment['transactionNo'] ?? null ) ? (string) $payment['transactionNo'] : '',
+		];
+	}
+
+	/**
+	 * 查詢結果的付款方式辨識不出來時，提醒商家不能從網站退款
+	 *
+	 * @param \WC_Order            $order  訂單
+	 * @param array<string, mixed> $intent 付款意圖查詢結果
+	 * @return void
+	 */
+	public static function note_unknown_method( \WC_Order $order, array $intent ): void {
+		if ( null === PaynowPaymentMethod::tryFrom( (string) self::get_success_payload( '', $intent )['PaymentType'] ) ) { // @phpstan-ignore cast.string
+			$order->add_order_note( '⚠️ 無法辨識 PayNow 回傳的付款方式，這張訂單不能從網站退款；需要退款時請到 PayNow 商家後台處理' );
+		}
+	}
+
+	/**
+	 * 查詢付款意圖（背景查詢用，短逾時）
+	 *
+	 * @param string $intent_id PaymentIntentId
+	 * @return array<string, mixed>
+	 * @throws \Exception 查詢失敗
+	 */
+	public static function retrieve_intent( string $intent_id ): array {
+		return self::make_rest_client( self::PAGE_QUERY_TIMEOUT )->retrieve_payment_intent( $intent_id );
 	}
 
 	/**
@@ -781,7 +821,7 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 			return $message;
 		}
 
-		PendingPaymentWindow::open( $order, self::ID, $intent_id );
+		PendingManager::open( $order );
 		return PendingPaymentWindow::is_waiting( $order, self::ID ) ? PendingPaymentWindow::get_message( 'PayNow' ) : $message;
 	}
 

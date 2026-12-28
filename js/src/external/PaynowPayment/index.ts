@@ -12,6 +12,8 @@
  *        - response.error → 顯示錯誤，不導頁（顧客可重填卡片）
  *        - 成功 → 導向 order-received URL（**結果一律以後端 Webhook NotifyURL 為準**）
  *
+ * 按下付款時會通知後端「已送出」（不等回應），後端沒收到付款通知時才知道要主動查詢。
+ *
  * ⚠️ 與 PAYUNi UNi Embed 的「減一支」差異：
  *    PayNow SDK checkout() 直接與 PayNow 完成授權 + 3DS，**無「前端 POST create-payment 觸發後端
  *    merchant_trade」中間步驟**。前端 checkout 成功僅代表流程完成，付款結果以 Webhook 為準。
@@ -74,6 +76,38 @@ const resolveCheckoutError = (
 	return error.message || '付款失敗，請確認卡片資訊後再試'
 }
 
+/** 前一次通知；依序送出，避免「失敗」比「已送出」先到 */
+let lastReport: Promise<unknown> = Promise.resolve()
+
+/**
+ * 通知後端付款已送出，或元件回報明確失敗（後端會自己向 PayNow 確認）
+ *
+ * 不等待回應，也不影響付款：通知失敗時仍以付款通知為準。keepalive 讓換頁（3D 驗證）後仍會送達。
+ *
+ * @param data       PayNow order-received 資料
+ * @param isRejected 是否為明確失敗
+ */
+const reportSubmitted = (data: IPaynowData, isRejected: boolean): void => {
+	const url = data.submitted_url
+	if (!url) {
+		return
+	}
+	const send = () =>
+		fetch(url, {
+			method: 'POST',
+			keepalive: true,
+			body: new URLSearchParams({
+				order_id: data.order_id,
+				order_key: data.order_key,
+				rejected: isRejected ? 'yes' : 'no',
+			}),
+		}).catch(() => undefined)
+
+	// 「已送出」立即送，不等前一次；頁面可能馬上就離開
+	// 後端收到較晚的「已送出」時會重新開始等，不會被前一次的「失敗」蓋掉
+	lastReport = isRejected ? lastReport.then(send) : send()
+}
+
 /**
  * 啟動 PayNow 收單流程（SDK 載入 → createPayment → mount → checkout）
  *
@@ -118,6 +152,7 @@ const startPaynow = async (data: IPaynowData): Promise<void> => {
 	// 渲染成功後才提供「確認付款」按鈕
 	panel.showSubmit(SUBMIT_BUTTON_ID, () => {
 		panel.setLoading(true)
+		reportSubmitted(data, false)
 
 		// ⚠️ 減一支：checkout() 直接與 PayNow 完成授權 + 3DS，無 POST create-payment 中間步驟
 		window
@@ -131,6 +166,7 @@ const startPaynow = async (data: IPaynowData): Promise<void> => {
 					return
 				}
 				if (errMessage) {
+					reportSubmitted(data, true)
 					ElMessage.error(errMessage)
 					panel.setLoading(false)
 					return
