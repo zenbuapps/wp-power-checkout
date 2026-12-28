@@ -81,7 +81,7 @@ final class ReturnOrderAdmin {
 		echo '</p>';
 
 		$hint = '';
-		if ( $is_success && !$record['released'] && LogisticsSubType::HOME->value === $record['sub_type'] && '' === $record['trade_no'] . $record['ref'] ) {
+		if ( $is_success && !$record['released'] && LogisticsSubType::is_returnable_home( $record['sub_type'] ) && '' === $record['trade_no'] . $record['ref'] ) {
 			$hint = \__( '綠界建立宅配退貨單時不會提供單號，收到綠界的貨態通知後會顯示在這裡，也可以到綠界後台查看。', 'power_checkout' );
 		}
 		if ( ReturnOrderManager::STATUS_UNKNOWN === $record['status'] && !$record['released'] ) {

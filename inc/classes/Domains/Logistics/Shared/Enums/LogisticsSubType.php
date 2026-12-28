@@ -36,6 +36,18 @@ enum LogisticsSubType: string {
 	}
 
 	/**
+	 * 是否為可退貨的宅配（黑貓）
+	 *
+	 * 結帳時存 HOME，綠界選店頁回傳後會改存成實際的物流商代碼 TCAT；中華郵政（POST）沒有逆物流，不算在內。
+	 *
+	 * @param string $value 訂單存的子類型字串
+	 * @return bool
+	 */
+	public static function is_returnable_home( string $value ): bool {
+		return \in_array( $value, [ self::HOME->value, 'TCAT' ], true );
+	}
+
+	/**
 	 * 取得子類型的中文標籤
 	 *
 	 * @return string
