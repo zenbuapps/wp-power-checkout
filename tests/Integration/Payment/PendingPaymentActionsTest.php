@@ -145,6 +145,7 @@ final class PendingPaymentActionsTest extends TestCase {
 
 	/** @group happy */
 	public function test_付款確認中有自己的樣式_一般訂單不載入(): void {
+		\wp_dequeue_style( 'pc-payment-confirming' );
 		\wp_deregister_style( 'pc-payment-confirming' );
 		\wc_get_account_orders_actions( $this->create_pending_order( PaynowGateway::ID ) );
 		$this->assertFalse( \wp_style_is( 'pc-payment-confirming' ) );
