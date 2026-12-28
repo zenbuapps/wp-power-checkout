@@ -14,6 +14,8 @@ use J7\PowerCheckout\Domains\Payment\NewebpayMpg\Shared\Helpers\MpgMetaKeys;
 use J7\PowerCheckout\Domains\Payment\Payuni\Services\PayuniUppGateway;
 use J7\PowerCheckout\Domains\Payment\Payuni\Shared\Helpers\PayuniMetaKeys;
 use J7\PowerCheckout\Domains\Payment\Shared\Services\PaymentInfoView;
+use J7\PowerCheckout\Domains\Payment\TcatPay\Services\TcatPayGateway;
+use J7\PowerCheckout\Domains\Payment\TcatPay\Shared\Helpers\TcatPayMetaKeys;
 use Tests\Integration\TestCase;
 
 /**
@@ -241,6 +243,98 @@ final class ThankyouPaymentInfoTest extends TestCase {
 		$this->assertFalse( \wp_script_is( 'pc-payment-info', 'enqueued' ), '非訂單完成頁不載入' );
 
 		\remove_all_filters( 'woocommerce_is_order_received_page' );
+		\add_filter( 'woocommerce_is_order_received_page', '__return_true' );
+		PaymentInfoView::enqueue_assets();
+		$this->assertTrue( \wp_script_is( 'pc-payment-info', 'enqueued' ) );
+		$this->assertTrue( \wp_style_is( 'pc-payment-info', 'enqueued' ) );
+	}
+
+	/**
+	 * 建立黑貓PAY 訂單
+	 *
+	 * @param string               $method 子方式
+	 * @param array<string, mixed> $info   取號資訊
+	 * @param string               $status 訂單狀態
+	 * @return \WC_Order
+	 */
+	private function make_tcat( string $method, array $info, string $status = 'pending' ): \WC_Order {
+		$order = $this->create_wc_order( [ 'status' => $status, 'payment_method' => TcatPayGateway::ID, 'total' => 1000 ] );
+		$order->update_meta_data( '_pc_tcat_pay_method', $method );
+		$order->save();
+		if ( $info ) {
+			( new TcatPayMetaKeys( $order ) )->update_payment_info( $info );
+		}
+		return $order;
+	}
+
+	/** 渲染黑貓PAY 訂單完成頁區塊 */
+	private function render_tcat( \WC_Order $order ): string {
+		\ob_start();
+		TcatPayGateway::render_thankyou( $order->get_id() );
+		return (string) \ob_get_clean();
+	}
+
+	/**
+	 * issue #191
+	 *
+	 * @test
+	 * @group happy
+	 */
+	public function test_黑貓PAY使用共用繳費資訊區塊(): void {
+		$ibon = $this->render_tcat( $this->make_tcat( 'cvs_ibon', [ 'ibon_code' => '909606553021', 'expire_date' => '2099-12-31', 'bill_amount' => 1030 ] ) );
+		foreach ( [ 'pc-payment-info pc-tcat-pay-payment-info', '>繳費資訊<', '請於繳費期限內完成付款', '909606553021', 'aria-label="複製繳費代碼"', '2099-12-31', '繳費金額：<strong>1030<' ] as $text ) {
+			$this->assertStringContainsString( $text, $ibon );
+		}
+		$this->assertStringNotContainsString( '銀行代碼', $ibon );
+		$this->assertSame( 1, \substr_count( $ibon, '<button' ) );
+
+		$atm = $this->render_tcat( $this->make_tcat( 'atm', [ 'bank_id' => '812', 'virtual_account' => '9103522175887271', 'expire_date' => '2099-12-31' ] ) );
+		foreach ( [ '銀行代碼', '812', '9103522175887271', 'aria-label="複製轉帳帳號"' ] as $text ) {
+			$this->assertStringContainsString( $text, $atm );
+		}
+		$this->assertStringNotContainsString( '繳費金額', $atm, '平台沒回金額就不列' );
+	}
+
+	/**
+	 * issue #191：信用卡不受影響；取號後改刷卡不顯示舊代碼
+	 *
+	 * @test
+	 * @group edge
+	 */
+	public function test_黑貓PAY信用卡顯示前往付款且已結束訂單不顯示代碼(): void {
+		$info   = [ 'ibon_code' => '909606553021', 'expire_date' => '2099-12-31' ];
+		$credit = $this->render_tcat( $this->make_tcat( 'credit', $info ) );
+		$this->assertStringContainsString( '尚未完成信用卡付款', $credit );
+		$this->assertStringContainsString( '前往付款', $credit );
+		$this->assertStringNotContainsString( '909606553021', $credit );
+
+		foreach ( [ 'processing', 'completed', 'cancelled', 'refunded' ] as $status ) {
+			$this->assertStringNotContainsString( '909606553021', $this->render_tcat( $this->make_tcat( 'cvs_ibon', $info, $status ) ), $status );
+		}
+		$this->assertSame( '', $this->render_tcat( $this->make_tcat( 'cvs_ibon', [] ) ), '未取號不輸出' );
+	}
+
+	/**
+	 * issue #191
+	 *
+	 * @test
+	 * @group security
+	 */
+	public function test_黑貓PAY平台回傳內容會escape(): void {
+		$html = $this->render_tcat( $this->make_tcat( 'cvs_ibon', [ 'ibon_code' => '<script>alert(1)</script>', 'bill_amount' => '<img src=x>' ] ) );
+		$this->assertStringNotContainsString( '<script>', $html );
+		$this->assertStringNotContainsString( '<img', $html );
+	}
+
+	/**
+	 * issue #191
+	 *
+	 * @test
+	 * @group happy
+	 */
+	public function test_黑貓PAY已取號的訂單完成頁載入複製資源(): void {
+		$order = $this->make_tcat( 'cvs_ibon', [ 'ibon_code' => '909606553021' ] );
+		\set_query_var( 'order-received', $order->get_id() );
 		\add_filter( 'woocommerce_is_order_received_page', '__return_true' );
 		PaymentInfoView::enqueue_assets();
 		$this->assertTrue( \wp_script_is( 'pc-payment-info', 'enqueued' ) );
