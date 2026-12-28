@@ -26,8 +26,8 @@ final class PendingPaymentActions {
 	 *             文字沿用佈景主題的內文顏色，深色主題也看得清楚；:not(#…) 只為了蓋過佈景主題的按鈕樣式
 	 */
 	private const CSS = 'a.pc-payment-confirming:not(#pc-0),a.pc-payment-confirming:not(#pc-0):hover,a.pc-payment-confirming:not(#pc-0):focus{'
-		. 'background:transparent;color:inherit;border:1px dashed currentColor;border-color:color-mix(in srgb,currentColor 55%,transparent);box-shadow:none;font-weight:400}'
-		. 'a.pc-payment-confirming:not(#pc-0):hover,a.pc-payment-confirming:not(#pc-0):focus-visible{border-style:solid;border-color:currentColor;text-decoration:underline}';
+	. 'background:transparent;color:inherit;border:1px dashed currentColor;border-color:color-mix(in srgb,currentColor 55%,transparent);box-shadow:none;font-weight:400}'
+	. 'a.pc-payment-confirming:not(#pc-0):hover,a.pc-payment-confirming:not(#pc-0):focus-visible{border-style:solid;border-color:currentColor;text-decoration:underline}';
 
 	/** Register hooks @return void */
 	public static function register_hooks(): void {
