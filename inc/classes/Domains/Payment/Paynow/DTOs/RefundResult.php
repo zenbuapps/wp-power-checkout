@@ -26,7 +26,8 @@ final class RefundResult {
 	 * @param string                  $reason     拒絕／失敗原因（已遮罩、已補官方說明）
 	 * @param float                   $amount     退款金額
 	 * @param string                  $intent_id  付款意圖編號
-	 * @param int                     $created_at 建立時間（timestamp；未提供為 0）
+	 * @param int                     $created_at 建立時間（timestamp；未提供或沒有標時區為 0）
+	 * @param string                  $requested_reason 送出退款時填的原因（PayNow 原樣帶回）
 	 */
 	private function __construct(
 		public readonly string $uuid,
@@ -34,7 +35,8 @@ final class RefundResult {
 		public readonly string $reason,
 		public readonly float $amount,
 		public readonly string $intent_id,
-		public readonly int $created_at
+		public readonly int $created_at,
+		public readonly string $requested_reason
 	) {}
 
 	/**
@@ -45,17 +47,21 @@ final class RefundResult {
 	 * @return self
 	 */
 	public static function from( array $data, string $private_key = '' ): self {
-		$text       = static fn( string $key ): string => \is_scalar( $data[ $key ] ?? null ) ? \trim( (string) $data[ $key ] ) : '';
-		$status     = '' !== $text( 'status' ) ? $text( 'status' ) : $text( 'type' );
-		$created_at = \strtotime( $text( 'createdAt' ) );
+		$text   = static fn( string $key ): string => \is_scalar( $data[ $key ] ?? null ) ? \trim( (string) $data[ $key ] ) : '';
+		$status = '' !== $text( 'status' ) ? $text( 'status' ) : $text( 'type' );
+		// 沒有標時區就不知道是台灣時間還是 UTC，不可拿來比先後
+		$created_at = 1 === \preg_match( '/(?:Z|[+-]\d{2}:?\d{2})$/Di', $text( 'createdAt' ) ) ? \strtotime( $text( 'createdAt' ) ) : false;
+		$uuid       = '' !== $text( 'uuid' ) ? $text( 'uuid' ) : $text( 'id' );
 
 		return new self(
-			uuid: '' !== $text( 'uuid' ) ? $text( 'uuid' ) : $text( 'id' ),
+			// 會用在查詢網址與備註，格式不對就當成沒有編號
+			uuid: 1 === \preg_match( '/^[\w.-]{1,100}$/D', $uuid ) ? $uuid : '',
 			status: PaynowRefundStatus::tryFrom( \strtolower( $status ) ),
 			reason: PaynowErrorMessage::explain( PaynowErrorMessage::from_response( $data, $private_key ) ),
 			amount: (float) $text( 'amount' ),
 			intent_id: $text( 'paymentIntentId' ),
-			created_at: false === $created_at ? 0 : $created_at
+			created_at: false === $created_at ? 0 : $created_at,
+			requested_reason: $text( 'reason' )
 		);
 	}
 
