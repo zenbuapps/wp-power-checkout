@@ -493,6 +493,20 @@ form.checkout.pc-tc-form.pc-tc-form--block {
 	border-color: var(--pc-tc-fg);
 }
 
+/* 上框線（#189）：Blocksy 以 `#payment ul.payment_methods > li.wc_payment_method:not(:first-child)` 拿掉第二張以後的上框線，
+   需提高權重；三種狀態要一起提高，否則滑過 / 選中的顏色會被預設色蓋掉 */
+.pc-tc-layout:not(#pc-tc-scope) #payment ul.payment_methods > li {
+	border-top: 1px solid var(--pc-tc-line);
+}
+
+.pc-tc-layout:not(#pc-tc-scope) #payment ul.payment_methods > li:hover {
+	border-top-color: var(--pc-tc-input-border);
+}
+
+.pc-tc-layout:not(#pc-tc-scope) #payment ul.payment_methods > li:has(> input[type="radio"]:checked) {
+	border-top-color: var(--pc-tc-fg);
+}
+
 .pc-tc-layout #payment ul.payment_methods > li > label {
 	position: relative;
 	display: flex;

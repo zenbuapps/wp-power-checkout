@@ -218,6 +218,14 @@ watch(
 	box-shadow: 0 -4px 12px rgb(0 0 0 / 4%);
 }
 
+/* 儲存列沒有標籤，內容區卻保留標籤寬度的左外距（Element Plus 寫在 inline style），按鈕會偏右半個標籤寬（#188） */
+.pc-settings-page
+	> .el-form
+	> .el-form-item:last-child
+	> .el-form-item__content {
+	margin-left: 0 !important;
+}
+
 #wpcontent {
 	height: fit-content;
 }
