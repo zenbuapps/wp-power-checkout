@@ -43,12 +43,20 @@ final class PendingPaymentReconcileJob {
 	/**
 	 * 新送出一筆付款時排入第一次查詢（輪次重算；同一張訂單只保留一筆排程）
 	 *
+	 * 剛排好的沿用，不取消重排：顧客連按付款時，排程資料表才不會一直累積已取消的列。
+	 *
 	 * @param \WC_Order $order 訂單
 	 * @return void
 	 */
 	public static function schedule( \WC_Order $order ): void {
 		try {
 			self::save_round( $order, 0 );
+			$delay = self::get_delay( $order->get_id(), 0 );
+			$next  = \function_exists( 'as_next_scheduled_action' ) ? \as_next_scheduled_action( self::HOOK, [ 'order_id' => $order->get_id() ], self::GROUP ) : false;
+			$wait  = \is_int( $next ) ? $next - \time() : 0; // true = 正在執行，仍要重排
+			if ( $wait <= $delay && $wait >= $delay - \intdiv( $delay, 10 ) ) {
+				return;
+			}
 			self::enqueue( $order->get_id(), 0 );
 		} catch ( \Throwable $e ) { // 排程失敗不可影響顧客付款
 			Plugin::logger( "站內付背景查詢排程失敗 #{$order->get_id()}", 'error', [ 'error' => $e->getMessage() ] );
@@ -140,7 +148,17 @@ final class PendingPaymentReconcileJob {
 		if ( ! \function_exists( 'as_schedule_single_action' ) ) {
 			return;
 		}
+		$delay = self::get_delay( $order_id, $round );
+		self::cancel( $order_id );
+		\as_schedule_single_action( \time() + $delay, self::HOOK, [ 'order_id' => $order_id ], self::GROUP );
+	}
 
+	/**
+	 * @param int $order_id 訂單 ID
+	 * @param int $round    已查詢幾輪
+	 * @return int 下一次查詢的等待秒數
+	 */
+	private static function get_delay( int $order_id, int $round ): int {
 		/**
 		 * 下一次查詢的等待秒數（下限 60）
 		 *
@@ -149,10 +167,7 @@ final class PendingPaymentReconcileJob {
 		 * @param int $round    已查詢幾輪
 		 */
 		$delay = \apply_filters( 'power_checkout_pending_payment_reconcile_delay', self::DELAYS[ $round ], $order_id, $round );
-		$delay = \max( self::MIN_DELAY, \is_numeric( $delay ) ? (int) $delay : self::DELAYS[ $round ] );
-
-		self::cancel( $order_id );
-		\as_schedule_single_action( \time() + $delay, self::HOOK, [ 'order_id' => $order_id ], self::GROUP );
+		return \max( self::MIN_DELAY, \is_numeric( $delay ) ? (int) $delay : self::DELAYS[ $round ] );
 	}
 
 	/**

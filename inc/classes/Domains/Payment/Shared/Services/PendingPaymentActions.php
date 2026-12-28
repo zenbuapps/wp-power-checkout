@@ -21,9 +21,18 @@ final class PendingPaymentActions {
 	/** @var string 「付款確認中」連結的 key */
 	private const ACTION = 'pc-payment-confirming';
 
+	/**
+	 * @var string 「付款確認中」的外框樣式：說明用的連結，不能和「付款」「查看」一樣搶眼
+	 *             文字沿用佈景主題的內文顏色，深色主題也看得清楚；:not(#…) 只為了蓋過佈景主題的按鈕樣式
+	 */
+	private const CSS = 'a.pc-payment-confirming:not(#pc-0),a.pc-payment-confirming:not(#pc-0):hover,a.pc-payment-confirming:not(#pc-0):focus{'
+		. 'background:transparent;color:inherit;border:1px dashed currentColor;border-color:color-mix(in srgb,currentColor 55%,transparent);box-shadow:none;font-weight:400}'
+		. 'a.pc-payment-confirming:not(#pc-0):hover,a.pc-payment-confirming:not(#pc-0):focus-visible{border-style:solid;border-color:currentColor;text-decoration:underline}';
+
 	/** Register hooks @return void */
 	public static function register_hooks(): void {
 		\add_filter( 'woocommerce_my_account_my_orders_actions', [ __CLASS__, 'filter_actions' ], 100, 2 );
+		\add_action( 'wp_enqueue_scripts', [ __CLASS__, 'enqueue_account_style' ] );
 		\add_action( 'woocommerce_view_order', [ __CLASS__, 'render_view_order_notice' ], 5 );
 		\add_action( 'woocommerce_before_thankyou', [ __CLASS__, 'render_thankyou_notice' ] );
 	}
@@ -49,8 +58,25 @@ final class PendingPaymentActions {
 				/* translators: %s: 訂單編號 */
 				'aria-label' => \sprintf( \__( '訂單 %s 付款確認中，查看說明', 'power_checkout' ), $order->get_order_number() ),
 			];
+			self::enqueue_style(); // 不在會員中心的訂單列表（例：其他外掛的區塊）也要有樣式
 		}
 		return $actions;
+	}
+
+	/** 會員中心在 <head> 就載入樣式，避免按鈕先閃一下原本的顏色 @return void */
+	public static function enqueue_account_style(): void {
+		if ( \is_account_page() ) {
+			self::enqueue_style();
+		}
+	}
+
+	/** @return void */
+	private static function enqueue_style(): void {
+		if ( ! \wp_style_is( self::ACTION, 'registered' ) ) {
+			\wp_register_style( self::ACTION, false, [], null ); // phpcs:ignore WordPress.WP.EnqueuedResourceParameters.MissingVersion -- 只有內嵌樣式，沒有檔案
+			\wp_add_inline_style( self::ACTION, self::CSS );
+		}
+		\wp_enqueue_style( self::ACTION );
 	}
 
 	/**

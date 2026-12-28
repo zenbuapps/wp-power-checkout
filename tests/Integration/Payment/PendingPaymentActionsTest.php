@@ -143,6 +143,21 @@ final class PendingPaymentActionsTest extends TestCase {
 		$this->assert_normal( $this->create_sent_order( $gateway, 1801 ) );
 	}
 
+	/** @group happy */
+	public function test_付款確認中有自己的樣式_一般訂單不載入(): void {
+		\wp_deregister_style( 'pc-payment-confirming' );
+		\wc_get_account_orders_actions( $this->create_pending_order( PaynowGateway::ID ) );
+		$this->assertFalse( \wp_style_is( 'pc-payment-confirming' ) );
+
+		$order = $this->create_sent_order( PaynowGateway::ID );
+		\wc_get_account_orders_actions( $order );
+		$actions = \wc_get_account_orders_actions( $order );
+		$this->assertTrue( \wp_style_is( 'pc-payment-confirming' ) );
+		$this->assertCount( 1, (array) \wp_styles()->get_data( 'pc-payment-confirming', 'after' ), '樣式只加一次' );
+		$this->assertSame( $order->get_view_order_url(), $actions['pc-payment-confirming']['url'], '保留連結' );
+		$this->assertStringContainsString( '付款確認中，查看說明', $actions['pc-payment-confirming']['aria-label'], '保留報讀文字' );
+	}
+
 	/**
 	 * @group happy
 	 * @dataProvider provide_gateways

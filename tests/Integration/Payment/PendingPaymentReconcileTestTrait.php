@@ -20,6 +20,20 @@ trait PendingPaymentReconcileTestTrait {
 		);
 	}
 
+	/** 這張訂單在排程資料表的列數（含已取消、已完成） */
+	private function count_job_rows( \WC_Order $order ): int {
+		return \count(
+			\as_get_scheduled_actions(
+				[
+					'hook'     => 'pc_pending_payment_reconcile',
+					'args'     => [ 'order_id' => $order->get_id() ],
+					'group'    => 'power_checkout',
+					'per_page' => 100,
+				]
+			)
+		);
+	}
+
 	/** Action Scheduler 執行一次（執行中的任務已不在等待清單） */
 	private function reconcile( \WC_Order $order ): void {
 		\as_unschedule_all_actions( 'pc_pending_payment_reconcile', [ 'order_id' => $order->get_id() ], 'power_checkout' );
