@@ -615,6 +615,7 @@ final class AioRedirectGateway extends AbstractPaymentGateway implements IGatewa
 			}
 		);
 	}
+
 	/**
 	 * 區塊結帳不列出這家的儲存卡片：卡片在綠界付款頁填寫，選了儲存卡片會無法下單（會員中心與傳統結帳不受影響）
 	 *
@@ -624,7 +625,6 @@ final class AioRedirectGateway extends AbstractPaymentGateway implements IGatewa
 	public static function hide_saved_cards_in_blocks( mixed $methods ): mixed {
 		return GatewayUtils::hide_saved_cards_in_blocks( $methods, self::ID );
 	}
-
 
 	/**
 	 * Provider meta（能力為方法層級宣告，見 PaymentCapabilitiesDTO）

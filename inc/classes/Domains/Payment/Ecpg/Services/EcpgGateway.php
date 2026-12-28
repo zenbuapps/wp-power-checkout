@@ -473,6 +473,7 @@ final class EcpgGateway extends AbstractPaymentGateway implements IGateway {
 			}
 		);
 	}
+
 	/**
 	 * 區塊結帳不列出這家的儲存卡片：站內付每次都要重新填卡，選了儲存卡片會無法下單（會員中心與傳統結帳不受影響）
 	 *
@@ -482,7 +483,6 @@ final class EcpgGateway extends AbstractPaymentGateway implements IGateway {
 	public static function hide_saved_cards_in_blocks( mixed $methods ): mixed {
 		return GatewayUtils::hide_saved_cards_in_blocks( $methods, self::ID );
 	}
-
 
 	/**
 	 * Provider meta（能力為方法層級宣告，見 PaymentCapabilitiesDTO）
