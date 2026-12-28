@@ -200,17 +200,16 @@ final class PaynowRestClient {
 	 *
 	 * @param int $page  頁數（1 起算）
 	 * @param int $limit 每頁筆數
-	 * @return array{refunds: array<int, array<string, mixed>>, total_page: int|null} 這一頁的退款與總頁數（未提供為 null）
+	 * @return array{refunds: array<int, array<string, mixed>>, total_page: int, total_count: int, limit: int} 這一頁的退款、總頁數、總筆數與每頁筆數（未提供或不合理為 0：沙盒不論幾筆都回 0，不可據此判斷讀完了）
 	 * @throws PaynowApiException 連線失敗 / 非 JSON / type≠success / 列表格式與預期不同（不可當成沒有退款）
 	 */
 	public function list_refunds( int $page, int $limit ): array {
-		$res        = $this->request( 'GET', "/api/v1/refunds?Page={$page}&Limit={$limit}" );
-		$paginate   = \is_array( $res['paginate'] ?? null ) ? $res['paginate'] : [];
-		$total_page = $paginate['total_page'] ?? null;
-		$total      = $paginate['total_count'] ?? null;
-		$items      = $res['result'] ?? null;
+		$res      = $this->request( 'GET', "/api/v1/refunds?Page={$page}&Limit={$limit}" );
+		$paginate = \is_array( $res['paginate'] ?? null ) ? $res['paginate'] : [];
+		$number   = static fn( string $key ): int => \is_numeric( $paginate[ $key ] ?? null ) ? \max( 0, (int) $paginate[ $key ] ) : 0;
+		$items    = $res['result'] ?? null;
 		// 官方文件沒寫列表格式：看不懂就當查詢失敗，否則會把已退款的訂單當成沒退過
-		if ( ! \is_array( $items ) || ! \array_is_list( $items ) || ( [] === $items && \is_numeric( $total ) && (int) $total > ( $page - 1 ) * $limit ) ) {
+		if ( ! \is_array( $items ) || ! \array_is_list( $items ) || ( [] === $items && $number( 'total_count' ) > ( $page - 1 ) * $limit ) ) {
 			throw new PaynowApiException( 'PayNow 退款列表的格式與預期不同' );
 		}
 
@@ -225,8 +224,10 @@ final class PaynowRestClient {
 		}
 
 		return [
-			'refunds'    => $refunds,
-			'total_page' => \is_numeric( $total_page ) ? (int) $total_page : null,
+			'refunds'     => $refunds,
+			'total_page'  => $number( 'total_page' ),
+			'total_count' => $number( 'total_count' ),
+			'limit'       => $number( 'limit' ),
 		];
 	}
 
@@ -353,11 +354,13 @@ final class PaynowRestClient {
 			$reason = PaynowErrorMessage::explain( PaynowErrorMessage::from_response( $data, $this->private_key ) );
 			$reason = '' !== $reason ? $reason : "PayNow 未提供原因（HTTP {$http_code}）";
 			throw new PaynowApiException(
-				"PayNow API 錯誤：{$reason}",
+				( 'rejected' === ( $data['type'] ?? '' ) ? '退款遭拒絕：' : 'PayNow API 錯誤：' ) . $reason,
 				$error_code,
-				PaynowErrorMessage::reject_code( $reason ) ?? (string) $http_code,
+				// 拒絕退款是 HTTP 200、外層 status 400，不可記成 200
+				PaynowErrorMessage::reject_code( $reason ) ?? (string) ( $http_code < 400 && $status > 0 ? $status : $http_code ),
 				// HTTP 200 但內容寫明失敗也是明確拒絕
-				PaynowErrorMessage::is_undecided( $reason ) || ( $uncertain && ! ( $http_code < 500 && ( ( $status >= 400 && $status < 500 ) || self::is_rejected_type( $data['type'] ?? '' ) ) ) )
+				PaynowErrorMessage::is_undecided( $reason ) || ( $uncertain && ! ( $http_code < 500 && ( ( $status >= 400 && $status < 500 ) || self::is_rejected_type( $data['type'] ?? '' ) ) ) ),
+				\is_array( $data['result'] ?? null ) ? $data['result'] : []
 			);
 		}
 

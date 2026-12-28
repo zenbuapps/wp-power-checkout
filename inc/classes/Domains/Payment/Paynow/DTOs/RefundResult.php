@@ -48,9 +48,11 @@ final class RefundResult {
 		$text       = static fn( string $key ): string => \is_scalar( $data[ $key ] ?? null ) ? \trim( (string) $data[ $key ] ) : '';
 		$status     = '' !== $text( 'status' ) ? $text( 'status' ) : $text( 'type' );
 		$created_at = \strtotime( $text( 'createdAt' ) );
+		$uuid       = '' !== $text( 'uuid' ) ? $text( 'uuid' ) : $text( 'id' );
 
 		return new self(
-			uuid: '' !== $text( 'uuid' ) ? $text( 'uuid' ) : $text( 'id' ),
+			// 會用在查詢網址與備註，格式不對就當成沒有編號
+			uuid: 1 === \preg_match( '/^[\w.-]{1,100}$/D', $uuid ) ? $uuid : '',
 			status: PaynowRefundStatus::tryFrom( \strtolower( $status ) ),
 			reason: PaynowErrorMessage::explain( PaynowErrorMessage::from_response( $data, $private_key ) ),
 			amount: (float) $text( 'amount' ),
