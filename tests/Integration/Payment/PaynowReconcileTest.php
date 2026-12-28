@@ -229,11 +229,92 @@ final class PaynowReconcileTest extends TestCase {
 		$this->assertTrue( PendingPaymentWindow::is_waiting( $this->reload( $order ) ), '不能只憑瀏覽器說失敗' );
 
 		$this->set_intent( 'draft' );
+		$this->pass_interval( $order );
 		$this->submit( $order, true );
 		$this->assertFalse( PendingPaymentWindow::is_waiting( $this->reload( $order ) ) );
 
 		$this->submit( $order );
 		$this->assertTrue( PendingPaymentWindow::is_waiting( $this->reload( $order ) ), '再付一次要重新等待' );
+		$this->assert_next_job( $order, 600 );
+	}
+
+	/** 模擬過了查詢間隔 */
+	private function pass_interval( \WC_Order $order ): void {
+		\delete_transient( 'pc_paynow_rejected_check_' . $order->get_id() );
+	}
+
+	/**
+	 * @group security
+	 * @dataProvider provide_storage
+	 */
+	public function test_連續回報失敗_間隔內只查一次且維持確認中( bool $hpos ): void {
+		$order             = $this->create_submitted_order( $hpos );
+		$this->query_count = 0;
+		$responses         = [ $this->submit( $order, true ) ];
+		$this->set_intent( 'draft' ); // 之後才變成付款失敗：間隔內還不知道，不可說成失敗或放行
+		for ( $i = 0; $i < 5; $i++ ) {
+			$responses[] = $this->submit( $order, true );
+		}
+		$this->assertSame( 1, $this->query_count, '間隔內只向 PayNow 查一次' );
+		foreach ( $responses as $response ) {
+			$this->assertSame( 200, $response->get_status() );
+			$this->assertSame(
+				[
+					'code'    => 'success',
+					'message' => '',
+					'data'    => [ 'confirming' => true ],
+				],
+				$response->get_data()
+			);
+		}
+		$fresh = $this->reload( $order );
+		$this->assert_stored( $fresh, $hpos );
+		$this->assertSame( 'pending', $fresh->get_status() );
+		$this->assertTrue( PendingPaymentWindow::is_waiting( $fresh, PaynowGateway::ID ) );
+		$this->assertCount( 1, $this->get_jobs( $order ), '背景查詢仍在，不會漏掉結果' );
+
+		$this->pass_interval( $order );
+		$this->assertSame( [ 'confirming' => false ], $this->submit( $order, true )->get_data()['data'] );
+		$this->assertSame( 2, $this->query_count );
+		$this->submit( $order, true );
+		$this->assertSame( 2, $this->query_count, '沒有在確認的付款就不查' );
+	}
+
+	/** @group edge */
+	public function test_查詢間隔_每張訂單分開計算(): void {
+		$first  = $this->create_submitted_order();
+		$second = $this->create_submitted_order();
+		$this->set_intent( 'draft' );
+		$this->submit( $first, true );
+		$this->submit( $second, true );
+		$this->assertFalse( PendingPaymentWindow::is_waiting( $this->reload( $first ) ) );
+		$this->assertFalse( PendingPaymentWindow::is_waiting( $this->reload( $second ) ) );
+	}
+
+	/** @group security */
+	public function test_連續回報失敗_查詢失敗也不放行(): void {
+		$order = $this->create_submitted_order();
+		$this->set_intent( null );
+		$this->query_count = 0;
+		$this->assertSame( [ 'confirming' => true ], $this->submit( $order, true )->get_data()['data'] );
+		$this->assertSame( [ 'confirming' => true ], $this->submit( $order, true )->get_data()['data'] );
+		$this->assertSame( 1, $this->query_count );
+	}
+
+	/** @group edge */
+	public function test_連按付款_排程列不會一直累積(): void {
+		$order = $this->create_submitted_order();
+		for ( $i = 0; $i < 10; $i++ ) {
+			$this->submit( $order );
+			$this->submit( $order, true );
+		}
+		$this->assert_next_job( $order, 600 );
+		$this->assertSame( 1, $this->count_job_rows( $order ), '不可留下已取消的列' );
+
+		// 上一次按付款已經過了一段時間：重新從現在起算
+		\as_unschedule_all_actions( 'pc_pending_payment_reconcile', [ 'order_id' => $order->get_id() ], 'power_checkout' );
+		\as_schedule_single_action( \time() + 300, 'pc_pending_payment_reconcile', [ 'order_id' => $order->get_id() ], 'power_checkout' );
+		$this->submit( $order );
 		$this->assert_next_job( $order, 600 );
 	}
 
