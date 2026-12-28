@@ -52,6 +52,12 @@ final class PayuniUniEmbedSettingsDTO extends DTO implements IGatewaySettings {
 	/** @var string 官方公開測試向量 HashIV（與 UPP 共用同一組測試金鑰） */
 	private const TEST_HASH_IV = '1234567890123456';
 
+	/** @var string 舊版的預設描述（寫了沒有提供的分期），只用來辨認商家存下的是不是舊預設文字 */
+	private const OLD_DEFAULT_DESCRIPTION = '不跳轉，於本站內嵌完成信用卡付款（支援一次付清 / 分期 / 3D 驗證）';
+
+	/** @var string 預設描述 */
+	private const DEFAULT_DESCRIPTION = '不跳轉，於本站內嵌完成信用卡一次付清（支援 3D 驗證）';
+
 	// region 基礎通用欄位（WC settings form 寫入）
 
 	/** @var string 付款方式 icon */
@@ -61,7 +67,7 @@ final class PayuniUniEmbedSettingsDTO extends DTO implements IGatewaySettings {
 	public string $title = 'PAYUNi 信用卡（站內付）';
 
 	/** @var string 前台顯示付款方式描述 */
-	public string $description = '不跳轉，於本站內嵌完成信用卡付款（支援一次付清 / 分期 / 3D 驗證）';
+	public string $description = self::DEFAULT_DESCRIPTION;
 
 	/** @var string 前台顯示付款方式按鈕文字 */
 	public string $order_button_text = '確認付款';
@@ -137,6 +143,10 @@ final class PayuniUniEmbedSettingsDTO extends DTO implements IGatewaySettings {
 			$this->dto_data = StrHelper::trim_invisible_deep( $this->dto_data );
 		}
 
+		if ( isset( $this->dto_data['description'] ) ) {
+			$this->dto_data['description'] = self::replace_old_default_description( $this->dto_data['description'] );
+		}
+
 		$int_keys = [ 'min_amount', 'max_amount' ];
 		foreach ( $int_keys as $key ) {
 			if ( ! isset( $this->dto_data[ $key ] ) ) {
@@ -153,6 +163,16 @@ final class PayuniUniEmbedSettingsDTO extends DTO implements IGatewaySettings {
 		if ( isset( $this->dto_data['mode'] ) ) {
 			$this->dto_data['mode'] = (string) $this->dto_data['mode'];
 		}
+	}
+
+	/**
+	 * 存下的描述和舊預設一字不差時，讀取時改用新預設；商家改過的原樣保留，不寫回資料庫
+	 *
+	 * @param mixed $description 描述
+	 * @return mixed
+	 */
+	public static function replace_old_default_description( mixed $description ): mixed {
+		return \is_string( $description ) && self::OLD_DEFAULT_DESCRIPTION === \trim( $description ) ? self::DEFAULT_DESCRIPTION : $description;
 	}
 
 	/**

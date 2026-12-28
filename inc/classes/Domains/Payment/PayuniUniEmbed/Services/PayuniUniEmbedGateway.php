@@ -26,7 +26,6 @@ declare(strict_types=1);
 namespace J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\Services;
 
 use Automattic\WooCommerce\Blocks\Payments\PaymentMethodRegistry;
-use J7\PowerCheckout\Domains\Checkout\Shared\Helpers\CartInspector;
 use J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\DTOs\PayuniUniEmbedSettingsDTO;
 use J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\Http\MerchantTradeClient;
 use J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\Http\PayuniUniEmbedCallback;
@@ -172,18 +171,7 @@ final class PayuniUniEmbedGateway extends AbstractPaymentGateway implements IPay
 	 * @return mixed
 	 */
 	public static function hide_saved_cards_in_blocks( mixed $methods ): mixed {
-		if ( ! \is_array( $methods ) || ! CartInspector::is_block_checkout() ) {
-			return $methods;
-		}
-		return \array_map(
-			static fn( $items ) => \is_array( $items ) ? \array_values(
-				\array_filter(
-					$items,
-					static fn( $item ): bool => ! \is_array( $item ) || ! \is_array( $item['method'] ?? null ) || self::ID !== ( $item['method']['gateway'] ?? '' )
-				)
-			) : $items,
-			$methods
-		);
+		return GatewayUtils::hide_saved_cards_in_blocks( $methods, self::ID );
 	}
 
 	/** @var int 結帳時 token_get 逾時秒數 */
@@ -1136,8 +1124,11 @@ final class PayuniUniEmbedGateway extends AbstractPaymentGateway implements IPay
 				unset( $default_array[ $key ] );
 			}
 
-			$option = ProviderUtils::get_option( self::ID );
-			return \wp_parse_args( \is_array( $option ) ? $option : [], $default_array );
+			$option   = ProviderUtils::get_option( self::ID );
+			$settings = \wp_parse_args( \is_array( $option ) ? $option : [], $default_array );
+
+			$settings['description'] = PayuniUniEmbedSettingsDTO::replace_old_default_description( $settings['description'] );
+			return $settings;
 		}
 		return PayuniUniEmbedSettingsDTO::instance()->to_array();
 	}

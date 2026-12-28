@@ -2,7 +2,8 @@
 /**
  * PAYUNi UNi Embed V3（內嵌式）付款方式
  *
- * String-backed enum。UNi Embed 僅做信用卡內嵌收單（一次付清 / 分期），
+ * String-backed enum。UNi Embed 僅做信用卡內嵌收單，目前只提供一次付清
+ * （CreditInst 為保留值，付款元件未開啟分期），
  * 不涉及 ATM / CVS / LINE Pay / 街口等取號或轉導型付款（那些走 UPP）。
  *
  * 與 UPP 的 PayuniPaymentMethod 同採 string-backing，便於與後台 settings
