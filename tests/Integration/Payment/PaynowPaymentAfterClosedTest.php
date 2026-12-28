@@ -242,6 +242,9 @@ final class PaynowPaymentAfterClosedTest extends TestCase {
 		$this->assertSame( 1, $this->count_notes( $order, 'TX1' ) );
 		$this->assertSame( 1, $this->count_notes( $order, '收到付款，請確認' ) );
 		$this->assertSame( 'TX1', $fresh->get_transaction_id() );
+		$is_refund = \in_array( $status, [ 'cancelled', 'refunded' ], true );
+		$this->assertSame( 1, $this->count_notes( $order, $is_refund ? '請依實收金額退款' : '再決定補收或退款' ) );
+		$this->assertSame( 0, $this->count_notes( $order, '不用處理' ), '金額不符一定要處理' );
 	}
 
 	/**
