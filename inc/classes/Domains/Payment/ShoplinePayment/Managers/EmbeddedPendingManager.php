@@ -56,6 +56,23 @@ final class EmbeddedPendingManager {
 	}
 
 	/**
+	 * 改用別家付款要擋到何時；只看訂單上的紀錄，不查詢（給訂單畫面判斷要不要顯示付款按鈕）
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @return int 時間戳；0 = 沒有在等
+	 */
+	public static function get_waiting_until( \WC_Order $order ): int {
+		$attempt = EmbeddedAttempt::from_order( $order );
+		if ( '' === $attempt->reference || EmbeddedAttempt::is_payable_status( $attempt->status ) ) {
+			return 0;
+		}
+		// 顧客試過改用別家後才有等待紀錄，商家放行也記在那裡
+		return PendingPaymentWindow::has_record( $order, $attempt->reference )
+		? PendingPaymentWindow::get_waiting_until( $order, EmbeddedGateway::ID )
+		: $attempt->at + EmbeddedAttempt::WAIT;
+	}
+
+	/**
 	 * 先前的付款都有結果了，不再等待
 	 *
 	 * @param \WC_Order $order 訂單
