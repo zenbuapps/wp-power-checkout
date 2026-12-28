@@ -201,11 +201,14 @@ final class StatusManager {
 			return true;
 		}
 
-		$text = match ( $this->order->get_status() ) {
+		$is_matched = $this->is_amount_matched();
+		$text       = match ( $this->order->get_status() ) {
 			OrderStatus::CANCELLED->value => \__( '⚠️ 訂單已取消但收到付款，請確認並退款。', 'power_checkout' ),
 			OrderStatus::REFUNDED->value  => \__( '⚠️ 訂單已退款但又收到付款，請確認並退款。', 'power_checkout' ),
 			OrderStatus::COMPLETED->value => \__( '⚠️ 訂單已完成但又收到付款，請確認是否需要退款。', 'power_checkout' ),
-			default                       => \__( '⚠️ 訂單改成「處理中」後才收到付款，請確認是否重複收款；沒有的話不用處理。', 'power_checkout' ),
+			default                       => $is_matched
+			? \__( '⚠️ 訂單改成「處理中」後才收到付款，請確認是否重複收款；沒有的話不用處理。', 'power_checkout' )
+			: \__( '⚠️ 訂單改成「處理中」後才收到付款，請確認是否重複收款。', 'power_checkout' ),
 		};
 
 		if ( ! $detail && '' === (string) $this->order->get_transaction_id() ) {
@@ -219,10 +222,13 @@ final class StatusManager {
 			PendingPaymentWindow::restore_payment_method( $this->order, PaynowGateway::ID, 'PayNow' );
 		}
 
-		if ( ! $this->is_amount_matched() ) {
+		if ( ! $is_matched ) {
 			$text .= \sprintf(
-				/* translators: %d: 訂單金額 */
-				\__( '金額不符：訂單金額是 %d 元，請補收差額或退款。', 'power_checkout' ),
+				$this->order->has_status( [ OrderStatus::CANCELLED->value, OrderStatus::REFUNDED->value ] )
+					/* translators: %d: 訂單金額 */
+					? \__( '金額不符：訂單金額是 %d 元，請依實收金額退款。', 'power_checkout' )
+					/* translators: %d: 訂單金額 */
+					: \__( '金額不符：訂單金額是 %d 元，請核對差額，再決定補收或退款。', 'power_checkout' ),
 				$this->get_order_amount()
 			);
 		}
