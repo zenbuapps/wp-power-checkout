@@ -30,7 +30,7 @@ use J7\PowerCheckout\Domains\Payment\Paynow\DTOs\CreatePaymentIntentParams;
 use J7\PowerCheckout\Domains\Payment\Paynow\DTOs\PaynowSettingsDTO;
 use J7\PowerCheckout\Domains\Payment\Paynow\DTOs\RefundParams;
 use J7\PowerCheckout\Domains\Payment\Paynow\Http\PaynowCallback;
-use J7\PowerCheckout\Domains\Payment\Paynow\Http\PaynowFrontendApi;
+use J7\PowerCheckout\Domains\Payment\Paynow\Http\PaynowSubmittedApi;
 use J7\PowerCheckout\Domains\Payment\Paynow\Http\PaynowRestClient;
 use J7\PowerCheckout\Domains\Payment\Paynow\Managers\PendingManager;
 use J7\PowerCheckout\Domains\Payment\Paynow\Managers\RefundManager;
@@ -221,7 +221,7 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 					'secret'                => $secret,
 					'order_id'              => (string) $order->get_id(),
 					'order_key'             => $order->get_order_key(),
-					'submitted_url'         => PaynowFrontendApi::get_submitted_url(),
+					'submitted_url'         => PaynowSubmittedApi::get_submitted_url(),
 					'awaiting_confirmation' => self::PENDING_CONFIRMATION === $pending_state ? 'yes' : 'no',
 					'panel'                 => EmbeddedPaymentPanel::get_texts( \__( '訂單已建立，在下方完成付款後才算付款成功。', 'power_checkout' ) ),
 				]

@@ -17,7 +17,7 @@ use J7\WpUtils\Traits\SingletonTrait;
  * 付款由 PayNow 元件直接送到 PayNow，後端不知道；沒有這個通知時，漏收付款通知就沒有人會去查。
  * 這裡只記錄與查詢，收到的內容不會用來判斷付款結果。
  */
-final class PaynowFrontendApi extends ApiBase {
+final class PaynowSubmittedApi extends ApiBase {
 	use SingletonTrait;
 
 	/** @var string Namespace power-checkout/paynow */

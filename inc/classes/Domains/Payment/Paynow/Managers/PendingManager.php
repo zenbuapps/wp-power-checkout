@@ -16,7 +16,7 @@ use J7\PowerCheckout\Plugin;
 /**
  * PayNow：記錄已送出、結果未定的付款，並向 PayNow 查詢結果
  *
- * 付款由瀏覽器的 PayNow 元件直接送出，後端要靠前端通知（PaynowFrontendApi）或查詢才知道。
+ * 付款由瀏覽器的 PayNow 元件直接送出，後端要靠前端通知（PaynowSubmittedApi）或查詢才知道。
  *
  * @see https://docs.paynow.com.tw/developer/docs/understanding-paynow/payment-intent/ 付款意圖狀態
  */

@@ -326,8 +326,14 @@ final class EmbeddedPaymentPanelTest extends TestCase {
 			\wp_deregister_script( SettingTabService::$handle );
 		}
 
+		// 查詢失敗：送出過的繼續等，沒送出過的照舊顯示付款元件
 		\add_filter( 'paynow_mock_retrieve_exception', '__return_true' );
 		$data = $this->render_order_received( new PaynowGateway(), $order, 'power_checkout_paynow_data' );
+		$this->assertSame( 'yes', $data['awaiting_confirmation'] ?? null );
+		\wp_deregister_script( SettingTabService::$handle );
+
+		$order = $this->create_embedded_order( PaynowGateway::ID );
+		$data  = $this->render_order_received( new PaynowGateway(), $order, 'power_checkout_paynow_data' );
 		$this->assertSame( 'no', $data['awaiting_confirmation'] ?? null );
 		$this->assertSame( '', $this->render_notice( PaynowGateway::class, $order ) );
 	}
