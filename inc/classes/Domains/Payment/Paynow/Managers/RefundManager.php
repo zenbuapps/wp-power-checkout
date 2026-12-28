@@ -368,8 +368,9 @@ final class RefundManager {
 		if ( [] !== $unsent ) {
 			$this->order->add_order_note( "PayNow 退款查詢結果：\n" . \implode( "\n", $unsent ) );
 		}
-		$refunds = \array_filter( $refunds, fn( \WC_Order_Refund $refund ): bool => ! \in_array( $this->meta( $refund, self::STATE ), [ '', self::ABANDONED ], true ) );
-		if ( [] !== $unsent && [] === $refunds && ( '' === $legacy || \in_array( $legacy, $this->get_failed_uuids(), true ) ) ) {
+		$unrecorded = \array_filter( $refunds, fn( \WC_Order_Refund $refund ): bool => $this->is_unrecorded( $refund ) );
+		$refunds    = \array_filter( $refunds, fn( \WC_Order_Refund $refund ): bool => ! \in_array( $this->meta( $refund, self::STATE ), [ '', self::ABANDONED ], true ) );
+		if ( [] !== $unsent && [] === $unrecorded && [] === $refunds && ( '' === $legacy || \in_array( $legacy, $this->get_failed_uuids(), true ) ) ) {
 			return;
 		}
 
@@ -381,10 +382,23 @@ final class RefundManager {
 
 		// 舊版本留下的明細，沒有對應到任何一筆 WC 退款
 		if ( '' !== $legacy && ! \in_array( $legacy, $known, true ) && ! \in_array( $legacy, $this->get_failed_uuids(), true ) ) {
-			$response = $this->client->retrieve_refund( $legacy );
-			$meta_keys->update_refund_detail( $response );
-			$lines[] = self::describe( RefundResult::from( $response, self::private_key() ), $legacy );
-			$known[] = $legacy;
+			try {
+				$response = $this->client->retrieve_refund( $legacy );
+				$meta_keys->update_refund_detail( $response );
+				$result     = RefundResult::from( $response, self::private_key() );
+				$owner      = $this->adopt_legacy_result( $unrecorded, $result, $legacy );
+				$unrecorded = \array_filter( $unrecorded, static fn( \WC_Order_Refund $refund ): bool => $refund->get_id() !== $owner );
+				$lines[]    = ( null !== $owner ? "退款 #{$owner}：" : '' ) . self::describe( $result, $legacy );
+				$known[]    = $legacy;
+			} catch ( \Throwable $e ) {
+				if ( [] === $unrecorded ) {
+					throw $e;
+				}
+				$lines[] = "查詢 PayNow 退款 {$legacy} 失敗：{$e->getMessage()}";
+			}
+		}
+		foreach ( $unrecorded as $refund ) {
+			$lines[] = self::label( $refund ) . '：這筆沒有記錄送出的結果，無法確定有沒有退款。' . self::KEEP;
 		}
 
 		// 沒有退款編號的，只能從 PayNow 的退款列表比對
@@ -409,10 +423,10 @@ final class RefundManager {
 	 * 送出前（claim）一定先存下「送出中」才連線，所以有按下退款的時間、卻沒有狀態，就是還沒送出。
 	 *
 	 * @param \WC_Order_Refund $refund WC 退款
-	 * @return string 備註的一行；空字串 = 手動退款，或已經送出
+	 * @return string 備註的一行；空字串 = 手動退款、已經送出，或舊版沒有記錄（is_unrecorded()）
 	 */
 	private function explain_unsent( \WC_Order_Refund $refund ): string {
-		$label        = "退款 #{$refund->get_id()}（" . (int) \ceil( (float) $refund->get_amount() ) . ' 元）';
+		$label        = self::label( $refund );
 		$state        = $this->meta( $refund, self::STATE );
 		$requested_at = (int) $this->meta( $refund, self::REQUESTED_AT );
 		if ( '' === $state && $requested_at > 0 && \time() - $requested_at >= self::SENDING_TIMEOUT ) {
@@ -437,7 +451,54 @@ final class RefundManager {
 		if ( $requested_at > 0 ) {
 			return "{$label}：還在處理，還沒送到 PayNow。請過 3 分鐘再做一次退款查詢";
 		}
-		return $refund->get_refunded_payment() ? "{$label}：這筆沒有記錄送出的結果，無法確定有沒有退款。" . self::KEEP : '';
+		return '';
+	}
+
+	/**
+	 * 是否經由 PayNow 退款、卻沒有留下任何送出紀錄（舊版本）
+	 *
+	 * @param \WC_Order_Refund $refund WC 退款
+	 * @return bool
+	 */
+	private function is_unrecorded( \WC_Order_Refund $refund ): bool {
+		return '' === $this->meta( $refund, self::STATE ) && '' === $this->meta( $refund, self::REQUESTED_AT ) && $refund->get_refunded_payment();
+	}
+
+	/**
+	 * 舊版本只在訂單留下最近一次的退款明細：確定成功，而且只對得上一筆 WC 退款時，記到那筆
+	 *
+	 * @param array<\WC_Order_Refund> $refunds 沒有送出紀錄的 WC 退款
+	 * @param RefundResult            $result  查到的結果
+	 * @param string                  $uuid    PayNow 退款編號
+	 * @return int|null WC 退款編號；null = 對不上，或分不清是哪一筆
+	 */
+	private function adopt_legacy_result( array $refunds, RefundResult $result, string $uuid ): ?int {
+		$intent_id = ( new PaynowMetaKeys( $this->order ) )->get_payment_intent_id();
+		if ( ! $result->is_success() || ! \in_array( $result->intent_id, [ '', $intent_id ], true ) ) {
+			return null;
+		}
+		$same = \array_filter( $refunds, static fn( \WC_Order_Refund $refund ): bool => (int) \ceil( $result->amount ) === (int) \ceil( (float) $refund->get_amount() ) );
+		if ( 1 !== \count( $same ) ) {
+			return null;
+		}
+		$refund = \reset( $same );
+		// 同金額但時間差很多的，是另一次退款（舊版會刪掉它的 WC 紀錄）
+		$delay = $result->created_at - (int) $refund->get_date_created()?->getTimestamp();
+		if ( $delay < -self::CLOCK_TOLERANCE || $delay > self::SENDING_TIMEOUT ) {
+			return null;
+		}
+		$this->locked( fn() => $this->save_state( $refund, self::SUCCESS, $uuid ) );
+		return $refund->get_id();
+	}
+
+	/**
+	 * 備註裡稱呼一筆 WC 退款的方式
+	 *
+	 * @param \WC_Order_Refund $refund WC 退款
+	 * @return string
+	 */
+	private static function label( \WC_Order_Refund $refund ): string {
+		return "退款 #{$refund->get_id()}（" . (int) \ceil( (float) $refund->get_amount() ) . ' 元）';
 	}
 
 	/**
@@ -527,7 +588,7 @@ final class RefundManager {
 			$matches = \array_filter( $items, fn( array $item ): bool => ! \in_array( $item[0]->uuid, $released, true ) && $this->is_match( $refund, $item[0] ) );
 			// 送出時間最接近的那筆；結果不同又分不出是哪一筆時不猜
 			$statuses = \array_unique( \array_map( static fn( array $item ): string => $item[0]->status->value ?? '', $matches ) );
-			$label    = "退款 #{$refund->get_id()}（" . (int) \ceil( (float) $refund->get_amount() ) . ' 元）';
+			$label    = self::label( $refund );
 			if ( [] === $matches ) {
 				$lines[] = "{$label}：PayNow 查不到這筆退款{$suffix}。" . ( $is_complete ? '請到 PayNow 商家後台確認，確定沒有退款後，再刪除訂單裡的這筆退款紀錄' : self::KEEP );
 				continue;

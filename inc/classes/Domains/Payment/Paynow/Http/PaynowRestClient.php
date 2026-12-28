@@ -27,9 +27,10 @@
  *
  * 統一回應守衛（request()，對齊 php-examples.md §1 turnkey；守衛順序為資安關鍵）：
  *   1) wp_remote_request → WP_Error → throw RuntimeException（連線層失敗）
- *   2) body 非合法 JSON（json_decode 非陣列）→ throw RuntimeException（含空字串 / HTML 錯誤頁）
- *   3) 外層 type≠'success' 且 status≠200 → throw RuntimeException（業務層失敗）
- *   4) 通過 → 回完整 $data（呼叫端取 $data['result']）
+ *   2) POST 收到轉址（3xx）→ 不跟隨，throw 且 uncertain=true（PayNow 可能已處理）
+ *   3) body 非合法 JSON（json_decode 非陣列）→ throw RuntimeException（含空字串 / HTML 錯誤頁）
+ *   4) 外層 type≠'success' 且 status≠200 → throw RuntimeException（業務層失敗）
+ *   5) 通過 → 回完整 $data（呼叫端取 $data['result']）
  *
  * @see specs/open-issue/paynow-implementation-plan.md §Phase 06 步驟 13
  * @see .claude/skills/paynow/references/php-examples.md §1 PaynowRestClient（turnkey）
@@ -291,9 +292,10 @@ final class PaynowRestClient {
 	 *
 	 * ⚠️ 回應守衛順序（資安關鍵，對齊 php-examples.md §1 turnkey）：
 	 *   1) WP_Error（連線層）→ throw（逾時等可能已送達者 uncertain=true）
-	 *   2) 非 JSON（含空字串 / HTML 錯誤頁）→ throw
-	 *   3) type≠'success' 且 status≠200（業務層失敗）→ throw
-	 *   4) 通過 → 回完整 $data
+	 *   2) POST 收到轉址 → throw（uncertain=true）
+	 *   3) 非 JSON（含空字串 / HTML 錯誤頁）→ throw
+	 *   4) type≠'success' 且 status≠200（業務層失敗）→ throw
+	 *   5) 通過 → 回完整 $data
 	 *
 	 * @param 'GET'|'POST'              $method HTTP 方法
 	 * @param string                    $path   端點路徑（含前導 /）
@@ -321,6 +323,11 @@ final class PaynowRestClient {
 			$args['body']                    = $encoded;
 		}
 
+		// 會改變資料的請求不跟隨轉址：PayNow 收到後才回覆轉址時，下一站連不上或 404 會被當成沒有送出
+		if ( 'POST' === $method ) {
+			$args['redirection'] = 0;
+		}
+
 		// 統一以 wp_remote_request（pre_http_request filter 可攔截，測試 mock 用）
 		$response = \wp_remote_request( $this->base_url() . $path, $args );
 
@@ -337,19 +344,24 @@ final class PaynowRestClient {
 		}
 
 		$http_code = (int) \wp_remote_retrieve_response_code( $response );
-		$raw       = \wp_remote_retrieve_body( $response );
-		$data      = \json_decode( $raw, true );
+		// 守衛 2：轉址。不論內容寫什麼都不採信，PayNow 可能已經處理
+		if ( 'POST' === $method && $http_code >= 300 && $http_code < 400 ) {
+			throw new PaynowApiException( "PayNow 回應轉址（HTTP {$http_code}）", ErrorCode::PROVIDER, (string) $http_code, true );
+		}
+
+		$raw  = \wp_remote_retrieve_body( $response );
+		$data = \json_decode( $raw, true );
 		// 4xx 是 PayNow 明確拒絕；其餘的錯誤回應可能已經處理
 		$uncertain  = $http_code < 400 || $http_code >= 500 || 408 === $http_code;
 		$error_code = 401 === $http_code ? ErrorCode::AUTH : ErrorCode::PROVIDER;
 
-		// 守衛 2：回應非合法 JSON（含空字串 / HTML 錯誤頁）；內容不放進訊息，避免第三方頁面進到訂單備註
+		// 守衛 3：回應非合法 JSON（含空字串 / HTML 錯誤頁）；內容不放進訊息，避免第三方頁面進到訂單備註
 		if ( ! \is_array( $data ) ) {
 			$hint = ErrorCode::AUTH === $error_code ? '，請檢查 PrivateKey' : '';
 			throw new PaynowApiException( "PayNow 回應非 JSON（HTTP {$http_code}）{$hint}", $error_code, (string) $http_code, $uncertain );
 		}
 
-		// 守衛 3：業務層失敗（type≠success 且 status≠200，雙重條件）
+		// 守衛 4：業務層失敗（type≠success 且 status≠200，雙重條件）
 		$status = \is_scalar( $data['status'] ?? null ) ? (int) $data['status'] : 0;
 		if ( 'success' !== ( $data['type'] ?? '' ) && 200 !== $status ) {
 			$reason = PaynowErrorMessage::explain( PaynowErrorMessage::from_response( $data, $this->private_key ) );

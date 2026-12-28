@@ -102,7 +102,7 @@ class PaynowRefundListTest extends TestCase {
 			$this->sent[] = $body;
 			$next         = \array_shift( $this->next ) ?? 'success';
 			if ( \is_callable( $next ) ) {
-				return $next( (float) $body['amount'] );
+				return $next( (float) $body['amount'], $args );
 			}
 			// timeout-*：平台有處理（success / rejected）或沒收到（lost），但我們沒拿到回應
 			$is_timeout = \str_starts_with( $next, 'timeout-' );
@@ -809,6 +809,89 @@ class PaynowRefundListTest extends TestCase {
 		];
 	}
 
+	/**
+	 * PayNow 收到退款後回覆轉址：不可跟到下一站，否則下一站連不上會被當成沒有送出
+	 *
+	 * @group security
+	 * @dataProvider provide_redirects
+	 * @param int      $code     轉址的 HTTP 代碼
+	 * @param callable $next_hop 跟著轉址時，下一站的回應
+	 * @param mixed    $body     轉址回應的內容
+	 */
+	public function test_退款後收到轉址_當成結果未定並擋下再次退款( int $code, callable $next_hop, mixed $body ): void {
+		$order      = $this->create_order();
+		$this->next = [
+			function ( float $amount, array $args ) use ( $code, $next_hop, $body ): array|\WP_Error {
+				\array_unshift( $this->platform, $this->dto( $amount, 'success' ) );
+				// 和 WordPress 一樣：沒有指定 redirection 時會跟著轉址
+				return ( $args['redirection'] ?? 5 ) > 0 ? $next_hop( $this ) : $this->http( $body, $code );
+			},
+		];
+		$this->refund( $order, 300.0 );
+
+		$this->assert_refunded( $order, 300.0 );
+		$this->assertStringContainsString( '可能已經退款', $this->notes( $order ) );
+		$this->assertStringContainsString( "HTTP {$code}", $this->notes( $order ) );
+		$this->assertInstanceOf( \WP_Error::class, $this->refund( $order, 300.0 ) );
+		$this->assertCount( 1, $this->sent );
+
+		$this->query( $order );
+		$refund = $this->fresh( $order )->get_refunds()[0];
+		$refund->read_meta_data( true );
+		$this->assertSame( RefundManager::SUCCESS, $refund->get_meta( RefundManager::STATE ) );
+	}
+
+	/** @return array<string, array{int, callable, mixed}> */
+	public static function provide_redirects(): array {
+		$refused   = static fn(): \WP_Error => new \WP_Error( 'http_request_failed', 'cURL error 7: Failed to connect' );
+		$not_found = static fn( self $test ): array => $test->http( 'Not Found', 404 );
+		$rejected  = [
+			'status' => 400,
+			'type'   => 'rejected',
+			'result' => null,
+		];
+		$success   = [
+			'status' => 200,
+			'type'   => 'success',
+			'result' => [ 'status' => 'success' ],
+		];
+		return [
+			'301 下一站連不上'      => [ 301, $refused, '' ],
+			'302 下一站連不上'      => [ 302, $refused, '' ],
+			'307 下一站連不上'      => [ 307, $refused, '' ],
+			'302 下一站 404'     => [ 302, $not_found, '' ],
+			'308 下一站 404'     => [ 308, $not_found, '' ],
+			'302 內容寫拒絕也不採信'   => [ 302, $refused, $rejected ],
+			'302 內容寫成功也不直接採信' => [ 302, $refused, $success ],
+		];
+	}
+
+	/** @group security */
+	public function test_建立付款收到轉址_不跟隨且當成失敗(): void {
+		$redirection = null;
+		$filter      = function ( mixed $pre, array $args ) use ( &$redirection ): array {
+			$redirection = $args['redirection'] ?? null;
+			return $this->http(
+				[
+					'type'   => 'success',
+					'result' => [ 'id' => 'pp_x' ],
+				],
+				302
+			);
+		};
+		\add_filter( 'pre_http_request', $filter, 20, 2 );
+		try {
+			( new PaynowRestClient( 'sk' ) )->create_payment_intent( [ 'amount' => 100 ] );
+			$this->fail( '應該拋出例外' );
+		} catch ( PaynowApiException $e ) {
+			$this->assertTrue( $e->uncertain );
+			$this->assertFalse( $e->never_sent );
+			$this->assertSame( 0, $redirection );
+		} finally {
+			\remove_filter( 'pre_http_request', $filter, 20 );
+		}
+	}
+
 	/** @group happy */
 	public function test_確定還沒送出的錯誤_移除紀錄且可以再退(): void {
 		$order      = $this->create_order();
@@ -929,7 +1012,9 @@ class PaynowRefundListTest extends TestCase {
 		} finally {
 			$gateways->payment_gateways = $original;
 		}
-		$refund = $this->fresh( $order )->get_refunds()[0];
+		$refunds = $this->fresh( $order )->get_refunds();
+		\usort( $refunds, static fn( \WC_Order_Refund $a, \WC_Order_Refund $b ): int => $b->get_id() <=> $a->get_id() );
+		$refund = $refunds[0];
 		$refund->read_meta_data( true );
 		$this->assertSame( '', (string) $refund->get_meta( RefundManager::STATE ) );
 		if ( $ago > 0 ) {
@@ -1016,6 +1101,97 @@ class PaynowRefundListTest extends TestCase {
 		$this->assertStringNotContainsString( '再刪除', $note );
 		$this->assertStringNotContainsString( '可以重新退款', $note );
 		$this->assert_refunded( $order, 300.0 );
+	}
+
+	/**
+	 * 舊版經由金流退款、只留下最近一次的明細
+	 *
+	 * @param \WC_Order $order  訂單
+	 * @param float     $amount 金額
+	 */
+	private function legacy_refund( \WC_Order $order, float $amount ): \WC_Order_Refund {
+		$refund = $this->interrupt( $order, $amount, 600 );
+		$refund->delete_meta_data( '_pc_paynow_refund_requested_at' );
+		$refund->set_refunded_payment( true );
+		$refund->save();
+		return $refund;
+	}
+
+	/** @group happy */
+	public function test_舊版已確定成功的退款_查詢不說無法確定(): void {
+		$order          = $this->create_order();
+		$refund         = $this->legacy_refund( $order, 300.0 );
+		$this->platform = [ $this->dto( 300.0, 'success' ) ];
+		( new PaynowMetaKeys( $this->fresh( $order ) ) )->update_refund_detail( $this->platform[0] );
+
+		foreach ( [ 1, 2 ] as $times ) {
+			$note = $this->query( $order );
+			$this->assertStringContainsString( "#{$refund->get_id()}", $note );
+			$this->assertStringContainsString( $this->platform[0]['uuid'], $note );
+			$this->assertStringContainsString( '成功', $note );
+			$this->assertStringNotContainsString( '無法確定', $note, "第 {$times} 次查詢" );
+		}
+		$this->assert_refunded( $order, 300.0 );
+		$this->assertSame( 'processing', $this->fresh( $order )->get_status() );
+
+		// 其餘金額照常可以退
+		$this->assertInstanceOf( \WC_Order_Refund::class, $this->refund( $this->fresh( $order ), 700.0 ) );
+		$this->assertCount( 1, $this->sent );
+	}
+
+	/**
+	 * 舊明細對不上這筆時，仍然要說明無法確定
+	 *
+	 * @group security
+	 * @dataProvider provide_unrelated_details
+	 * @param float                $amount   明細的金額
+	 * @param string               $status   明細的狀態
+	 * @param array<string, mixed> $override 改掉的欄位
+	 */
+	public function test_舊版退款對不上明細時_仍說明無法確定( float $amount, string $status, array $override = [] ): void {
+		$order          = $this->create_order();
+		$refund         = $this->legacy_refund( $order, 300.0 );
+		$this->platform = [ $override + $this->dto( $amount, $status ) ];
+		( new PaynowMetaKeys( $this->fresh( $order ) ) )->update_refund_detail( $this->platform[0] );
+
+		$note = $this->query( $order );
+		$this->assertMatchesRegularExpression( "/退款 #{$refund->get_id()}（300 元）：[^\n]*無法確定/u", $note );
+		$this->assert_refunded( $order, 300.0 );
+	}
+
+	/** @return array<string, array<int, mixed>> */
+	public static function provide_unrelated_details(): array {
+		return [
+			'金額不同'      => [ 200.0, 'success' ],
+			'還在處理'      => [ 300.0, 'processing' ],
+			'被拒絕'       => [ 300.0, 'rejected' ],
+			'別筆付款'      => [ 300.0, 'success', [ 'paymentIntentId' => 'pp_other' ] ],
+			'很久以前的另一筆'  => [ 300.0, 'success', [ 'createdAt' => \gmdate( 'c', \time() - DAY_IN_SECONDS ) ] ],
+			'沒有時區分不出先後' => [ 300.0, 'success', [ 'createdAt' => \gmdate( 'Y-m-d\TH:i:s' ) ] ],
+		];
+	}
+
+	/** @group security */
+	public function test_舊版兩筆同金額_只有一筆明細時不猜是哪一筆(): void {
+		$order = $this->create_order();
+		$this->legacy_refund( $order, 300.0 );
+		$this->legacy_refund( $this->fresh( $order ), 300.0 );
+		$this->platform = [ $this->dto( 300.0, 'success' ) ];
+		( new PaynowMetaKeys( $this->fresh( $order ) ) )->update_refund_detail( $this->platform[0] );
+		$this->assertSame( 2, \substr_count( $this->query( $order ), '無法確定' ) );
+	}
+
+	/** @group error */
+	public function test_舊明細查詢失敗時_仍留下無法確定的說明(): void {
+		$order  = $this->create_order();
+		$refund = $this->legacy_refund( $order, 300.0 );
+		( new PaynowMetaKeys( $this->fresh( $order ) ) )->update_refund_detail( $this->dto( 300.0, 'success' ) );
+		$filter = static fn(): \WP_Error => new \WP_Error( 'http_request_failed', 'cURL error 28: timed out' );
+		\add_filter( 'pre_http_request', $filter, 20 );
+		$note   = $this->query( $order );
+		\remove_filter( 'pre_http_request', $filter, 20 );
+		$this->assertStringContainsString( "#{$refund->get_id()}", $note );
+		$this->assertStringContainsString( '無法確定', $note );
 	}
 
 	/** @group happy */
