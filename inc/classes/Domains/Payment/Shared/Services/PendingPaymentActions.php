@@ -101,8 +101,9 @@ final class PendingPaymentActions {
 			/* translators: %s: 時間 */
 			$text .= \sprintf( \__( '若一直沒有結果，%s 起可以重新付款。', 'power_checkout' ), (string) \wp_date( 'm/d H:i', $until ) );
 		}
+		// 內容包成一塊：有些佈景主題把提示框設成 flex，標題和內文分開會錯位
 		return \sprintf(
-			'<div class="woocommerce-info pc-payment-confirming" role="status"><strong>%1$s</strong><br>%2$s</div>',
+			'<div class="woocommerce-info pc-payment-confirming" role="status"><div><strong>%1$s</strong><br>%2$s</div></div>',
 			\esc_html__( '付款確認中', 'power_checkout' ),
 			\esc_html( $text )
 		);
