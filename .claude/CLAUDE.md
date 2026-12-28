@@ -268,6 +268,7 @@ inc/classes/
 │       ├── Services/
 │       │   ├── NameOrderService.php                # last_name_first: TW locale key, last_name priority before first_name (`woocommerce_get_country_locale` p20)
 │       │   ├── TwAddressService.php                # tw_address: `woocommerce_states` TW → 22 counties; enqueues classic-tw-address.js (district + postcode linkage, classic only)
+│       │   ├── TwAddressOrderService.php           # tw_address: classic checkout + My Account TW order county → district → postcode → street; Blocks untouched
 │       │   ├── VirtualCartAddressService.php       # virtual_hide_address: classic unsets billing address fields; Blocks writes TW locale hidden + CSS-hides country (D15); locale cache reset
 │       │   ├── PhoneValidationService.php          # tw_phone_validation: `^09\d{8}$` after stripping spaces/hyphens; classic `$errors`, Blocks `RouteException` 400
 │       │   ├── VirtualOrderAutoCompleteService.php # virtual_auto_complete: queue on →processing, re-check + complete at `shutdown`; filter `power_checkout_virtual_auto_complete_should_complete`
@@ -955,6 +956,7 @@ Domain `Domains/Checkout/`; virtual provider id `checkout_enhancement` (no gatew
 |---|---|---|
 | County dropdown (`tw_address`) | Yes (`woocommerce_states` TW) | Yes (same filter) |
 | District dropdown + postcode auto-fill (`tw_address`) | Yes (`classic-tw-address.js`, jQuery) | **No** |
+| TW address order county → district → postcode → street (`tw_address`) | Yes (+ My Account edit address) | **No** (unchanged) |
 | Last name first (`last_name_first`) | Yes | Yes (TW locale priority) |
 | Mobile format check (`tw_phone_validation`) | Yes | Yes (server-side) |
 | Hide address for all-virtual cart (`virtual_hide_address`) | Yes | Yes (evaluated at page load; removing physical items mid-page does not re-hide) |
@@ -970,6 +972,13 @@ Existing TW display format (`DefaultSetting::modify_tw_address_formats`) stays a
 - Blocks: `woocommerce_get_country_locale` (p1000) sets `hidden=true, required=false` on `state/city/postcode/address_1/address_2` **under the explicit `TW` key** — WC's default locale array has no TW (looping existing keys does nothing) and the `default` key is overwritten by WC after the filter
 - Blocks **country must not be `hidden` in locale**: it empties the country value, un-hides the other fields and blocks the order. Hidden by CSS instead (`print_block_country_css` on `wp_head`: only on block checkout + toggle on + all-virtual cart); country stays in the DOM with value TW
 - Locale cache: `WC()->countries->locale` is cached per request, so `reset_country_locale()` runs at `woocommerce_cart_loaded_from_session` (p1) and before Store API order validation (`woocommerce_store_api_checkout_update_order_from_request` p1) so the cart-dependent filter is re-evaluated
+
+### TW address order (`tw_address`, issue #190)
+
+- `TwAddressOrderService` permutes WC's own five priorities (50–90) for TW only; country / name / phone keep theirs. PHP order via `woocommerce_checkout_fields` + `woocommerce_address_to_edit`, JS re-sorting via `woocommerce_get_script_data` (`wc-address-i18n`), all at `PHP_INT_MAX`
+- Do **not** move it to `woocommerce_get_country_locale`: `CartCheckoutUtils::get_country_data()` turns those priorities into Blocks field `index`
+- Any of the five priorities differing from the WC default (or removed from the locale) = the shop customized the order → nothing is changed. Priorities set only through `woocommerce_checkout_fields` were already overwritten by `address-i18n.js` after page load, so there the new order shows
+- `form-row-first/last/wide` of county and district are swapped together with their order
 
 ### Phone validation
 

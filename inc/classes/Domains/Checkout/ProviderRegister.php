@@ -14,6 +14,7 @@ namespace J7\PowerCheckout\Domains\Checkout;
 use J7\PowerCheckout\Domains\Checkout\Services\FreeShippingHintService;
 use J7\PowerCheckout\Domains\Checkout\Services\NameOrderService;
 use J7\PowerCheckout\Domains\Checkout\Services\PhoneValidationService;
+use J7\PowerCheckout\Domains\Checkout\Services\TwAddressOrderService;
 use J7\PowerCheckout\Domains\Checkout\Services\TwAddressService;
 use J7\PowerCheckout\Domains\Checkout\Services\TwoColumnLayoutService;
 use J7\PowerCheckout\Domains\Checkout\Services\VirtualCartAddressService;
@@ -30,6 +31,7 @@ final class ProviderRegister {
 	public static function register_hooks(): void {
 		NameOrderService::register_hooks();
 		TwAddressService::register_hooks();
+		TwAddressOrderService::register_hooks();
 		VirtualCartAddressService::register_hooks();
 		PhoneValidationService::register_hooks();
 		VirtualOrderAutoCompleteService::register_hooks();
