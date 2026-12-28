@@ -77,10 +77,12 @@ final class PaynowRestClient {
 	 *
 	 * @param string $private_key PayNow PrivateKey（後端 Bearer Token 金鑰，不可公開）
 	 * @param bool   $is_sandbox  是否使用 sandbox 主機（SettingsDTO mode='test' → true）
+	 * @param int    $timeout     逾時秒數
 	 */
 	public function __construct(
 		private readonly string $private_key,
 		private readonly bool $is_sandbox = true,
+		private readonly int $timeout = self::TIMEOUT,
 	) {}
 
 	/** @return string base_url（依 is_sandbox 切換 sandbox / prod 主機） */
@@ -244,7 +246,7 @@ final class PaynowRestClient {
 	private function request( string $method, string $path, ?array $body = null ): array {
 		$args = [
 			'method'   => $method,
-			'timeout'  => self::TIMEOUT,
+			'timeout'  => $this->timeout,
 			'blocking' => true,
 			'headers'  => [
 				'Authorization' => 'Bearer ' . $this->private_key,

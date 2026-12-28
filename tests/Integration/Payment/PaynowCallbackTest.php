@@ -477,6 +477,29 @@ final class PaynowCallbackTest extends TestCase {
 		$this->assert_order_status( $order, 'processing' );
 	}
 
+	/**
+	 * 已付款後又收到另一筆付款意圖的成功通知 → 只留疑似重複付款備註，不改目前的付款意圖
+	 *
+	 * @test
+	 * @group edge
+	 * @group paynow
+	 * @group payment
+	 */
+	public function test_已付款又收到另一筆成功通知_留疑似重複付款備註(): void {
+		$order = $this->create_paynow_order( 'pp_callback_first_011', 1000 );
+		( new PaynowMetaKeys( $order ) )->switch_payment_intent_id( 'pp_callback_second_011' );
+		foreach ( [ 'pp_callback_second_011', 'pp_callback_first_011' ] as $intent_id ) {
+			$raw_body = $this->build_raw_json( $this->make_success_payload( $intent_id, 1000 ) );
+			$this->assertSame( 200, $this->dispatch_notify( $raw_body, $this->build_signature( $raw_body ) )->get_status() );
+		}
+
+		$order = \wc_get_order( $order->get_id() );
+		$this->assert_order_status( $order, 'processing' );
+		$this->assertSame( 'pp_callback_second_011', ( new PaynowMetaKeys( $order ) )->get_payment_intent_id() );
+		$notes = \implode( '', \wp_list_pluck( \wc_get_order_notes( [ 'order_id' => $order->get_id() ] ), 'content' ) );
+		$this->assertSame( 1, \substr_count( $notes, '疑似重複付款' ) );
+	}
+
 	// =====================================================================
 	// Happy Path：離線 ATM 待繳 Webhook → payment_info + pending + 回 200
 	// =====================================================================

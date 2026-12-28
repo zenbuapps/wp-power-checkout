@@ -12,7 +12,7 @@
  *   5. POST create_payment_url { order_id, order_key, trade_result } 觸發後端 merchant_trade 幕後授權
  *   6. 依回應 data.need_3ds：
  *        true  → window.location = data.three_d_url 完成 3D 驗證
- *        false → 顯示「已建立付款，等待結果」（最終結果以 NotifyURL 為準）
+ *        false → 付款區換成固定的「付款已送出」（最終結果以 NotifyURL 為準）
  *
  * SDK 方法簽章與行為唯一來源：payuni-uni-embed-v3 SKILL.md §SDK 整合 / §SDK API 完整索引（禁猜）。
  * create-payment 端點以 order_key 授權（非 nonce，支援訪客結帳），故用 fetch 直接 POST，不帶 X-WP-Nonce。
@@ -25,6 +25,7 @@
 import { ElMessage } from 'element-plus'
 
 // 註：Element Plus CSS 由主 bundle（js/src/index.ts）統一載入，本模組與其同 bundle，無需重複 import
+import { EmbeddedPaymentPanel } from '@/external/EmbeddedPayment/index'
 import { loadScript } from '@/external/PayuniUniEmbed/loadScript'
 import {
 	ICreatePaymentResponse,
@@ -42,20 +43,16 @@ const WRAPPER_ID = 'pc-payuni-uni-wrapper'
 /**
  * 確保 SDK 渲染所需的三個固定容器存在（put_card_no / put_card_exp / put_card_cvc）
  *
- * PAYUNi SDK 硬編碼這些 id（不可自訂）。正常情況可由後端 order-received 頁輸出；
- * 若缺失則建立並附到頁面主內容，避免 SDK 渲染無處可去。
+ * PAYUNi SDK 硬編碼這些 id（不可自訂）；頁面（佈景 / 客製）已自行輸出時沿用，不重複建立。
  *
- * @param data PAYUNi UNi Embed order-received 資料（含 container_ids）
- * @return 承載三容器的外層 wrapper（供按鈕掛載定位）
+ * @param data  PAYUNi UNi Embed order-received 資料（含 container_ids）
+ * @param panel 付款區
  */
-const ensureContainers = (data: IPayuniUniData): HTMLElement => {
-	const existingWrapper = document.getElementById(WRAPPER_ID)
-	if (existingWrapper) {
-		return existingWrapper
-	}
-
-	const wrapper = document.createElement('div')
-	wrapper.id = WRAPPER_ID
+const ensureContainers = (
+	data: IPayuniUniData,
+	panel: EmbeddedPaymentPanel
+): void => {
+	const wrapper = panel.container(WRAPPER_ID)
 
 	const fields: { id: string; label: string }[] = [
 		{ id: data.container_ids.card_no, label: '信用卡號碼' },
@@ -87,59 +84,17 @@ const ensureContainers = (data: IPayuniUniData): HTMLElement => {
 		field.appendChild(box)
 		wrapper.appendChild(field)
 	})
-
-	const host =
-		document.querySelector('.woocommerce-order') ||
-		document.querySelector('.entry-content') ||
-		document.body
-	host.appendChild(wrapper)
-	return wrapper
-}
-
-/**
- * 在容器下方建立「確認付款」按鈕，點擊觸發 getTradeResult → create-payment
- *
- * @param wrapper 容器外層 wrapper
- * @param onClick 點擊處理（取綁定結果並送後端）
- * @return 按鈕元素（供 disable / loading 控制）
- */
-const renderSubmitButton = (
-	wrapper: HTMLElement,
-	onClick: (button: HTMLButtonElement) => void
-): HTMLButtonElement => {
-	const existing = document.getElementById(SUBMIT_BUTTON_ID)
-	if (existing instanceof HTMLButtonElement) {
-		return existing
-	}
-	const button = document.createElement('button')
-	button.id = SUBMIT_BUTTON_ID
-	button.type = 'button'
-	button.className = 'el-button el-button--primary'
-	button.style.marginTop = '16px'
-	button.textContent = '確認付款'
-	button.addEventListener('click', () => onClick(button))
-	wrapper.insertAdjacentElement('afterend', button)
-	return button
-}
-
-/** 切換按鈕 loading / disabled 狀態 */
-const setButtonLoading = (
-	button: HTMLButtonElement,
-	loading: boolean
-): void => {
-	button.disabled = loading
-	button.textContent = loading ? '處理中…' : '確認付款'
 }
 
 /**
  * 取得綁定結果後 POST create-payment，依回應導向 3D 或顯示結果
  *
- * @param data   PAYUNi UNi Embed order-received 資料（含 create_payment_url / order_id / order_key）
- * @param button 確認付款按鈕（控制 loading）
+ * @param data  PAYUNi UNi Embed order-received 資料（含 create_payment_url / order_id / order_key）
+ * @param panel 付款區
  */
 const submitPayment = async (
 	data: IPayuniUniData,
-	button: HTMLButtonElement
+	panel: EmbeddedPaymentPanel
 ): Promise<void> => {
 	try {
 		const resp = await fetch(data.create_payment_url, {
@@ -158,7 +113,7 @@ const submitPayment = async (
 
 		if (!resp.ok || result.code !== 'success') {
 			ElMessage.error(result.message || '建立付款失敗，請稍後再試或聯繫商家')
-			setButtonLoading(button, false)
+			panel.setLoading(false)
 			return
 		}
 
@@ -172,13 +127,12 @@ const submitPayment = async (
 			return
 		}
 
-		// 非 3D：授權已建立，最終結果由 NotifyURL 幕後通知，提示顧客即可
-		ElMessage.success(result.message || '付款建立成功，正在確認結果…')
-		setButtonLoading(button, false)
+		// 非 3D：授權已建立，最終結果由 NotifyURL 幕後通知；換成固定文字，避免顧客再送一次
+		panel.showSent()
 	} catch (err) {
 		// 不外洩內部細節（後端已寫 order note / log）
 		ElMessage.error('建立付款時發生錯誤，請稍後再試')
-		setButtonLoading(button, false)
+		panel.setLoading(false)
 		console.error('PAYUNi UNi Embed create-payment 失敗', err)
 	}
 }
@@ -189,18 +143,20 @@ const submitPayment = async (
  * @param data PAYUNi UNi Embed order-received 資料
  */
 const startPayuniUniEmbed = async (data: IPayuniUniData): Promise<void> => {
-	const wrapper = ensureContainers(data)
+	const panel = new EmbeddedPaymentPanel(data.panel)
+	ensureContainers(data, panel)
 
 	try {
 		await loadScript(data.sdk_url)
 	} catch (err) {
-		ElMessage.error('PAYUNi 付款元件載入失敗，請重新整理頁面')
+		panel.showLoadError()
 		console.error('PAYUNi UNi Embed SDK 載入失敗', err)
 		return
 	}
 
 	if (!window.UniPayment) {
-		ElMessage.error('PAYUNi 付款元件載入後 window.UniPayment 不存在')
+		panel.showLoadError()
+		console.error('PAYUNi SDK 載入後 window.UniPayment 不存在')
 		return
 	}
 
@@ -224,7 +180,7 @@ const startPayuniUniEmbed = async (data: IPayuniUniData): Promise<void> => {
 			},
 		})
 	} catch (err) {
-		ElMessage.error('PAYUNi 付款元件初始化失敗')
+		panel.showLoadError()
 		console.error('UniPayment.createSession 失敗', err)
 		return
 	}
@@ -244,35 +200,33 @@ const startPayuniUniEmbed = async (data: IPayuniUniData): Promise<void> => {
 		await sdk.start()
 	} catch (err) {
 		// Code 1007=來源驗證失敗、1008/1009=連線超時、IFTRADE04001=token 逾期
-		ElMessage.error('PAYUNi 付款元件載入失敗，請重新整理頁面再試')
+		panel.showLoadError()
 		console.error('UniPayment.start 失敗', err)
 		return
 	}
 
 	// 渲染成功後才提供「確認付款」按鈕
-	const button = renderSubmitButton(wrapper, (btn) => {
+	panel.showSubmit(SUBMIT_BUTTON_ID, () => {
 		// 三欄位皆通過才送出（SDK iframe 內驗證；此為前端 UX 防呆）
 		if (!fieldStatus.CardNo || !fieldStatus.CardExp || !fieldStatus.CardCvc) {
 			ElMessage.warning('請完整且正確填寫信用卡資訊')
 			return
 		}
 
-		setButtonLoading(btn, true)
+		panel.setLoading(true)
 
 		// V3：getTradeResult 僅取得卡號綁定 TOKEN 結果（不授權）；授權由後端 merchant_trade 完成
 		sdk
 			.getTradeResult()
 			.then(() => {
-				void submitPayment(data, btn)
+				void submitPayment(data, panel)
 			})
 			.catch((err: unknown) => {
 				ElMessage.error('信用卡資訊綁定失敗，請確認卡片資訊後再試')
-				setButtonLoading(btn, false)
+				panel.setLoading(false)
 				console.error('UniPayment.getTradeResult 失敗', err)
 			})
 	})
-
-	setButtonLoading(button, false)
 }
 
 /**

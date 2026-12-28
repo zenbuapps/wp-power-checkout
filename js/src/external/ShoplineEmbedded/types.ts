@@ -4,6 +4,8 @@
  * SDK 型別官方未提供，依 .claude/skills/shopline-payments-v1/references/embedded-sdk.md 欄位自行宣告。
  */
 
+import { IEmbeddedPaymentTexts } from '@/external/EmbeddedPayment/index'
+
 /**
  * order-received 頁 localize 資料（EmbeddedGateway::before_order_received → power_checkout_slp_embedded_data）
  *
@@ -26,6 +28,9 @@ export interface IShoplineEmbeddedData {
 
 	/** 'yes'：最近一次查詢交易仍處理中，不渲染收銀台（避免重複扣款） */
 	awaiting_confirmation: 'yes' | 'no'
+
+	/** 付款區文字（EmbeddedPaymentPanel::get_texts） */
+	panel: IEmbeddedPaymentTexts
 }
 
 /** dispatch init 回應的 SDK 初始化參數（金額由後端計算） */
