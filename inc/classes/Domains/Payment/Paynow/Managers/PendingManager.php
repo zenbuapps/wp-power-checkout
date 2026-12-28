@@ -28,6 +28,12 @@ final class PendingManager {
 	/** @var int 送出後多久內，查到「還沒付款」可能只是 PayNow 還沒收到（秒） */
 	private const SETTLE_SECONDS = 30;
 
+	/** @var string 元件回報失敗後的查詢間隔（transient 前綴，後接訂單 ID） */
+	private const REJECTED_THROTTLE_PREFIX = 'pc_paynow_rejected_check_';
+
+	/** @var int 同一張訂單的元件回報失敗，多久才向 PayNow 查一次（秒） */
+	private const REJECTED_THROTTLE_SEC = 10;
+
 	/**
 	 * 目前的付款意圖已送出（或不確定有沒有送出）：開始等待結果，第一次記錄時排入背景查詢
 	 *
@@ -49,6 +55,36 @@ final class PendingManager {
 	public static function submit( \WC_Order $order ): void {
 		PendingPaymentWindow::restart( $order, PaynowGateway::ID, ( new PaynowMetaKeys( $order ) )->get_payment_intent_id() );
 		PendingPaymentReconcileJob::schedule( $order );
+	}
+
+	/**
+	 * 元件回報付款失敗（前端通知，不可直接相信）：向 PayNow 確認，間隔內重複回報不再查詢
+	 *
+	 * 沒有查詢時一律維持原本的等待，結果由背景查詢、完成頁或付款通知決定。
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @return void
+	 */
+	public static function check_rejected( \WC_Order $order ): void {
+		if ( [] === PendingPaymentWindow::get_unresolved( $order, PaynowGateway::ID ) ) {
+			return;
+		}
+		// 鎖內判斷：同時送來的多個請求也只有一個會查詢
+		$is_allowed = OrderLock::run(
+			$order,
+			OrderLock::PAYMENT,
+			static function () use ( $order ): bool {
+				$key = self::REJECTED_THROTTLE_PREFIX . $order->get_id();
+				if ( false !== \get_transient( $key ) ) {
+					return false;
+				}
+				\set_transient( $key, 1, self::REJECTED_THROTTLE_SEC );
+				return true;
+			}
+		);
+		if ( $is_allowed ) {
+			self::reconcile( $order );
+		}
 	}
 
 	/**

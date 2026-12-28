@@ -7,6 +7,7 @@ namespace J7\PowerCheckout\Domains\Payment\Paynow\Http;
 use J7\PowerCheckout\Domains\Payment\Paynow\Managers\PendingManager;
 use J7\PowerCheckout\Domains\Payment\Paynow\Services\PaynowGateway;
 use J7\PowerCheckout\Domains\Payment\Paynow\Shared\Helpers\PaynowMetaKeys;
+use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentWindow;
 use J7\PowerCheckout\Plugin;
 use J7\WpUtils\Classes\ApiBase;
 use J7\WpUtils\Traits\SingletonTrait;
@@ -44,6 +45,8 @@ final class PaynowSubmittedApi extends ApiBase {
 	/**
 	 * { order_id, order_key, rejected }；rejected=yes 表示元件回報明確失敗，由後端向 PayNow 確認
 	 *
+	 * 成功時回傳 data.confirming：這筆付款是否仍在確認中（不是付款結果）
+	 *
 	 * @param \WP_REST_Request $request 請求
 	 * @return \WP_REST_Response
 	 */
@@ -60,14 +63,14 @@ final class PaynowSubmittedApi extends ApiBase {
 
 		try {
 			if ( 'yes' === $request->get_param( 'rejected' ) ) {
-				PendingManager::reconcile( $order );
+				PendingManager::check_rejected( $order );
 			} else {
 				PendingManager::submit( $order );
 			}
 		} catch ( \Throwable $e ) {
 			Plugin::logger( "PayNow 記錄已送出的付款失敗 #{$order->get_id()}", 'error', [ 'error' => $e->getMessage() ] );
 		}
-		return self::response( 'success', 200 );
+		return self::response( 'success', 200, [ 'confirming' => PendingPaymentWindow::is_waiting( $order, PaynowGateway::ID ) ] );
 	}
 
 	/** @return string 端點網址（給前端） */
@@ -76,16 +79,17 @@ final class PaynowSubmittedApi extends ApiBase {
 	}
 
 	/**
-	 * @param string $code   success｜error
-	 * @param int    $status HTTP 狀態碼
+	 * @param string                   $code   success｜error
+	 * @param int                      $status HTTP 狀態碼
+	 * @param array<string, bool>|null $data   回傳資料
 	 * @return \WP_REST_Response
 	 */
-	private static function response( string $code, int $status ): \WP_REST_Response {
+	private static function response( string $code, int $status, ?array $data = null ): \WP_REST_Response {
 		return new \WP_REST_Response(
 			[
 				'code'    => $code,
 				'message' => '',
-				'data'    => null,
+				'data'    => $data,
 			],
 			$status
 		);
