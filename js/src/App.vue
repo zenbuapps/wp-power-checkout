@@ -140,7 +140,8 @@ watch(
 		border-bottom-color: var(--el-color-primary);
 	}
 
-	:deep(.el-form-item) {
+	/* #187：排除 .tw-hidden，否則會蓋過 display: none，正式站在窄寬會冒出開發人員專用的「啟用測試模式」 */
+	:deep(.el-form-item:not(.tw-hidden)) {
 		display: block;
 	}
 

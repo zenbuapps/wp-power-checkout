@@ -521,7 +521,8 @@ final class EcpayLogisticsProvider extends BaseService implements ILogisticsProv
 	 *
 	 * 前置驗證：provider 啟用 → 訂單存在 → 已成立正向物流單（有 _pc_logistics_ref）→
 	 * ServerReplyURL 公開可訪問。依原物流子類型分派四個逆物流端點：
-	 *   FAMI→ReturnCVS、UNIMART→ReturnUniMartCVS、HILIFE→ReturnHilifeCVS、HOME→ReturnHome。
+	 *   FAMI→ReturnCVS、UNIMART→ReturnUniMartCVS、HILIFE→ReturnHilifeCVS、HOME / TCAT（黑貓）→ReturnHome。
+	 * 綠界選店頁會把宅配回存成 TCAT 或 POST；中華郵政、超商店到店等綠界不提供逆物流的子類型直接說明原因，不送出。
 	 * 成功後寫入逆物流單號 _pc_logistics_return_ref 並記 order note；逆物流貨態沿用既有 status-callback。
 	 * 已有退貨單時直接回傳既有單號（idempotent=true），不呼叫綠界；防重複規則見 ReturnOrderManager。
 	 *
@@ -564,7 +565,8 @@ final class EcpayLogisticsProvider extends BaseService implements ILogisticsProv
 
 		// 依原物流子類型分派退貨端點
 		$sub_type = $meta->get_sub_type() ?: LogisticsSubType::FAMI->value;
-		$total    = (int) \round( (float) $order->get_total() );
+		$this->assert_returnable_sub_type( $sub_type );
+		$total = (int) \round( (float) $order->get_total() );
 
 		$params = $this->build_return_params( $order, $ref, $sub_type, $total, $settings );
 
@@ -631,7 +633,7 @@ final class EcpayLogisticsProvider extends BaseService implements ILogisticsProv
 			'ServerReplyURL' => $settings->server_reply_url,
 		];
 
-		if (LogisticsSubType::HOME->value === $sub_type) {
+		if (LogisticsSubType::is_returnable_home( $sub_type )) {
 			// 宅配退貨：Temperature / Distance / Specification
 			$data['Temperature'] = $this->get_temperature( $order, $sub_type ) ?: LogisticsTemperature::NORMAL->value;
 			// Distance 由綠界依寄收件地址自動驗證修正，預設同縣市 '00'
@@ -649,6 +651,40 @@ final class EcpayLogisticsProvider extends BaseService implements ILogisticsProv
 		}
 
 		return \J7\PowerCheckout\Domains\Logistics\Ecpay\DTOs\CreateReturnParams::parse( $data );
+	}
+
+	/**
+	 * 確認綠界有提供這個子類型的逆物流
+	 *
+	 * 逆物流端點只有全家 / 7-11 / 萊爾富（B2C）與宅配（黑貓），宅配文件註明「中華郵政不提供逆物流服務」。
+	 *
+	 * @see https://developers.ecpay.com.tw/10161
+	 * @param string $sub_type 物流子類型
+	 *
+	 * @return void
+	 * @throws \Exception 綠界不提供逆物流的子類型
+	 */
+	private function assert_returnable_sub_type( string $sub_type ): void {
+		$cvs = [ LogisticsSubType::FAMI->value, LogisticsSubType::UNIMART->value, LogisticsSubType::HILIFE->value ];
+		if (\in_array( $sub_type, $cvs, true ) || LogisticsSubType::is_returnable_home( $sub_type )) {
+			return;
+		}
+
+		if ('POST' === $sub_type) {
+			throw new \Exception( \__( '這筆訂單用中華郵政寄送，綠界不提供中華郵政的退貨服務，沒有建立退貨單。請和客人另外約定寄回方式', 'power_checkout' ) );
+		}
+
+		if (\str_ends_with( $sub_type, 'C2C' )) {
+			throw new \Exception( \__( '這筆訂單用超商店到店（C2C）寄送，綠界只提供大宗寄倉（B2C）的超商退貨，沒有建立退貨單。請和客人另外約定寄回方式', 'power_checkout' ) );
+		}
+
+		throw new \Exception(
+			\sprintf(
+				/* translators: %s: logistics sub type */
+				\__( '綠界沒有提供這種物流的退貨服務（%s），沒有建立退貨單。請和客人另外約定寄回方式', 'power_checkout' ),
+				$sub_type
+			)
+		);
 	}
 
 	/**
@@ -694,7 +730,7 @@ final class EcpayLogisticsProvider extends BaseService implements ILogisticsProv
 	 * @param \J7\PowerCheckout\Domains\Logistics\Ecpay\DTOs\CreateReturnParams $params   退貨參數
 	 *
 	 * @return array<string, mixed> 解密後 Data
-	 * @throws \Exception 不支援的子類型 / 傳輸層 / 業務層失敗
+	 * @throws \Exception 傳輸層 / 業務層失敗
 	 */
 	private function dispatch_return(
 		\WC_Order $order,
@@ -707,14 +743,8 @@ final class EcpayLogisticsProvider extends BaseService implements ILogisticsProv
 			LogisticsSubType::FAMI->value    => $client->return_cvs( $params ),
 			LogisticsSubType::UNIMART->value => $client->return_unimart_cvs( $params ),
 			LogisticsSubType::HILIFE->value  => $client->return_hilife_cvs( $params ),
-			LogisticsSubType::HOME->value    => $client->return_home( $params ),
-			default                          => throw new \Exception(
-				\sprintf(
-					/* translators: %s: logistics sub type */
-					\__( '不支援的退貨物流子類型：%s', 'power_checkout' ),
-					$sub_type
-				)
-			),
+			// 其餘子類型已由 assert_returnable_sub_type() 擋下，只剩宅配
+			default                          => $client->return_home( $params ),
 		};
 	}
 
@@ -808,14 +838,14 @@ final class EcpayLogisticsProvider extends BaseService implements ILogisticsProv
 	}
 
 	/**
-	 * 取得宅配溫層（僅 HOME 宅配；由 order meta _pc_logistics_temperature 讀取）
+	 * 取得宅配溫層（僅黑貓宅配 HOME / TCAT；由 order meta _pc_logistics_temperature 讀取）
 	 *
 	 * @param \WC_Order $order    訂單
 	 * @param string    $sub_type 物流子類型
 	 * @return string 溫層碼（非宅配回空字串）
 	 */
 	private function get_temperature( \WC_Order $order, string $sub_type ): string {
-		if (LogisticsSubType::HOME->value !== $sub_type) {
+		if (!LogisticsSubType::is_returnable_home( $sub_type )) {
 			return '';
 		}
 		return (string) ( $order->get_meta( '_pc_logistics_temperature' ) ?: '' );

@@ -10,7 +10,8 @@
   #   FAMI    → /Express/v2/ReturnCVS         （全家逆物流）
   #   UNIMART → /Express/v2/ReturnUniMartCVS  （統一超商逆物流）
   #   HILIFE  → /Express/v2/ReturnHilifeCVS   （萊爾富逆物流）
-  #   HOME    → /Express/v2/ReturnHome        （宅配逆物流，黑貓 TCAT）
+  #   HOME    → /Express/v2/ReturnHome        （宅配逆物流，黑貓；選店後 sub_type 會存成 TCAT）
+  #   POST（中華郵政）/ *C2C（店到店）→ 綠界不提供逆物流，直接說明原因，不送出
   # 超商退貨 Data：MerchantID / LogisticsID / GoodsAmount(1~20000) / ServiceType="4"（退貨不付款）/
   #   SenderName / [SenderPhone] / ServerReplyURL。
   # 宅配退貨 Data：MerchantID / LogisticsID / GoodsAmount / Temperature(0001/0002/0003) /

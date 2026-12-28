@@ -719,7 +719,9 @@ C2C only: `cancel_shipment()` (C2C cancel), `_pc_logistics_cvs_payment_no` / `_p
 | FAMI | `/Express/v2/ReturnCVS` | `ServiceType="4"`, `SenderName`, `[SenderPhone]` |
 | UNIMART | `/Express/v2/ReturnUniMartCVS` | `ServiceType="4"`, `SenderName`, `[SenderPhone]` |
 | HILIFE | `/Express/v2/ReturnHilifeCVS` | `ServiceType="4"`, `SenderName`, `[SenderPhone]` |
-| HOME | `/Express/v2/ReturnHome` | `Temperature`, `Distance`, `Specification` |
+| HOME / `TCAT` | `/Express/v2/ReturnHome` | `Temperature`, `Distance`, `Specification` |
+
+The ECPay selection page writes the real carrier back into `_pc_logistics_sub_type`, so home delivery orders are stored as `TCAT` (黑貓) or `POST` (中華郵政), not `HOME` (`LogisticsSubType::is_returnable_home()`). ECPay has no return service for `POST` (docs 10161) nor for C2C store-to-store: `create_return()` answers 400 with the reason, sends nothing and leaves no record.
 
 All carry `LogisticsID` (original), `GoodsAmount`, `ServerReplyURL` (→ status-callback, plus signed `pc_ret` / `pc_rt` query args identifying order + return record; omitted when the URL would exceed ECPay's 200 characters). REST: `POST /logistics/{id}/return`.
 
