@@ -507,6 +507,21 @@ form.checkout.pc-tc-form.pc-tc-form--block {
 	border-top-color: var(--pc-tc-fg);
 }
 
+/* 最後一張的下框線與下內距：Storefront 以 `#payment .payment_methods li:last-child:not(.woocommerce-notice)` 拿掉，
+   同樣要提高權重；只處理最後一張付款卡片，沒有付款方式時的提示（li.woocommerce-notice）不動 */
+.pc-tc-layout:not(#pc-tc-scope) #payment ul.payment_methods > li.wc_payment_method:last-child {
+	padding-bottom: 14px;
+	border-bottom: 1px solid var(--pc-tc-line);
+}
+
+.pc-tc-layout:not(#pc-tc-scope) #payment ul.payment_methods > li.wc_payment_method:last-child:hover {
+	border-bottom-color: var(--pc-tc-input-border);
+}
+
+.pc-tc-layout:not(#pc-tc-scope) #payment ul.payment_methods > li.wc_payment_method:last-child:has(> input[type="radio"]:checked) {
+	border-bottom-color: var(--pc-tc-fg);
+}
+
 .pc-tc-layout #payment ul.payment_methods > li > label {
 	position: relative;
 	display: flex;

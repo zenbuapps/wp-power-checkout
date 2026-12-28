@@ -68,3 +68,25 @@ test('#189 付款卡片上框線的三種狀態都帶 :not(#pc-tc-scope) 提高�
 		)
 	}
 })
+
+test('最後一張付款卡片的下框線與下內距蓋得過 Storefront，且不影響沒有付款方式的提示', () => {
+	const css = read('inc/assets/css/classic-two-column.css')
+	const card =
+		'.pc-tc-layout:not(#pc-tc-scope) #payment ul.payment_methods > li.wc_payment_method:last-child'
+
+	assert.equal(
+		findDecls(css, 'border-bottom', (selector) => selector === card)[0]?.value,
+		'1px solid var(--pc-tc-line)'
+	)
+	assert.equal(
+		findDecls(css, 'padding-bottom', (selector) => selector === card)[0]?.value,
+		'14px'
+	)
+	for (const state of [':hover', ':has(> input[type="radio"]:checked)']) {
+		assert.equal(
+			findDecls(css, 'border-bottom-color', (s) => s === card + state).length,
+			1,
+			state
+		)
+	}
+})
