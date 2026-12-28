@@ -172,14 +172,14 @@ final class PaynowCallback extends ApiBase {
 	}
 
 	/**
-	 * 鎖內依最新訂單內容處理通知
+	 * 鎖內依最新訂單內容處理通知（背景查詢查到已付款時也走這裡）
 	 *
 	 * @param \WC_Order            $order             訂單
 	 * @param array<string, mixed> $payload           驗簽後的通知內容
 	 * @param string               $payment_intent_id 付款意圖 ID
 	 * @return void
 	 */
-	private static function apply( \WC_Order $order, array $payload, string $payment_intent_id ): void {
+	public static function apply( \WC_Order $order, array $payload, string $payment_intent_id ): void {
 		// 已付款的訂單又有另一筆 PayNow 收到款項（例：改刷卡後又繳了先前的代碼、已改用別家付款）：留備註請商家確認是否要退
 		$meta_keys  = new PaynowMetaKeys( $order );
 		$is_settled = $payment_intent_id === ( $meta_keys->get_payment_detail()['PaymentIntentId'] ?? '' );

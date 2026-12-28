@@ -41,6 +41,9 @@ export interface IPaynowData {
 	/** 訂單 order_key（WC 原生擁有權憑證，組 order-received URL 用） */
 	order_key: string
 
+	/** 按下付款時通知後端的網址：後端才會在沒收到付款通知時主動查詢 */
+	submitted_url?: string
+
 	/** 已送出付款、等待 PayNow 通知結果（'yes' 時付款元件不能再載入，只顯示「付款確認中」） */
 	awaiting_confirmation?: 'yes' | 'no'
 

@@ -394,6 +394,7 @@ Frontend access: always use `utils/env.ts`, never read `window` directly.
 | `power-checkout/payuni` | POST/GET | `/uni-embed/return` | ReturnURL (browser): `order_id` + `key` (order_key `hash_equals`); always 303 — order-received, or home page when the key does not match |
 | `power-checkout/payuni` | POST | `/uni-embed/notify` | AES-256-GCM + HashInfo SHA256 (verified inside; always HTTP 200) |
 | `power-checkout/paynow` | POST | `/notify` | HMAC-SHA256 raw body (`X-Payment-Center-Hmac-Sha256`, verified inside; always HTTP 200) |
+| `power-checkout/paynow` | POST | `/submitted` | `order_id` + `order_key` (`hash_equals`); records that the customer clicked pay, never a payment result |
 | `power-checkout/paynow` | POST | `/logistics/selection-callback` | returnUrl carries `orderid` + `cid`=order_key; both required + `hash_equals` (anti-IDOR) |
 | `power-checkout/paynow` | POST | `/logistics/status-callback` | open; push untrusted → server-side Get_Order_Info query is source of truth (10s throttle; always HTTP 200) |
 | `power-checkout/tcat-pay` | POST | `/apn` | checksum (no secret → trigger only) + platform query confirms; plain-text `OK` (200) / `RETRY` (503 → platform resends in 15 min) |
@@ -532,6 +533,15 @@ ECPay callbacks use `permission_callback: __return_true`; auth is verified insid
 Each step writes an order note with the sent amount; the query-result note is written outside the DB transaction. Mock fixture filter `power_checkout_ecpay_mock_credit_detail` (API_MODE=mock). `SmartRefundMode` / `SmartRefundStateDTO` (`Payment/Shared`) are shared with UNi Embed. Known limits: ECPay auto-captures daily ~20:15–20:30 (avoid DoAction then); UnionPay「要關帳」cannot `E`. [GAP: AIO DoAction is prod-only in code; stage DoAction / credit detail are mock-tested only]
 
 ---
+
+## Embedded Payment Background Query (ECPay ECPG + PayNow)
+
+`Payment/Shared/Services/PendingPaymentReconcileJob` (AS hook `pc_pending_payment_reconcile`, group `power_checkout`, args `{order_id}`, one action per order covering both gateways, registered unconditionally, never-throw): when a payment notice never arrives, queries the platform for numbers that are still unresolved in `PendingPaymentWindow` (sent / released, max 3 each).
+
+- Scheduled only when a payment is newly sent (`EcpgFrontendApi` before CreatePayment, PayNow submitted ping / first time a query shows it was sent), so an update never queries old orders. About 10 / 20 / 40 / 80 min, then 3 / 9 / 21 h after sending (7 rounds; the next round is scheduled **before** querying); stops as soon as nothing is unresolved. Filter `power_checkout_pending_payment_reconcile_delay` `( int $delay, int $order_id, int $round )`, floor 60
+- ECPay `Cashier/QueryTrade` (https://developers.ecpay.com.tw/9083.md): `TradeStatus` 1 = paid; 0 = not paid **or the bank has not answered yet**, never treated as failed; 0 with an ATM / CVS / barcode type = code issued → stop. PayNow `GET /payment-intents/:id`: `success` = paid, `draft` / `canceled` = failed → stop, `pending_review` with a code → stop, others keep waiting
+- Paid → same rules as the notice, inside `OrderLock::PAYMENT` (`EcpgCallback::apply()` / `PaynowCallback::apply()`), skipped when the notice settled it during the query. ECPay order cancelled / changed by the merchant / not TWD → one note with amount and trade number, detail stored for a refund, status unchanged; a later ECPay notice of that same payment does not revive the cancelled order
+- Query failure, another trade's answer or an unknown status changes nothing and never releases the block; still unclear after the last round → one note asking the merchant to check the back office
 
 ## Payment Reminder Email (issue #149)
 
@@ -675,6 +685,8 @@ Encryption: same **AES-256-GCM** as UPP (`PayuniCrypto` shared, no third copy); 
 5b. **A resend never changes a status the merchant set**: a payment that was already settled (payment detail of the same intent + `date_paid`) is ignored whatever the order status is now (on-hold / pending / custom). Payment detail without `date_paid` = settling was interrupted → the resend finishes it; an on-hold order that never collected money is still settled by its first notice
 6. All NotifyURL paths (including `\Throwable`) always return HTTP 200
 7. **Changing to another gateway** (`PaynowGateway::get_pending_message()` on filter `power_checkout_pending_payment_message`, blocked by `Payment/Shared/Services/PendingPaymentGuard`): the SDK submits straight to PayNow, so the intent is queried every time. `draft` / `canceled` / code issued but unpaid → allowed; `success` → settled; anything else or a query failure → blocked for at most 30 minutes (`PendingPaymentWindow`, starts when first seen) or until the merchant uses the order action `pc_pending_payment_release`. PayNow has no API to cancel an intent: an old tab can still pay after the switch → the webhook settles an unpaid order and puts the payment method back, or adds one「疑似重複付款」note when the order is already paid. **Paid but wrong amount** → `PendingPaymentWindow::hold()`: payment detail / method / number recorded, order `on-hold` with one note (no time limit, nothing can be paid until the merchant acts); the same payment arriving again changes nothing, unless the merchant made the order total equal → settled. If the merchant sets the order back to pending, the customer may pay again. While on hold, another successful payment only adds「疑似重複付款」 (a held intent is not reused: paying again with PayNow creates a new one)
+
+8. **Submitted ping + background query**: the SDK submits straight to PayNow, so the front end calls `POST power-checkout/paynow/submitted` (`order_id` + `order_key`, `keepalive`, never awaited) when the customer clicks pay → `Managers/PendingManager::submit()` starts the wait and schedules `PendingPaymentReconcileJob`; `rejected=yes` only makes the server query PayNow (`draft` = failed → the wait ends, unless the customer submitted again meanwhile). The browser's word is never used as a payment result. Order-received: query failure / unknown status after a submit → still「付款確認中」
 
 **Refund result** (`Managers/RefundManager`, `DTOs/RefundResult`, `Shared/Helpers/PaynowErrorMessage`):
 
@@ -1140,6 +1152,7 @@ Existing TW display format (`DefaultSetting::modify_tw_address_formats`) stays a
 | `_pc_payuni_uni_credit_hash` | Buyer token (buyer credit card hash); **not** card number or CVC |
 | `_pc_payuni_uni_credit_life` | Buyer credit card expiry (MMYY format) |
 | `_pc_pending_payments` | Payments sent but not decided, per gateway-side number (`gateway`, `since`, `state` sent / released / retired / held); managed only by `PendingPaymentWindow`, blocks changing to another gateway. `held` = the platform confirmed the payment but the amount differs (order put on hold once, see `PendingPaymentWindow::hold()`) |
+| `_pc_pending_payment_reconcile_round` | Finished background query rounds of ECPG / PayNow (`PendingPaymentReconcileJob`) |
 | `_pc_paynow_trade_no` | MerTradeNo idempotency key (format `PCN{order_id}`); written by `before_process_payment`; auxiliary for reconciliation (not Webhook lookup key) |
 | `_pc_paynow_payment_intent_id` | PaymentIntentId (`pp_xxx`); written by `before_process_payment`; **primary key for Webhook order lookup** (`get_order_by_payment_intent_id`) |
 | `_pc_paynow_payment_intent_history` | PayNow: replaced PaymentIntentIds (multi-row); webhook lookup fallback so an earlier ATM / CVS code still settles |
@@ -1239,6 +1252,7 @@ Existing TW display format (`DefaultSetting::modify_tw_address_formats`) stays a
 | `woocommerce_email_classes` | Register `PaymentReminderEmail` (`pc_payment_reminder`) |
 | `pc_tcat_pay_reconcile` (Action Scheduler action, group `power_checkout`) | `TcatPayReconcileJob::run( order_id )` — 黑貓PAY reconcile safety net for missed APNs; scheduled after append, re-scheduled per method back-off; never cancels |
 | `pc_payuni_uni_reconcile` (Action Scheduler action, group `power_checkout`) | `PayuniUniEmbed\Managers\ReconcileJob::run( order_id )` — queries unresolved attempts 5 / 15 / 35 / 65 / 125 / 305 min, then about 17 / 25 / 49 / 73 h after sending; filter `power_checkout_payuni_uni_reconcile_delay` `( int $delay, int $order_id, int $round )`, floor 60 |
+| `pc_pending_payment_reconcile` (Action Scheduler action, group `power_checkout`) | `PendingPaymentReconcileJob::run( order_id )` — queries unresolved ECPG / PayNow payments; see「Embedded Payment Background Query」 |
 | filter `power_checkout_pending_payment_message` | `( string $message, \WC_Order $order, string $chosen )` — a gateway reports that its previous payment is unresolved, `PendingPaymentGuard` blocks paying with another method |
 | filter `power_checkout_tcat_pay_reconcile_delay` | Reconcile delay seconds `( int $default, int $order_id, string $method, int $round )` (default credit 300→1800 back-off / CVS-ATM 14400); floor 60 |
 | filter `power_checkout_logistics_provider_ids` | Extend `LogisticsApiService::PROVIDER_IDS` (new providers / test doubles) |

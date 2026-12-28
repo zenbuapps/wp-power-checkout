@@ -60,6 +60,7 @@ final class ProviderRegister {
 		Shared\Services\PendingPaymentGuard::register_hooks();
 		\add_filter( Shared\Services\PendingPaymentGuard::FILTER, [ PayuniUniEmbed\Services\PayuniUniEmbedGateway::class, 'get_pending_message' ], 10, 3 );
 		PayuniUniEmbed\Managers\ReconcileJob::register_hooks();
+		Shared\Services\PendingPaymentReconcileJob::register_hooks(); // 綠界、PayNow 站內付沒收到付款通知時的背景查詢
 		PayuniUniEmbed\Services\BlocksCheckoutDefault::register_hooks();
 		PayuniUniEmbed\Http\PayuniUniEmbedReturn::register_hooks(); // 3D 驗證期間金流被停用，顧客仍要能回到商店
 
@@ -67,6 +68,7 @@ final class ProviderRegister {
 		// 理由：PayNow 為 server-to-server Webhook（source of truth），端點須恆常可達並 always 回 200
 		// （HMAC 驗簽 + provider 啟用判定在 callback 內完成）；block 整合由 GatewayUtils 守衛，未啟用時 no-op。
 		Paynow\Http\PaynowCallback::register_hooks();
+		Paynow\Http\PaynowFrontendApi::register_hooks();
 		// 上一筆 PayNow 付款結果未定時，擋下改用別家付款
 		Shared\Services\PendingPaymentWindow::register_hooks();
 		\add_filter( Shared\Services\PendingPaymentGuard::FILTER, [ Paynow\Services\PaynowGateway::class, 'get_pending_message' ], 10, 3 );
