@@ -755,6 +755,286 @@ class PaynowRefundListTest extends TestCase {
 
 	// endregion
 
+	// region 送出後的例外、送出前就有的退款、還沒送出就中斷
+
+	/**
+	 * 已經開始送出後，別的外掛在 HTTP hook 出錯：PayNow 可能已經退款
+	 *
+	 * @group security
+	 * @dataProvider provide_foreign_errors
+	 * @param string     $hook  出錯的時機
+	 * @param \Throwable $error 別的外掛丟出的錯誤
+	 */
+	public function test_送出後別的外掛出錯_當成結果未定並擋下再次退款( string $hook, \Throwable $error ): void {
+		$order = $this->create_order();
+		// 模擬平台走 pre_http_request，不會觸發回應 hook，所以在收到請求後自己丟出
+		$this->next = 'pre_http_request' === $hook ? [] : [
+			function ( float $amount ) use ( $error ): void {
+				\array_unshift( $this->platform, $this->dto( $amount, 'success' ) );
+				throw $error;
+			},
+		];
+		$throw      = static function () use ( $error ): never {
+			throw $error;
+		};
+		if ( 'pre_http_request' === $hook ) {
+			\add_filter( 'pre_http_request', $throw, 20 );
+		}
+		$this->refund( $order, 300.0 );
+		\remove_filter( 'pre_http_request', $throw, 20 );
+
+		$this->assert_refunded( $order, 300.0 );
+		$this->assertStringContainsString( '可能已經退款', $this->notes( $order ) );
+		$this->assertStringNotContainsString( '沒有送到 PayNow', $this->notes( $order ) );
+		$this->assertStringNotContainsString( '外掛內部訊息', $this->notes( $order ) );
+		$this->assertInstanceOf( \WP_Error::class, $this->refund( $order, 300.0 ) );
+		$this->assertCount( 1, $this->sent );
+
+		// 查詢後認得出已經退款，仍然只有一筆
+		$this->query( $order );
+		$refund = $this->fresh( $order )->get_refunds()[0];
+		$refund->read_meta_data( true );
+		$this->assertSame( RefundManager::SUCCESS, $refund->get_meta( RefundManager::STATE ) );
+		$this->assertCount( 1, $this->sent );
+	}
+
+	/** @return array<string, array{string, \Throwable}> */
+	public static function provide_foreign_errors(): array {
+		return [
+			'平台收到後 Error'            => [ 'response', new \Error( '外掛內部訊息' ) ],
+			'平台收到後 Exception'        => [ 'response', new \Exception( '外掛內部訊息' ) ],
+			'平台收到後 RuntimeException' => [ 'response', new \RuntimeException( '外掛內部訊息' ) ],
+			'平台收到後 TypeError'        => [ 'response', new \TypeError( '外掛內部訊息' ) ],
+			'其他 HTTP hook 出錯'        => [ 'pre_http_request', new \Error( '外掛內部訊息' ) ],
+		];
+	}
+
+	/** @group happy */
+	public function test_確定還沒送出的錯誤_移除紀錄且可以再退(): void {
+		$order      = $this->create_order();
+		$this->next = [ static fn(): \WP_Error => new \WP_Error( 'http_request_failed', 'cURL error 7: Failed to connect' ) ];
+		$this->refund( $order, 300.0 );
+		$this->assert_refunded( $order, 0.0 );
+		$this->assertStringContainsString( '沒有送到 PayNow', $this->notes( $order ) );
+
+		$count = \count( $this->sent );
+		$this->assertInstanceOf( \WC_Order_Refund::class, $this->refund( $order, 300.0 ) );
+		$this->assertCount( $count + 1, $this->sent );
+	}
+
+	/**
+	 * 剛在 PayNow 後台退過同金額，網站這次逾時而且平台沒收到
+	 *
+	 * @group security
+	 * @dataProvider provide_earlier_items
+	 * @param string $status   平台上那筆的狀態
+	 * @param int    $seconds  早於送出幾秒
+	 * @param string $reason   那筆的退款原因
+	 * @param string $timezone 建立時間的格式
+	 */
+	public function test_送出前就有的同金額退款_不當成這次的結果( string $status, int $seconds, string $reason, string $timezone = 'c' ): void {
+		$order      = $this->create_order();
+		$this->next = [ 'timeout-lost' ];
+		$this->refund( $order, 300.0 );
+		$this->platform = [
+			[
+				'reason'    => $reason,
+				'createdAt' => \gmdate( $timezone, \time() - $seconds ),
+			] + $this->dto( 300.0, $status ),
+		];
+
+		$note = $this->query( $order );
+		$this->assertStringContainsString( $this->platform[0]['uuid'], $note );
+		$this->assertStringNotContainsString( '手動退款', $note );
+		$this->assert_undecided( $order, $note, 300.0 );
+		$refund = $this->fresh( $order )->get_refunds()[0];
+		$refund->read_meta_data( true );
+		$this->assertSame( RefundManager::UNKNOWN, $refund->get_meta( RefundManager::STATE ) );
+		$this->assertSame( '', (string) $refund->get_meta( RefundManager::UUID ) );
+
+		// 之後這次的結果真的出現：認得出來，不受先前那筆影響
+		\array_unshift( $this->platform, $this->dto( 300.0, $status ) );
+		$this->query( $order );
+		$refund->read_meta_data( true );
+		$this->assertSame( $this->platform[0]['uuid'], $refund->get_meta( RefundManager::UUID ) );
+	}
+
+	/** @return array<string, array<int, mixed>> */
+	public static function provide_earlier_items(): array {
+		return [
+			'1 分鐘前成功'        => [ 'success', 60, '缺貨' ],
+			'1 分鐘前處理中'       => [ 'processing', 60, '缺貨' ],
+			'5 秒前成功、原因不同'    => [ 'success', 5, '後台退款' ],
+			'5 秒前成功、沒有原因'    => [ 'success', 5, '' ],
+			'沒有時區的時間（分不清先後）' => [ 'success', 5, '缺貨', 'Y-m-d\TH:i:s' ],
+		];
+	}
+
+	/**
+	 * @group happy
+	 * @dataProvider provide_clock_offsets
+	 * @param int    $offset 平台時間減去網站時間（秒）
+	 * @param string $zone   平台使用的時區
+	 */
+	public function test_兩邊時鐘差幾秒或時區不同_仍認得出這次的成功( int $offset, string $zone ): void {
+		$order      = $this->create_order();
+		$this->next = [ 'timeout-success' ];
+		$this->refund( $order, 1000.0 );
+		$date                           = new \DateTimeImmutable( '@' . ( \time() + $offset ) );
+		$this->platform[0]['createdAt'] = $date->setTimezone( new \DateTimeZone( $zone ) )->format( 'c' );
+		$this->query( $order );
+		$this->assertSame( 'refunded', $this->fresh( $order )->get_status() );
+		$this->assertCount( 1, $this->sent );
+	}
+
+	/** @return array<string, array{int, string}> */
+	public static function provide_clock_offsets(): array {
+		return [
+			'平台慢 5 秒'   => [ -5, 'UTC' ],
+			'平台快 5 秒'   => [ 5, 'UTC' ],
+			'台灣時區'      => [ 0, 'Asia/Taipei' ],
+			'台灣時區慢 5 秒' => [ -5, 'Asia/Taipei' ],
+		];
+	}
+
+	/**
+	 * 主機在 process_refund 讀清單時中斷：WooCommerce 已存下退款，但還沒送出
+	 *
+	 * @param \WC_Order $order  訂單
+	 * @param float     $amount 金額
+	 * @param int       $ago    幾秒前
+	 * @return \WC_Order_Refund 留下的紀錄
+	 */
+	private function interrupt( \WC_Order $order, float $amount, int $ago ): \WC_Order_Refund {
+		$dying                      = new class() extends \WC_Payment_Gateway {
+			/** @var string */
+			public $id = PaynowGateway::ID;
+
+			/** @var array<string> */
+			public $supports = [ 'refunds' ];
+
+			/** 行程在這裡中斷 */
+			public function process_refund( $order_id, $amount = null, $reason = '' ) {
+				throw new \Error( '行程中斷' );
+			}
+		};
+		$gateways                   = \WC()->payment_gateways();
+		$original                   = $gateways->payment_gateways;
+		$gateways->payment_gateways = [ $dying ];
+		try {
+			$this->refund( $order, $amount );
+			$this->fail( '應該中斷' );
+		} catch ( \Error $e ) {
+			$this->assertSame( '行程中斷', $e->getMessage() );
+		} finally {
+			$gateways->payment_gateways = $original;
+		}
+		$refund = $this->fresh( $order )->get_refunds()[0];
+		$refund->read_meta_data( true );
+		$this->assertSame( '', (string) $refund->get_meta( RefundManager::STATE ) );
+		if ( $ago > 0 ) {
+			$refund->update_meta_data( '_pc_paynow_refund_requested_at', (string) ( \time() - $ago ) );
+			$refund->save_meta_data();
+		}
+		return $refund;
+	}
+
+	/** @group happy */
+	public function test_還沒送出就中斷_查詢說明沒有退款與處理方式(): void {
+		$order  = $this->create_order();
+		$refund = $this->interrupt( $order, 1000.0, 600 );
+
+		$note = $this->query( $order );
+		$this->assertStringContainsString( "#{$refund->get_id()}", $note );
+		$this->assertStringContainsString( '還沒送到 PayNow', $note );
+		$this->assertStringContainsString( '刪除', $note );
+		$this->assertSame( [], $this->sent );
+		// 再查一次說明一樣
+		$this->assertStringContainsString( '還沒送到 PayNow', $this->query( $order ) );
+
+		// 照說明刪除後可以重新退款，只送一次
+		$refund->delete( true );
+		$this->refund( $this->fresh( $order ), 1000.0 );
+		$this->assertCount( 1, $this->sent );
+		$this->assertSame( 'refunded', $this->fresh( $order )->get_status() );
+		$this->assertStringNotContainsString( '還沒送到 PayNow', $this->query( $order ) );
+	}
+
+	/** @group security */
+	public function test_已判定沒送出後原本的行程才醒來_不送出並移除紀錄(): void {
+		$order  = $this->create_order();
+		$refund = $this->interrupt( $order, 300.0, 600 );
+		$this->query( $order );
+		$refund->set_refunded_payment( true );
+		$refund->save();
+		( new PaynowGateway() )->process_gateway_refund( $order->get_id(), $refund->get_id() );
+		$this->assertSame( [], $this->sent );
+		$this->assert_refunded( $order, 0.0 );
+	}
+
+	/** @group security */
+	public function test_還在處理中的退款_不說沒有送出(): void {
+		$order = $this->create_order();
+		$this->interrupt( $order, 300.0, 0 );
+		$note = $this->query( $order );
+		$this->assertStringContainsString( '還在處理', $note );
+		$this->assertStringNotContainsString( '刪除', $note );
+	}
+
+	/** @group security */
+	public function test_紀錄被刪除後原本的行程才醒來_不送出(): void {
+		$order   = $this->create_order();
+		$refund  = $this->interrupt( $order, 300.0, 600 );
+		$manager = new RefundManager( $this->fresh( $order ), new PaynowRestClient( 'sk' ) );
+		$other   = \wc_get_order( $refund->get_id() );
+		\assert( $other instanceof \WC_Order_Refund );
+		$other->delete( true );
+		$manager->send(
+			$refund,
+			\J7\PowerCheckout\Domains\Payment\Paynow\DTOs\RefundParams::create(
+				[
+					'amount' => 300,
+					'reason' => '缺貨',
+				]
+			)
+		);
+		$this->assertSame( [], $this->sent );
+	}
+
+	/** @group security */
+	public function test_舊版經由金流退款但沒有紀錄結果_照結果不明說明(): void {
+		$order  = $this->create_order();
+		$refund = $this->interrupt( $order, 300.0, 600 );
+		$refund->delete_meta_data( '_pc_paynow_refund_requested_at' );
+		$refund->set_refunded_payment( true );
+		$refund->save();
+
+		$note = $this->query( $order );
+		$this->assertStringContainsString( "#{$refund->get_id()}", $note );
+		$this->assertStringContainsString( '無法確定', $note );
+		$this->assertStringNotContainsString( '還沒送到 PayNow', $note );
+		$this->assertStringNotContainsString( '再刪除', $note );
+		$this->assertStringNotContainsString( '可以重新退款', $note );
+		$this->assert_refunded( $order, 300.0 );
+	}
+
+	/** @group happy */
+	public function test_手動退款不受影響(): void {
+		$order  = $this->create_order();
+		$refund = \wc_create_refund(
+			[
+				'order_id' => $order->get_id(),
+				'amount'   => 300.0,
+			]
+		);
+		\assert( $refund instanceof \WC_Order_Refund );
+		$this->assertStringNotContainsString( "#{$refund->get_id()}", $this->query( $order ) );
+		$this->assertInstanceOf( \WC_Order_Refund::class, $this->refund( $order, 300.0 ) );
+		$this->assertCount( 1, $this->sent );
+	}
+
+	// endregion
+
 	// region 同金額、重複按、同時按
 
 	/** @group security */

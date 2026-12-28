@@ -263,12 +263,12 @@ final class PaynowRestClient {
 	 * @param non-empty-string $response_filter  回應 mock filter tag（class const，恆非空）
 	 * @param non-empty-string $exception_filter 例外 mock filter tag（class const，恆非空）
 	 * @return array<string, mixed>|null mock result（命中 filter）；未掛 filter 回 null
-	 * @throws \RuntimeException Exception filter 為 true，或 mock envelope 業務層失敗時
+	 * @throws PaynowApiException Exception filter 為 true，或 mock envelope 業務層失敗時
 	 */
 	private function resolve_mock( string $response_filter, string $exception_filter ): ?array {
 		// 1. 例外 mock（模擬連線層失敗）
 		if ( true === \apply_filters( $exception_filter, false ) ) {
-			throw new \RuntimeException( 'PayNow mock 連線失敗（測試）' );
+			throw new PaynowApiException( 'PayNow mock 連線失敗（測試）', never_sent: true );
 		}
 
 		// 2. 回應 mock（外層 envelope：{ status, type, message, result }）
@@ -279,7 +279,7 @@ final class PaynowRestClient {
 
 		// 3. 套用與 request() 一致的業務層守衛（type≠success 且 status≠200 → throw）
 		if ( 'success' !== ( $mock['type'] ?? '' ) && 200 !== (int) ( $mock['status'] ?? 0 ) ) {
-			throw new \RuntimeException( 'PayNow API 錯誤（mock）：' . (string) ( $mock['message'] ?? '' ) );
+			throw new PaynowApiException( 'PayNow API 錯誤（mock）：' . (string) ( $mock['message'] ?? '' ) );
 		}
 
 		$result = $mock['result'] ?? null;
@@ -299,8 +299,7 @@ final class PaynowRestClient {
 	 * @param string                    $path   端點路徑（含前導 /）
 	 * @param array<string, mixed>|null $body   請求 body（GET 時為 null）
 	 * @return array<string, mixed> 外層回應（含 result）
-	 * @throws PaynowApiException 連線失敗 / 非 JSON / type≠success
-	 * @throws \RuntimeException 請求參數無法編碼
+	 * @throws PaynowApiException 請求參數無法編碼 / 連線失敗 / 非 JSON / type≠success
 	 */
 	private function request( string $method, string $path, ?array $body = null ): array {
 		$args = [
@@ -316,7 +315,7 @@ final class PaynowRestClient {
 		if ( null !== $body ) {
 			$encoded = \wp_json_encode( $body );
 			if ( false === $encoded ) {
-				throw new \RuntimeException( 'PayNow 請求參數 JSON 編碼失敗' );
+				throw new PaynowApiException( 'PayNow 請求參數 JSON 編碼失敗', never_sent: true );
 			}
 			$args['headers']['Content-Type'] = 'application/json';
 			$args['body']                    = $encoded;
@@ -327,11 +326,13 @@ final class PaynowRestClient {
 
 		// 守衛 1：連線層失敗（WP_Error）
 		if ( \is_wp_error( $response ) ) {
-			$reason = $response->get_error_message();
+			$reason     = $response->get_error_message();
+			$never_sent = self::is_never_sent( $response );
 			throw new PaynowApiException(
 				'PayNow 連線失敗：' . PaynowErrorMessage::sanitize( $reason, $this->private_key ),
 				ErrorCode::NETWORK,
-				uncertain: ! self::is_never_sent( $response )
+				uncertain: ! $never_sent,
+				never_sent: $never_sent
 			);
 		}
 
