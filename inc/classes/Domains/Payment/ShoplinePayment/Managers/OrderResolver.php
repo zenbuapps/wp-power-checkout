@@ -10,7 +10,9 @@
  * 因此以建立 session 時存入的 _pc_identity 連結訂單。
  *
  * 資安：
- *  - 每條路徑都必須驗證 payment_method 屬於 SLP gateway 白名單（導轉式 / 嵌入式），不得誤配其他 gateway 的訂單。
+ *  - 訂單目前的 payment_method 必須屬於 SLP gateway 白名單（導轉式 / 嵌入式）。例外只有付款通知：
+ *    顧客付款後可能改選別的付款方式（區塊結帳切換選項時 WooCommerce 立刻改訂單），只要通知的付款識別碼、sessionId
+ *    或嘗試 reference 是我們自己寫在這張訂單上的，就仍屬於這張訂單。數字型 referenceOrderId 與退款通知不適用。
  *  - identity 命中結果額外做數字型 referenceOrderId 或 sessionId 一致性複驗。
  *  - 嵌入式每次嘗試唯一的 reference（{order_id}-{attempt}-{hex}，EmbeddedReference）只有在
  *    「確實存在於該訂單 reference 歷史 meta」時才判定屬於該訂單；不在歷史 / 指向別張訂單一律拒絕。
@@ -27,6 +29,7 @@ use J7\PowerCheckout\Domains\Payment\ShoplinePayment\DTOs\Trade\Payment\PaymentD
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Services\EmbeddedGateway;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Services\RedirectGateway;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Shared\Helpers\EmbeddedReference;
+use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Shared\Helpers\SessionHistory;
 use J7\PowerCheckout\Plugin;
 
 /** Webhook 查單解析器 */
@@ -49,7 +52,7 @@ final class OrderResolver {
 	}
 
 	/**
-	 * 為付款通知查單，付款識別碼留給共用認列流程寫入。
+	 * 為付款通知查單，付款識別碼留給共用認列流程寫入。顧客付款後改選別的付款方式的訂單也找得到。
 	 *
 	 * @param string $trade_order_id 交易 ID。
 	 * @param string $reference_order_id 特店訂單號。
@@ -63,11 +66,11 @@ final class OrderResolver {
 	 * @param string $trade_order_id 交易 ID。
 	 * @param string $reference_order_id 特店訂單號。
 	 * @param string $session_id 結帳 session ID。
-	 * @param bool   $backfill 是否回填備援查詢的付款識別碼。
+	 * @param bool   $backfill 是否回填備援查詢的付款識別碼；false 為付款通知，不限訂單目前的付款方式。
 	 */
 	private static function find_order( string $trade_order_id, string $reference_order_id, string $session_id, bool $backfill ): ?\WC_Order {
 		// ① identity 優先
-		$order = self::resolve_by_identity( $trade_order_id, $reference_order_id, $session_id );
+		$order = self::resolve_by_identity( $trade_order_id, $reference_order_id, $session_id, !$backfill );
 		if ($order instanceof \WC_Order) {
 			return $order;
 		}
@@ -79,7 +82,7 @@ final class OrderResolver {
 		}
 
 		// ③ 嵌入式重付：舊嘗試的 tradeOrderId 已不是目前 identity，以 reference 歷史查單
-		$order = self::resolve_by_attempt_reference( $reference_order_id );
+		$order = self::resolve_by_attempt_reference( $reference_order_id, !$backfill );
 		if ($order instanceof \WC_Order) {
 			return $order;
 		}
@@ -112,10 +115,11 @@ final class OrderResolver {
 	 * @param string $trade_order_id     SLP 付款交易訂單編號
 	 * @param string $reference_order_id 特店訂單號
 	 * @param string $session_id         SLP 結帳 sessionId
+	 * @param bool   $any_method         是否不限訂單目前的付款方式
 	 *
 	 * @return \WC_Order|null 命中且驗證通過的訂單
 	 */
-	private static function resolve_by_identity( string $trade_order_id, string $reference_order_id, string $session_id ): ?\WC_Order {
+	private static function resolve_by_identity( string $trade_order_id, string $reference_order_id, string $session_id, bool $any_method ): ?\WC_Order {
 		if ('' === $trade_order_id) {
 			return null;
 		}
@@ -125,7 +129,7 @@ final class OrderResolver {
 			return null;
 		}
 
-		if (!self::is_slp_order( $order )) {
+		if (!$any_method && !self::is_slp_order( $order )) {
 			return null;
 		}
 
@@ -159,8 +163,7 @@ final class OrderResolver {
 			return null;
 		}
 		if ('' !== $session_id && !\ctype_digit($reference_order_id)) {
-			$stored_session_id = ( new MetaKeys( $order ) )->get_identity();
-			if ('' === $stored_session_id || !\hash_equals($stored_session_id, $session_id)) {
+			if (!SessionHistory::belongs_to( $order, $session_id )) {
 				return null;
 			}
 		}
@@ -171,7 +174,10 @@ final class OrderResolver {
 	/** @return \WC_Order|null 以 SLP 結帳 sessionId 查單，並驗證數字型訂單編號沒有衝突 */
 	private static function resolve_by_session( string $trade_order_id, string $reference_order_id, string $session_id, bool $backfill ): ?\WC_Order {
 		$order = MetaKeys::get_order_by_identity_key( $session_id );
-		if (!$order instanceof \WC_Order || !self::is_slp_order( $order )) {
+		if (!$order instanceof \WC_Order && !$backfill) {
+			$order = SessionHistory::find_order( $session_id );
+		}
+		if (!$order instanceof \WC_Order || ( $backfill && !self::is_slp_order( $order ) )) {
 			return null;
 		}
 		if (\ctype_digit($reference_order_id) && $reference_order_id !== (string) $order->get_id()) {
@@ -194,12 +200,13 @@ final class OrderResolver {
 	 * 由 StatusManager 依付款結果決定（只有真正認列付款時才指回）。
 	 *
 	 * @param string $reference_order_id 特店訂單號
+	 * @param bool   $any_method         是否不限訂單目前的付款方式
 	 *
 	 * @return \WC_Order|null 命中且驗證通過的訂單
 	 */
-	private static function resolve_by_attempt_reference( string $reference_order_id ): ?\WC_Order {
+	private static function resolve_by_attempt_reference( string $reference_order_id, bool $any_method ): ?\WC_Order {
 		$order = EmbeddedReference::find_order( $reference_order_id );
-		if (!$order instanceof \WC_Order || !self::is_slp_order( $order )) {
+		if (!$order instanceof \WC_Order || ( !$any_method && !self::is_slp_order( $order ) )) {
 			return null;
 		}
 
@@ -247,7 +254,7 @@ final class OrderResolver {
 	 *
 	 * @return bool 是否為 SLP 訂單
 	 */
-	private static function is_slp_order( \WC_Order $order ): bool {
+	public static function is_slp_order( \WC_Order $order ): bool {
 		return \in_array( $order->get_payment_method(), self::SLP_GATEWAY_IDS, true );
 	}
 }

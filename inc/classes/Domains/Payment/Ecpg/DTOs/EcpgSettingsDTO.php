@@ -80,13 +80,19 @@ final class EcpgSettingsDTO extends BaseSettingsDTO {
 	 *
 	 * 站內付 2.0 支援的付款方式：
 	 *  - Credit（信用卡）：前端站內付元件（JS SDK）收單，CreatePayment 回 ThreeDInfo.ThreeDURL（3DS）。
-	 *  - ATM / CVS / BARCODE（非信用卡幕後取號）：不需 JS SDK，後端 GetToken → CreatePayment（PayToken
-	 *    直接用 GetToken 回傳的 Token）即取號，回虛擬帳號 / 超商代碼 / 條碼 + 繳費期限，訂單維持待付款，
-	 *    消費者實際繳費後 ReturnURL 非同步通知（RtnCode=1）才轉付款完成。
+	 *  - ATM / CVS / BARCODE：前台是否提供由 $offlinePayments 決定。
 	 *
 	 * @see .claude/skills/ECPay-API-Skill/guides/02b-ecpg-atm-cvs-spa.md
 	 */
 	public array $allowedPayments = [ 'Credit', 'ATM', 'CVS', 'BARCODE' ];
+
+	/**
+	 * @var array<string> 店家開啟的 ATM / 超商付款方式（ATM｜CVS｜BARCODE），預設全部關閉
+	 *
+	 * 不能沿用 $allowedPayments：它的預設值與既有網站存過的值都已含 ATM / 超商（但前台從未提供），
+	 * 拿來當開關會讓既有網站升級後突然多出付款方式。
+	 */
+	public array $offlinePayments = [];
 
 	// endregion
 
@@ -109,6 +115,20 @@ final class EcpgSettingsDTO extends BaseSettingsDTO {
 		return self::$instance;
 	}
 
+	/**
+	 * 店家開啟的 ATM / 超商付款方式（固定順序；不認得的值略過，不可影響信用卡付款）
+	 *
+	 * @return array<int, EcpayPaymentMethod>
+	 */
+	public function get_offline_payments(): array {
+		return \array_values(
+			\array_filter(
+				[ EcpayPaymentMethod::ATM, EcpayPaymentMethod::CVS, EcpayPaymentMethod::BARCODE ],
+				fn ( EcpayPaymentMethod $payment ): bool => \in_array( $payment->value, $this->offlinePayments, true )
+			)
+		);
+	}
+
 	/** @return void 重置單例（測試 / 設定變更後使用） */
 	public static function reset(): void {
 		self::$instance = null;
@@ -124,6 +144,10 @@ final class EcpgSettingsDTO extends BaseSettingsDTO {
 
 		if (!\is_array( $this->dto_data )) {
 			return;
+		}
+
+		if ( isset( $this->dto_data['offlinePayments'] ) && ! \is_array( $this->dto_data['offlinePayments'] ) ) {
+			$this->dto_data['offlinePayments'] = [];
 		}
 
 		$int_keys = [ 'minAmount', 'maxAmount' ];

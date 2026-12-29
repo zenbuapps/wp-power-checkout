@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace J7\PowerCheckout\Domains\Payment\TcatPay\Managers;
 
+use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentWindow;
 use J7\PowerCheckout\Domains\Payment\TcatPay\DTOs\TcatPaySettingsDTO;
 use J7\PowerCheckout\Domains\Payment\TcatPay\Http\TcatPayApiClient;
 use J7\PowerCheckout\Domains\Payment\TcatPay\Services\TcatPayGateway;
@@ -28,7 +29,8 @@ use J7\PowerCheckout\Plugin;
  *  - 訂單已付款 / 已取消 / 已退款 / 非黑貓PAY / 無交易編號 → no-op（不打 API）
  *  - 延遲可由 filter `power_checkout_tcat_pay_reconcile_delay`（int $default, int $order_id, string $method, int $round）調整，下限 60 秒
  *
- * 只查「目前嘗試」的交易編號；舊嘗試的付款仍由 APN（含歷史編號）或後台「查詢補單」處理。
+ * 除了目前的交易編號，也查先前取過、還沒到期（+ CVS_GRACE）的號碼：顧客取號後改刷卡，手上的號碼仍可繳費。
+ * 其他舊嘗試的付款由 APN（含歷史編號）處理。
  *
  * @see zenbu payments/kolet/kolet-reconcile.cron.ts
  */
@@ -100,30 +102,34 @@ final class TcatPayReconcileJob {
 
 		$meta     = new TcatPayMetaKeys( $order );
 		$trade_no = $meta->get_trade_no();
-		$method   = TcatPayMethod::tryFrom( $meta->get_method() );
-		$is_cvs   = null !== $method && $method->is_cvs();
+		$is_cvs   = $meta->is_code_trade( $trade_no );
 		$round    = $meta->get_reconcile_round();
 
+		// 先算一次失敗並排好下一次，再查詢與入帳：中途被中斷或入帳失敗時，仍有下一次會接手
+		$failures = $meta->get_reconcile_failures() + 1;
+		$meta->update_reconcile_state( $round, $failures );
+		if ( $failures < self::MAX_FAILURES ) {
+			self::enqueue( $order_id, self::RETRY_DELAY );
+		}
+
 		try {
-			$query = ( new TcatPayApiClient( TcatPaySettingsDTO::instance() ) )->collect(
-				$is_cvs ? TcatPayApiClient::CMD_CVS_ORDER_QUERY : TcatPayApiClient::CMD_COCS_ORDER_QUERY,
-				[ 'cust_order_no' => $trade_no ]
-			);
+			$is_paid = self::query_and_settle( $order, [ $trade_no => $is_cvs ] + \array_fill_keys( self::get_live_codes( $meta ), true ) );
 		} catch ( \Throwable $e ) {
-			self::handle_failure( $order, $meta, $round, $e );
+			self::handle_failure( $order, $failures, $e );
 			return;
 		}
 
 		++$round;
 		$meta->update_reconcile_state( $round, 0 );
-
-		if ( StatusManager::is_platform_paid( $query, $is_cvs ) ) {
-			// 已收款：認列或金額不符（只留 note），兩者都不再排程
-			( new StatusManager( $order ) )->settle_paid( $query, $trade_no, "{$trade_no}:RECONCILE", null, \__( '自動補單', 'power_checkout' ) );
+		self::unschedule( $order_id );
+		if ( $is_paid ) {
 			return;
 		}
 
 		$stop_reason = $is_cvs ? self::cvs_stop_reason( $meta, $round ) : self::credit_stop_reason( $round );
+		if ( null !== $stop_reason && $round < self::CVS_MAX_ROUNDS && [] !== self::get_live_codes( $meta ) ) {
+			$stop_reason = null; // 目前這筆不必再查，但先前取的號碼還沒到期
+		}
 		if ( null !== $stop_reason ) {
 			$order->add_order_note(
 				\sprintf(
@@ -136,8 +142,58 @@ final class TcatPayReconcileJob {
 			return;
 		}
 
-		$base = $is_cvs ? self::CVS_INTERVAL : self::CREDIT_DELAYS[ $round ];
+		$base = $is_cvs ? self::CVS_INTERVAL : ( self::CREDIT_DELAYS[ $round ] ?? self::CVS_INTERVAL );
 		self::enqueue( $order_id, self::delay( $base, $order_id, $meta->get_method(), $round ) );
+	}
+
+	/**
+	 * 依序查詢，查到已收款就認列並停止
+	 *
+	 * 其中一筆查不到（例：改刷卡時建單失敗，平台上沒有這筆）不影響其他筆；全部都查詢失敗才算失敗。
+	 *
+	 * @param \WC_Order               $order  訂單
+	 * @param array<string|int, bool> $trades 交易編號 => 是否 ibon / ATM
+	 * @return bool 是否已收款（認列或金額不符轉保留，兩者都不再排程）
+	 * @throws \Throwable 全部查詢失敗，或認列失敗
+	 */
+	private static function query_and_settle( \WC_Order $order, array $trades ): bool {
+		$client = new TcatPayApiClient( TcatPaySettingsDTO::instance() );
+		$errors = [];
+		foreach ( $trades as $trade_no => $is_cvs ) {
+			$trade_no = (string) $trade_no;
+			try {
+				$query = $client->collect( $is_cvs ? TcatPayApiClient::CMD_CVS_ORDER_QUERY : TcatPayApiClient::CMD_COCS_ORDER_QUERY, [ 'cust_order_no' => $trade_no ] );
+			} catch ( \Throwable $e ) {
+				$errors[] = $e;
+				continue;
+			}
+			if ( StatusManager::is_platform_paid( $query, $is_cvs ) ) {
+				( new StatusManager( $order ) )->settle_paid( $query, $trade_no, "{$trade_no}:RECONCILE", null, \__( '自動補單', 'power_checkout' ), $is_cvs );
+				return true;
+			}
+		}
+		if ( \count( $errors ) === \count( $trades ) && $errors ) {
+			throw $errors[0];
+		}
+		return false;
+	}
+
+	/**
+	 * 先前取過、還可能收到繳費的號碼（不含目前這筆；期限 + 寬限內，最多最近 3 組）
+	 *
+	 * @param TcatPayMetaKeys $meta meta
+	 * @return array<int, string> 交易編號
+	 */
+	private static function get_live_codes( TcatPayMetaKeys $meta ): array {
+		$codes = \array_filter(
+			$meta->get_codes(),
+			static function ( array $code ): bool {
+				$expire = self::expire_timestamp( $code['expire_date'] );
+				return null === $expire || \time() <= $expire + self::CVS_GRACE;
+			}
+		);
+		unset( $codes[ $meta->get_trade_no() ] );
+		return \array_slice( \array_map( 'strval', \array_keys( $codes ) ), -3 );
 	}
 
 	/**
@@ -147,25 +203,21 @@ final class TcatPayReconcileJob {
 	 * @return bool
 	 */
 	public static function should_reconcile( \WC_Order $order ): bool {
-		return TcatPayGateway::ID === $order->get_payment_method()
+		return ( TcatPayGateway::ID === $order->get_payment_method() || [] !== PendingPaymentWindow::get_unresolved( $order, TcatPayGateway::ID ) )
 		&& ! $order->is_paid()
 		&& $order->has_status( [ 'pending', 'failed', 'on-hold' ] )
 		&& '' !== ( new TcatPayMetaKeys( $order ) )->get_trade_no();
 	}
 
 	/**
-	 * 查詢失敗：未達上限 → +RETRY_DELAY 重試（不消耗輪次）；達上限 → note 放棄
+	 * 查詢或入帳失敗：未達上限 → 由 run() 先排好的 +RETRY_DELAY 重試（不消耗輪次）；達上限 → note 放棄
 	 *
-	 * @param \WC_Order       $order 訂單
-	 * @param TcatPayMetaKeys $meta  meta
-	 * @param int             $round 目前輪次
-	 * @param \Throwable      $error 錯誤
+	 * @param \WC_Order  $order    訂單
+	 * @param int        $failures 連續失敗次數（含這次）
+	 * @param \Throwable $error    錯誤
 	 * @return void
 	 */
-	private static function handle_failure( \WC_Order $order, TcatPayMetaKeys $meta, int $round, \Throwable $error ): void {
-		$failures = $meta->get_reconcile_failures() + 1;
-		$meta->update_reconcile_state( $round, $failures );
-
+	private static function handle_failure( \WC_Order $order, int $failures, \Throwable $error ): void {
 		Plugin::logger(
 			'黑貓PAY 自動補單查詢失敗',
 			'warning',
@@ -177,7 +229,6 @@ final class TcatPayReconcileJob {
 		);
 
 		if ( $failures < self::MAX_FAILURES ) {
-			self::enqueue( $order->get_id(), self::RETRY_DELAY );
 			return;
 		}
 
@@ -245,9 +296,20 @@ final class TcatPayReconcileJob {
 		if ( ! \function_exists( 'as_schedule_single_action' ) || ! \function_exists( 'as_unschedule_all_actions' ) ) {
 			return;
 		}
-		$args = [ 'order_id' => $order_id ];
-		\as_unschedule_all_actions( self::HOOK, $args, self::GROUP );
-		\as_schedule_single_action( \time() + $delay, self::HOOK, $args, self::GROUP );
+		self::unschedule( $order_id );
+		\as_schedule_single_action( \time() + $delay, self::HOOK, [ 'order_id' => $order_id ], self::GROUP );
+	}
+
+	/**
+	 * 清掉這張訂單等待中的任務
+	 *
+	 * @param int $order_id 訂單 ID
+	 * @return void
+	 */
+	private static function unschedule( int $order_id ): void {
+		if ( \function_exists( 'as_unschedule_all_actions' ) ) {
+			\as_unschedule_all_actions( self::HOOK, [ 'order_id' => $order_id ], self::GROUP );
+		}
 	}
 
 	/**

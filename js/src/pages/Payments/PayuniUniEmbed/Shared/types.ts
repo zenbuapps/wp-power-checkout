@@ -15,6 +15,9 @@ export type TFormData = {
 	min_amount: number
 	max_amount: number
 
+	/** yes / no：是否在區塊結帳顯示 */
+	blocks_checkout: string
+
 	// --- API --- //
 	mode: string
 	merchant_id: string

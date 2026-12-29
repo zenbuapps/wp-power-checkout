@@ -29,6 +29,8 @@ declare(strict_types=1);
 
 namespace J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\Http;
 
+use J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\Managers\AttemptManager;
+use J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\Managers\ReconcileJob;
 use J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\Services\PayuniUniEmbedGateway;
 use J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\Shared\Helpers\PayuniUniEmbedMetaKeys;
 use J7\PowerCheckout\Plugin;
@@ -64,17 +66,22 @@ final class PayuniUniEmbedFrontendApi extends ApiBase {
 	/**
 	 * 建立付款（前端內嵌元件取得綁定結果後觸發 merchant_trade 幕後授權）
 	 *
-	 * 接收 { order_id, order_key, trade_result }：
+	 * 接收 { order_id, order_key, trade_result, token_id?, amount_id? }：
 	 *  1. 以 order_id 取訂單；不存在 → 404。
 	 *  2. 比對 order_key 與 $order->get_order_key()（hash_equals，timing-safe）；不符 → 403。
 	 *  3. 驗證訂單付款方式為 payuni_uni_embed；否則 → 400。
 	 *  4. 驗證 trade_result 非空（前端 SDK 綁卡結果）；空 → 400。
 	 *  5. 驗證訂單有 _pc_payuni_uni_sdk_token（未走過 token_get → 流程異常）；缺 → 400。
-	 *  6. 呼叫 MerchantTradeClient::execute( $order )（TradeAmt 後端算，原 SDK_TOKEN 授權）。
-	 *  7. 解析回應 URL → 回 { code:'success', message, data:{ three_d_url?, need_3ds } }。
+	 *  6. AttemptManager::begin_send()：訂單仍需付款、這個 token 沒送出過且未過期、金額沒變，才記錄「已送出」；
+	 *     否則 409（沒有送出授權）。token_id / amount_id 為付款畫面當時的內容，舊版快取的 JS 不會帶。
+	 *  7. 呼叫 MerchantTradeClient::execute( $order )（TradeAmt 後端算，原 SDK_TOKEN 授權），並排入背景對帳。
+	 *  8. 解析回應 URL → 回 { code:'success', message, data:{ three_d_url?, need_3ds } }。
 	 *
-	 * 例外（含 PAYUNi 傳輸層 / 業務層失敗，如 SDK_TOKEN 逾期 IFTRADE04001）一律 catch，
-	 * 回通用訊息 + HTTP 400，不外洩內部細節（細節寫 order note / log）。
+	 * 已送出但結果未定（逾時、連線中斷、5xx、回應看不懂、銀行處理中）→ 202 + code:'pending'，
+	 * 訊息與重新載入後的「付款確認中」相同；可能已經扣款，不可說成失敗。
+	 * PAYUNi 明確拒絕（如 SDK_TOKEN 逾期 IFTRADE04001、銀行拒絕）→ 400 + 授權失敗與原因。
+	 * 內部細節只寫 order note / log。
+	 * 已送出過或不可送出時帶 data.reload=true：token 只能用一次，前端要重新載入才能再付款。
 	 *
 	 * @param \WP_REST_Request $request 請求
 	 * @return \WP_REST_Response
@@ -108,18 +115,43 @@ final class PayuniUniEmbedFrontendApi extends ApiBase {
 			return self::error_response( '訂單缺少 SDK_TOKEN，請重新結帳', 400 );
 		}
 
+		$token_id = $request->get_param( 'token_id' );
+		$amount   = $request->get_param( 'amount_id' );
+
 		try {
+			$attempts = new AttemptManager( $order );
+			$refusal  = $attempts->begin_send(
+				\is_string( $token_id ) ? $token_id : '',
+				\is_scalar( $amount ) ? (string) $amount : ''
+			);
+			if ( '' !== $refusal ) {
+				return self::error_response( $refusal, 409, true );
+			}
+			ReconcileJob::schedule( $order );
+
 			// merchant_trade 幕後授權（TradeAmt 後端從 order total 計算，前端傳值忽略）
 			// execute 採 catch-and-return 契約：失敗回失敗標記陣列（不拋例外），細節已寫 order note / log
 			$result = ( new MerchantTradeClient() )->execute( $order );
 
-			if ( MerchantTradeClient::is_failed( $result ) ) {
-				// 不外洩內部細節（通用訊息對齊 feature 場景；細節已由 client 寫 order note / log）
-				return self::error_response( '授權失敗，請稍後再試或聯繫商家', 400 );
+			$three_d_url = MerchantTradeClient::extract_three_d_url( $result );
+			$is_rejected = '' === $three_d_url && MerchantTradeClient::is_rejected( $result );
+			if ( $is_rejected ) {
+				$attempts->mark_rejected();
+				$reason = MerchantTradeClient::get_reject_reason( $result );
+				return self::error_response(
+					'' === $reason
+						? \__( '授權失敗，請稍後再試或聯繫商家', 'power_checkout' )
+						/* translators: %s: PAYUNi 回覆的拒絕原因 */
+						: \sprintf( \__( '授權失敗：%s。請重新載入本頁後再付款，或聯繫商家。', 'power_checkout' ), $reason ),
+					400,
+					true
+				);
+			}
+			if ( '' === $three_d_url && ! MerchantTradeClient::is_paid( $result ) ) {
+				return self::pending_response( $attempts );
 			}
 
-			$three_d_url = MerchantTradeClient::extract_three_d_url( $result );
-			$need_3ds    = '' !== $three_d_url;
+			$need_3ds = '' !== $three_d_url;
 
 			$data = [ 'need_3ds' => $need_3ds ];
 			if ( $need_3ds ) {
@@ -146,9 +178,35 @@ final class PayuniUniEmbedFrontendApi extends ApiBase {
 			);
 			$order->add_order_note( "❌ PAYUNi 站內付授權失敗：{$e->getMessage()}" );
 
+			if ( isset( $attempts ) && $attempts->is_blocked() ) {
+				return self::pending_response( $attempts ); // 已送出過，可能已經扣款
+			}
+
 			// 不外洩內部細節（通用訊息對齊 feature 場景）
-			return self::error_response( '授權失敗，請稍後再試或聯繫商家', 400 );
+			return self::error_response( '授權失敗，請稍後再試或聯繫商家', 400, true );
 		}
+	}
+
+	/**
+	 * 已送出、結果未定的回應
+	 *
+	 * 帶 reload 是給瀏覽器快取的舊版 JS 用：它會顯示同一段訊息與「重新載入」。
+	 *
+	 * @param AttemptManager $attempts 付款記錄
+	 * @return \WP_REST_Response
+	 */
+	private static function pending_response( AttemptManager $attempts ): \WP_REST_Response {
+		return new \WP_REST_Response(
+			[
+				'code'    => 'pending',
+				'message' => $attempts->get_waiting_message(),
+				'data'    => [
+					'waiting' => true,
+					'reload'  => true,
+				],
+			],
+			202
+		);
 	}
 
 	/**
@@ -156,14 +214,15 @@ final class PayuniUniEmbedFrontendApi extends ApiBase {
 	 *
 	 * @param string $message 對前端的訊息（不含內部細節）
 	 * @param int    $status  HTTP 狀態碼
+	 * @param bool   $reload  這個付款畫面已不能再用，前端要提供「重新載入」
 	 * @return \WP_REST_Response
 	 */
-	private static function error_response( string $message, int $status ): \WP_REST_Response {
+	private static function error_response( string $message, int $status, bool $reload = false ): \WP_REST_Response {
 		return new \WP_REST_Response(
 			[
 				'code'    => 'error',
 				'message' => $message,
-				'data'    => null,
+				'data'    => $reload ? [ 'reload' => true ] : null,
 			],
 			$status
 		);

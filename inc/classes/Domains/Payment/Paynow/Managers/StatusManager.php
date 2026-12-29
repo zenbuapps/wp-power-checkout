@@ -30,9 +30,12 @@ declare(strict_types=1);
 
 namespace J7\PowerCheckout\Domains\Payment\Paynow\Managers;
 
+use J7\PowerCheckout\Domains\Payment\Paynow\Services\PaynowGateway;
 use J7\PowerCheckout\Domains\Payment\Paynow\Shared\Enums\PaynowPaymentMethod;
 use J7\PowerCheckout\Domains\Payment\Paynow\Shared\Helpers\PaynowMetaKeys;
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\OrderStatus;
+use J7\PowerCheckout\Domains\Payment\Shared\Helpers\PaymentInfoResolver;
+use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentWindow;
 use J7\WpUtils\Classes\WP;
 
 /** PayNow 訂單狀態管理 */
@@ -86,6 +89,7 @@ final class StatusManager {
 
 		// 分支 2：Status=Failed → 維持 pending + order note（含 'Failed'）
 		if ( self::STATUS_FAILED === $status ) {
+			PendingPaymentWindow::close( $this->order, $this->get_intent_id() );
 			$this->note(
 				\sprintf(
 					'PayNow 付款失敗（Status：%s，PaymentType：%s），維持等待付款',
@@ -115,53 +119,176 @@ final class StatusManager {
 	/**
 	 * 處理付款成功（Status=Success）
 	 *
-	 * 冪等：已 processing 不重複 payment_complete（PayNow 可能重送通知）。
-	 * 終態守衛（資安 F-1）：已 refunded / cancelled / completed → 不得被重放「復活」為 processing。
-	 * 金額防竄改：Amount 不符 → 維持 pending + 告警，絕不 payment_complete。
+	 * 冪等：訂單已是處理中 / 終態，或這筆早已入帳 → 不改狀態（PayNow 可能重送通知）。
+	 * 金額防竄改：Amount 不符 → 款項已收但不可出貨，訂單轉保留請商家處理，絕不 payment_complete。
 	 *
 	 * @return void
 	 */
 	private function handle_success(): void {
-		// 冪等：已 processing 則 skip（重複通知不重複處理）
-		if ( $this->order->has_status( OrderStatus::PROCESSING->value ) ) {
+		// 處理中與終態（資安 F-1）：重送不可重複入帳，也不可把終態訂單「復活」；確實是新收到的款項才留備註
+		if ( $this->is_closed() ) {
+			$this->note_payment_after_closed();
 			return;
 		}
 
-		// 終態守衛（資安 F-1）：訂單已進入終態（refunded / cancelled / completed）時，
-		// 即使收到合法且金額相符的成功通知（重放 / 重送），也絕不再 payment_complete()，
-		// 避免終態訂單被「復活」為 processing。記可審計 order note 後 return。
-		if ( $this->is_final_status() ) {
-			$this->note(
-				\sprintf(
-					'PayNow 終態守衛攔截：訂單已為終態（%s），收到合法成功通知但拒絕復活為處理中（疑似重放 / 重送）',
-					$this->order->get_status()
-				)
-			);
+		// 全額退款結果未定時訂單是保留狀態：付款通知重送不可改回處理中
+		if ( null !== RefundManager::get_unsettled_full_refund( $this->order ) ) {
+			$this->note( 'PayNow 重送付款成功通知：訂單正在等退款結果，不變更狀態' );
 			return;
 		}
 
-		// 金額防竄改：Amount 不符 → 維持 pending + 告警 note
-		if ( ! $this->is_amount_matched() ) {
-			$this->note(
-				\sprintf(
-					'PayNow 付款通知金額不符，通知 Amount：%s，訂單應收：%d，維持等待付款（疑似竄改）',
-					(string) ( $this->payload['Amount'] ?? '' ),
-					$this->get_order_amount()
-				)
-			);
+		// 這筆早就入帳，之後商家手動改了狀態（例：保留）：重送不可改回處理中
+		if ( $this->is_settled() ) {
 			return;
 		}
+
+		$intent_id  = $this->get_intent_id();
+		$meta_keys  = new PaynowMetaKeys( $this->order );
+		$is_matched = $this->is_amount_matched();
+		if ( ! $is_matched && PendingPaymentWindow::is_held( $this->order, $intent_id ) ) {
+			return; // 同一筆重送或再次查詢
+		}
+
+		// 訂單因另一筆付款保留中：後到的這筆不可入帳
+		if ( ( $meta_keys->get_payment_detail()['PaymentIntentId'] ?? '' ) !== $intent_id && PendingPaymentWindow::is_held_by_other( $this->order, $intent_id ) ) {
+			$this->note_extra_payment();
+			return;
+		}
+
+		if ( ! $this->is_current_intent() ) {
+			// 顧客改付款後仍繳了先前的代碼：以實際收到款項的付款意圖為準，查詢與退款才會對到這筆
+			$meta_keys->switch_payment_intent_id( (string) $this->payload['PaymentIntentId'] );
+		}
+
+		PendingPaymentWindow::restore_payment_method( $this->order, PaynowGateway::ID, 'PayNow' );
 
 		// 寫付款明細（整個通知，供後台顯示與退款分流）
-		( new PaynowMetaKeys( $this->order ) )->update_payment_detail( $this->payload );
+		$meta_keys->update_payment_detail( $this->payload );
 
 		$this->order->add_order_note(
 			WP::array_to_html( $this->payload, [ 'title' => 'PayNow 付款成功通知' ] )
 		);
 
 		$transaction_no = (string) ( $this->payload['TransactionNo'] ?? '' );
+		if ( ! $is_matched ) {
+			$amount = $this->payload['Amount'] ?? '';
+			PendingPaymentWindow::hold( $this->order, PaynowGateway::ID, 'PayNow ', $intent_id, \is_scalar( $amount ) ? (string) $amount : '', $this->get_order_amount(), $transaction_no );
+			return;
+		}
 		$this->order->payment_complete( $transaction_no );
 		$this->order->update_status( OrderStatus::PROCESSING->value );
+		PendingPaymentWindow::close( $this->order, $intent_id );
+	}
+
+	/**
+	 * 訂單已是處理中 / 取消 / 退款 / 完成後才收到款項：不改訂單狀態，留備註請商家處理，同一筆只留一次
+	 *
+	 * 已入帳過的同一筆重送時不留備註，避免誤報。請在 PendingPaymentWindow::settle() 內呼叫。
+	 *
+	 * @return bool false = 不是付款成功或幣別不符，呼叫端照原本方式處理
+	 */
+	public function note_payment_after_closed(): bool {
+		if ( self::STATUS_SUCCESS !== ( $this->payload['Status'] ?? '' ) || ! $this->is_closed() || ! $this->is_currency_twd() ) {
+			return false;
+		}
+
+		$intent_id      = $this->get_intent_id();
+		$meta_keys      = new PaynowMetaKeys( $this->order );
+		$detail         = $meta_keys->get_payment_detail();
+		$transaction_no = $this->get_transaction_no();
+		PendingPaymentWindow::close( $this->order, $intent_id );
+		if ( ( $detail['PaymentIntentId'] ?? '' ) === $intent_id || $transaction_no === (string) $this->order->get_transaction_id() || $this->is_noted_after_closed( $intent_id ) ) {
+			return true;
+		}
+
+		$is_matched = $this->is_amount_matched();
+		$text       = match ( $this->order->get_status() ) {
+			OrderStatus::CANCELLED->value => \__( '⚠️ 訂單已取消但收到付款，請確認並退款。', 'power_checkout' ),
+			OrderStatus::REFUNDED->value  => \__( '⚠️ 訂單已退款但又收到付款，請確認並退款。', 'power_checkout' ),
+			OrderStatus::COMPLETED->value => \__( '⚠️ 訂單已完成但又收到付款，請確認是否需要退款。', 'power_checkout' ),
+			default                       => $is_matched
+			? \__( '⚠️ 訂單改成「處理中」後才收到付款，請確認是否重複收款；沒有的話不用處理。', 'power_checkout' )
+			: \__( '⚠️ 訂單改成「處理中」後才收到付款，請確認是否重複收款。', 'power_checkout' ),
+		};
+
+		if ( ! $detail && '' === (string) $this->order->get_transaction_id() ) {
+			// 這張訂單唯一的一筆收款：存下明細與交易編號，商家才能在訂單頁退款
+			if ( ! $this->is_current_intent() ) {
+				$meta_keys->switch_payment_intent_id( $intent_id );
+			}
+			$meta_keys->update_payment_detail( $this->payload );
+			$this->order->set_transaction_id( $transaction_no );
+			$this->order->save();
+			PendingPaymentWindow::restore_payment_method( $this->order, PaynowGateway::ID, 'PayNow' );
+		}
+
+		if ( ! $is_matched ) {
+			$text .= \sprintf(
+				$this->order->has_status( [ OrderStatus::CANCELLED->value, OrderStatus::REFUNDED->value ] )
+					/* translators: %d: 訂單金額 */
+					? \__( '金額不符：訂單金額是 %d 元，請依實收金額退款。', 'power_checkout' )
+					/* translators: %d: 訂單金額 */
+					: \__( '金額不符：訂單金額是 %d 元，請核對差額，再決定補收或退款。', 'power_checkout' ),
+				$this->get_order_amount()
+			);
+		}
+		$this->note(
+			$text . \sprintf(
+				/* translators: 1: 金額 2: 交易編號 3: 付款編號 */
+				\__( 'PayNow 收到顧客付款 %1$s 元（交易編號 %2$s，付款編號 %3$s）。訂單狀態沒有變更；訂單頁不能退款時，請到 PayNow 後台處理。', 'power_checkout' ),
+				$this->get_paid_amount(),
+				$transaction_no,
+				$intent_id
+			)
+		);
+		return true;
+	}
+
+	/**
+	 * 已付款的訂單又收到另一筆 PayNow 款項：留「疑似重複付款」備註，寫明金額與交易編號
+	 *
+	 * @return void
+	 */
+	public function note_extra_payment(): void {
+		PendingPaymentWindow::close( $this->order, $this->get_intent_id() );
+		PendingPaymentWindow::note_extra_payment( $this->order, 'PayNow ', $this->get_intent_id(), $this->get_paid_amount(), $this->get_transaction_no() );
+	}
+
+	/** @return string 實收金額（沒有提供時顯示「（未提供）」） */
+	private function get_paid_amount(): string {
+		$amount = $this->payload['Amount'] ?? '';
+		return \is_scalar( $amount ) && '' !== (string) $amount ? (string) $amount : \__( '（未提供）', 'power_checkout' );
+	}
+
+	/** @return string 交易編號（沒有提供時用付款編號） */
+	private function get_transaction_no(): string {
+		$transaction_no = $this->payload['TransactionNo'] ?? '';
+		return \is_scalar( $transaction_no ) && '' !== (string) $transaction_no ? (string) $transaction_no : $this->get_intent_id();
+	}
+
+	/**
+	 * 這一筆是否已經入帳過（有付款明細也有付款時間；入帳中斷的沒有付款時間，重送時要補完）
+	 *
+	 * @return bool
+	 */
+	private function is_settled(): bool {
+		$intent_id = $this->get_intent_id();
+		return '' !== $intent_id && ( ( new PaynowMetaKeys( $this->order ) )->get_payment_detail()['PaymentIntentId'] ?? '' ) === $intent_id && null !== $this->order->get_date_paid();
+	}
+
+	/**
+	 * 這一筆是否已留過「結案後收到付款」的備註
+	 *
+	 * @param string $intent_id 付款編號
+	 * @return bool
+	 */
+	private function is_noted_after_closed( string $intent_id ): bool {
+		foreach ( \wc_get_order_notes( [ 'order_id' => $this->order->get_id() ] ) as $note ) {
+			if ( \str_contains( (string) $note->content, $intent_id ) && \str_contains( (string) $note->content, '收到付款，請確認' ) ) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/**
@@ -174,10 +301,19 @@ final class StatusManager {
 	 * @return void
 	 */
 	private function handle_offline_pending(): void {
+		if ( ! $this->is_current_intent() ) {
+			$this->note( 'PayNow 先前取號的待繳通知，顧客已重新付款，不更新繳款資訊' );
+			return;
+		}
+
 		$meta = $this->payload['Meta'] ?? null;
 		$info = \is_array( $meta ) && [] !== $meta ? $meta : $this->payload;
 
-		( new PaynowMetaKeys( $this->order ) )->update_payment_info( $info );
+		// 完成頁查詢可能已寫入帳號 / 代碼；同一付款意圖的代碼不會變，不用通知內容蓋掉
+		if ( null === PaymentInfoResolver::from_order( $this->order ) ) {
+			( new PaynowMetaKeys( $this->order ) )->update_payment_info( $info );
+		}
+		PendingPaymentWindow::close( $this->order, $this->get_intent_id() ); // 還沒繳費，可以改用別的付款方式
 
 		$this->note(
 			\sprintf(
@@ -185,6 +321,22 @@ final class StatusManager {
 				(string) ( $this->payload['PaymentType'] ?? '' )
 			)
 		);
+	}
+
+	/**
+	 * 通知是否屬於訂單目前的付款意圖（通知沒帶 PaymentIntentId 視為目前這筆）
+	 *
+	 * @return bool
+	 */
+	private function is_current_intent(): bool {
+		$intent_id = (string) ( $this->payload['PaymentIntentId'] ?? '' );
+		return '' === $intent_id || ( new PaynowMetaKeys( $this->order ) )->get_payment_intent_id() === $intent_id;
+	}
+
+	/** @return string 這次通知的 PaymentIntentId（通知沒帶時視為訂單目前這筆） */
+	private function get_intent_id(): string {
+		$intent_id = (string) ( $this->payload['PaymentIntentId'] ?? '' );
+		return '' !== $intent_id ? $intent_id : ( new PaynowMetaKeys( $this->order ) )->get_payment_intent_id();
 	}
 
 	/**
@@ -228,20 +380,11 @@ final class StatusManager {
 		return $amount === $this->get_order_amount();
 	}
 
-	/**
-	 * 訂單是否已進入終態（資安 F-1 重放守衛清單）
-	 *
-	 * 終態定義為「已退款 / 已取消 / 已完成」——這些狀態不應被任何後續成功通知逆轉。
-	 * 比照 callback 層 / 本 StatusManager 既有寫法，直接使用 OrderStatus enum 值；
-	 * 透過 WC_Order::has_status（接受字串陣列）一次比對，避免逐一硬編字串。
-	 *
-	 * ⚠️ 不含 pending：pending → processing 為正常付款轉換，不得被守衛誤擋（對照組）。
-	 *
-	 * @return bool
-	 */
-	private function is_final_status(): bool {
+	/** @return bool 訂單已是處理中或終態（已退款 / 已取消 / 已完成），付款通知不可再改狀態 */
+	private function is_closed(): bool {
 		return $this->order->has_status(
 			[
+				OrderStatus::PROCESSING->value,
 				OrderStatus::REFUNDED->value,
 				OrderStatus::CANCELLED->value,
 				OrderStatus::COMPLETED->value,

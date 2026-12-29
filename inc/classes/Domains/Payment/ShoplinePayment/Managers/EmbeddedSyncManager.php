@@ -26,8 +26,10 @@ use J7\PowerCheckout\Domains\Payment\Shared\Enums\OrderStatus;
 use J7\PowerCheckout\Domains\Payment\Shared\Helpers\MetaKeys;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\DTOs\Trade\Payment\PaymentDTO;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Http\ApiClient;
+use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Shared\Enums\ResponseStatus;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Shared\Enums\ReturnSyncResult;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Shared\Enums\StatusSource;
+use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Shared\Helpers\EmbeddedAttempt;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Shared\Helpers\EmbeddedReference;
 
 /** SLP 嵌入式主動查詢與認列 */
@@ -81,6 +83,33 @@ final class EmbeddedSyncManager {
 			\set_transient( $throttle_key, 1, self::THROTTLE_SEC );
 		}
 
+		return $this->query( $trade_order_id ) ?? $this->settle();
+	}
+
+	/**
+	 * 顧客要改用別家付款前查詢這筆交易；只認列付款成功，其他結果不動訂單狀態（never-throw）
+	 *
+	 * @param string $trade_order_id tradeOrderId（伺服器端紀錄）
+	 * @return string SLP 狀態；空字串 = 查不到結果
+	 */
+	public function check( string $trade_order_id ): string {
+		if ( null !== $this->query( $trade_order_id ) ) {
+			return '';
+		}
+		$status = $this->last_payment->status ?? '';
+		if ( ResponseStatus::SUCCEEDED->value === $status ) {
+			$this->settle();
+		}
+		return $status;
+	}
+
+	/**
+	 * 查詢並確認交易屬於本訂單，結果放在 $last_payment
+	 *
+	 * @param string $trade_order_id tradeOrderId
+	 * @return ReturnSyncResult|null 失敗原因；null = 查詢成功
+	 */
+	private function query( string $trade_order_id ): ?ReturnSyncResult {
 		try {
 			$payment_dto = ( new ApiClient( $this->gateway, $this->order ) )->get_payment( $trade_order_id, $this->get_timeout() );
 		} catch ( \Throwable $e ) {
@@ -109,20 +138,38 @@ final class EmbeddedSyncManager {
 		}
 
 		$this->last_payment = $payment_dto;
+		EmbeddedAttempt::save_status( $this->order, $trade_order_id, $payment_dto->status ?? '' );
+		return null;
+	}
 
+	/** @return ReturnSyncResult 認列 $last_payment 的結果 */
+	private function settle(): ReturnSyncResult {
+		if ( null === $this->last_payment ) {
+			return ReturnSyncResult::API_FAILED;
+		}
 		try {
-			( new StatusManager( $payment_dto, $this->order, StatusSource::RETURN_SYNC ) )->update_order_status();
+			( new StatusManager( $this->last_payment, $this->order, StatusSource::RETURN_SYNC ) )->update_order_status();
 		} catch ( \Throwable $e ) {
 			$this->gateway->logger(
 				"❌ {$this->gateway->title} 主動查詢成功但認列失敗 #{$this->order->get_id()}<br>{$e->getMessage()}",
 				'error',
-				[ 'tradeOrderId' => $trade_order_id ],
+				[ 'tradeOrderId' => $this->last_payment->tradeOrderId ?? '' ],
 				5
 			);
 			return ReturnSyncResult::SETTLE_FAILED;
 		}
 
 		return ReturnSyncResult::UPDATED;
+	}
+
+	/**
+	 * 建立新交易後取消節流：顧客付完款回到完成頁時要能立刻查詢
+	 *
+	 * @param int $order_id 訂單 ID
+	 * @return void
+	 */
+	public static function reset_throttle( int $order_id ): void {
+		\delete_transient( self::THROTTLE_PREFIX . $order_id );
 	}
 
 	/** @return int 同步查詢逾時秒數（與導回同步共用 filter） */

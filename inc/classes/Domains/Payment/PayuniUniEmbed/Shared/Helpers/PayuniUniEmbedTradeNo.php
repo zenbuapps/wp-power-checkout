@@ -14,7 +14,7 @@
  * 設計：採「冪等」單號 —— 同一 order_id 多次呼叫產生相同單號（純由 order_id 衍生，不含 timestamp）。
  *   意圖：付款重試時用相同 MerTradeNo 觸發 PAYUNi 去重保護，避免重複建單；單號內嵌 order_id 可反查訂單。
  *
- * 格式：PCE{order_id}。
+ * 格式：PCE{order_id}（第一次付款）；PCE{order_id}_{timestamp}（重新付款，PAYUNi 不接受送出過的編號）。
  *   - PCE 前綴（PAYUNi Checkout Embed）：與 UPP 的 PCU 前綴明確區隔，兩者不撞。
  *   - order_id 十進位：實務 DB id 遠小於 ≤25 字元上限。
  *
@@ -50,6 +50,16 @@ final class PayuniUniEmbedTradeNo {
 	}
 
 	/**
+	 * 產生重新付款用的 MerTradeNo（送出過的編號不可再用，會回 CREDIT04001）
+	 *
+	 * @param int $order_id 訂單 ID
+	 * @return string PCE{order_id}_{timestamp}，≤25 碼
+	 */
+	public static function generate_unique( int $order_id ): string {
+		return \substr( self::generate( $order_id ) . '_' . \time(), 0, self::MAX_LENGTH );
+	}
+
+	/**
 	 * 由 MerTradeNo 反解出訂單 ID
 	 *
 	 * 容錯：前綴不符 / 數字段缺失 → 回 null（不拋例外）。
@@ -62,7 +72,7 @@ final class PayuniUniEmbedTradeNo {
 			return null;
 		}
 
-		$without_prefix = \substr( $trade_no, \strlen( self::PREFIX ) );
+		$without_prefix = (string) \preg_replace( '/_\d+$/', '', \substr( $trade_no, \strlen( self::PREFIX ) ) );
 
 		// 前綴後必須是純數字（order_id 十進位），否則視為不合法
 		if ( '' === $without_prefix || ! \ctype_digit( $without_prefix ) ) {

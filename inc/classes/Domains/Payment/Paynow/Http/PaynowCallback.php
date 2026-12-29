@@ -38,6 +38,7 @@ use J7\PowerCheckout\Domains\Payment\Paynow\Managers\StatusManager;
 use J7\PowerCheckout\Domains\Payment\Paynow\Shared\Helpers\PaynowMetaKeys;
 use J7\PowerCheckout\Domains\Payment\Paynow\Shared\Helpers\WebhookVerifier;
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\OrderStatus;
+use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentWindow;
 use J7\PowerCheckout\Plugin;
 use J7\PowerCheckout\Shared\Utils\ProviderUtils;
 use J7\WpUtils\Classes\ApiBase;
@@ -112,7 +113,7 @@ final class PaynowCallback extends ApiBase {
 	 *  4. json_decode raw body → 非陣列 → log + return（畸形 JSON）。
 	 *  5. 取 PaymentIntentId → 空 → log + return。
 	 *  6. 以 PaymentIntentId 反查訂單 → 查無 → log + return。
-	 *  7. 冪等：已 processing → skip。
+	 *  7. 冪等：已 processing → 不改狀態（還沒記錄過的款項留備註）。
 	 *  8. StatusManager::update_order_status()（金額防竄改 + 幣別守衛 + 狀態分流）。
 	 *
 	 * @param string $raw_body  原始 request body（驗簽對象 + decode 來源）
@@ -166,14 +167,37 @@ final class PaynowCallback extends ApiBase {
 			return;
 		}
 
-		// 7. 冪等：已 processing → skip（PayNow 重送通知不重複處理）
-		if ( $order->has_status( OrderStatus::PROCESSING->value ) ) {
+		/** @var array<string, mixed> $payload */
+		PendingPaymentWindow::settle( $order, static fn() => self::apply( $order, $payload, $payment_intent_id ) );
+	}
+
+	/**
+	 * 鎖內依最新訂單內容處理通知（背景查詢查到已付款時也走這裡）
+	 *
+	 * @param \WC_Order            $order             訂單
+	 * @param array<string, mixed> $payload           驗簽後的通知內容
+	 * @param string               $payment_intent_id 付款意圖 ID
+	 * @return void
+	 */
+	public static function apply( \WC_Order $order, array $payload, string $payment_intent_id ): void {
+		// 已付款的訂單又有另一筆 PayNow 收到款項（例：改刷卡後又繳了先前的代碼、已改用別家付款）：留備註請商家確認是否要退
+		$meta_keys  = new PaynowMetaKeys( $order );
+		$is_settled = $payment_intent_id === ( $meta_keys->get_payment_detail()['PaymentIntentId'] ?? '' );
+		$is_current = self::PROVIDER_ID === $order->get_payment_method() && $meta_keys->get_payment_intent_id() === $payment_intent_id;
+		$manager    = new StatusManager( $payload, $order );
+		if ( 'Success' === ( $payload['Status'] ?? '' ) && $order->is_paid() && ! $is_settled && ! $is_current ) {
+			$manager->note_extra_payment();
 			return;
 		}
 
-		// 7-1. 終態守衛（資安 F-1）：訂單已為終態（refunded / cancelled / completed）→
-		// early-return，不再委派 StatusManager（避免合法 Webhook 重放讓終態訂單復活為 processing）。
-		// ⚠️ StatusManager::handle_success 亦有相同守衛（雙重防禦）；此處早退僅省去無謂處理。
+		// 7. 冪等：已 processing → 不改狀態；商家先手動改成處理中、款項才到時留備註
+		if ( $order->has_status( OrderStatus::PROCESSING->value ) ) {
+			$manager->note_payment_after_closed();
+			return;
+		}
+
+		// 7-1. 終態守衛（資安 F-1）：訂單已為終態（refunded / cancelled / completed）→ 一律不改狀態，
+		// 避免合法 Webhook 重放讓終態訂單復活為 processing。確實收到新款項時留備註，請商家確認並退款。
 		if ( $order->has_status(
 			[
 				OrderStatus::REFUNDED->value,
@@ -181,8 +205,11 @@ final class PaynowCallback extends ApiBase {
 				OrderStatus::COMPLETED->value,
 			]
 		) ) {
+			if ( $manager->note_payment_after_closed() ) {
+				return;
+			}
 			Plugin::logger(
-				'PayNow Webhook：訂單已為終態，拒絕重放更新（疑似重送 / 重放）',
+				'PayNow Webhook：訂單已為終態，不更新訂單',
 				'warning',
 				[
 					'order_id' => $order->get_id(),
@@ -193,8 +220,7 @@ final class PaynowCallback extends ApiBase {
 		}
 
 		// 8. 委派 StatusManager（內含幣別守衛 / 金額防竄改 / Status 分流 / 離線付款）
-		/** @var array<string, mixed> $payload */
-		( new StatusManager( $payload, $order ) )->update_order_status();
+		$manager->update_order_status();
 	}
 
 	// endregion

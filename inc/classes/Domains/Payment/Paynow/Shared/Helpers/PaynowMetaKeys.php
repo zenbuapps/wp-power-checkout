@@ -11,9 +11,10 @@
  *    非 TradeNo（PCN{order_id}）。PayNow Webhook payload 帶 PaymentIntentId，
  *    故 get_order_by_payment_intent_id() 以此 meta 反查訂單。
  *
- * 6 個 meta key（對齊 CLAUDE.md §Order Meta Keys）：
+ * 7 個 meta key（對齊 CLAUDE.md §Order Meta Keys）：
  *  - _pc_paynow_trade_no          交易單號 paymentNo（冪等鍵，PCN{order_id}）
  *  - _pc_paynow_payment_intent_id PaymentIntentId（pp_xxx，⚠️ Webhook 反查主鍵）
+ *  - _pc_paynow_payment_intent_history 被取代的 PaymentIntentId（多筆；舊的繳費代碼仍可能付款，Webhook 要認得）
  *  - _pc_paynow_secret            PaymentIntent secret（pp_xxx_st_xxx，供前端 SDK）
  *  - _pc_paynow_payment_detail    付款結果明細（Webhook / 查詢解析後，供後台顯示與退款分流）
  *  - _pc_paynow_payment_info      離線付款（ATM / 超商代碼）待繳資訊
@@ -36,6 +37,9 @@ final class PaynowMetaKeys {
 	/** @var string PaymentIntentId（pp_xxx，⚠️ Webhook 反查主鍵） */
 	public const PAYMENT_INTENT_ID = '_pc_paynow_payment_intent_id';
 
+	/** @var string 被取代的 PaymentIntentId（多筆 meta） */
+	public const PAYMENT_INTENT_HISTORY = '_pc_paynow_payment_intent_history';
+
 	/** @var string PaymentIntent secret（pp_xxx_st_xxx，供前端 SDK） */
 	public const SECRET = '_pc_paynow_secret';
 
@@ -47,6 +51,15 @@ final class PaynowMetaKeys {
 
 	/** @var string 退款結果明細 */
 	public const REFUND_DETAIL = '_pc_paynow_refund_detail';
+
+	/** @var string 已確定失敗的退款編號（多筆 meta）；對應的 WC 退款已刪除，查詢列表時用來排除 */
+	public const FAILED_REFUND = '_pc_paynow_failed_refund';
+
+	/** @var string 舊版「退款失敗」備註已核對過（PayNow 沒有訂單沒記錄到的退款），退款前不再查列表 */
+	public const LEGACY_REFUND_CHECKED = '_pc_paynow_legacy_refund_checked';
+
+	/** @var string 舊版「退款失敗」備註的放行紀錄：shown 各使用者最近看到的結果、uuids 已放行的退款編號、once 查詢失敗時的一次性放行 */
+	public const LEGACY_REFUND_RELEASE = '_pc_paynow_legacy_refund_release';
 
 	/** Constructor */
 	public function __construct(
@@ -83,6 +96,23 @@ final class PaynowMetaKeys {
 	public function update_payment_intent_id( string $value ): void {
 		$this->order->update_meta_data( self::PAYMENT_INTENT_ID, $value );
 		$this->order->save_meta_data();
+	}
+
+	/**
+	 * 換成另一個 PaymentIntentId，原本的留在歷史（重新付款、或較早的付款意圖收到款項時）
+	 *
+	 * @param string $value PaymentIntentId（pp_xxx）
+	 * @return void
+	 */
+	public function switch_payment_intent_id( string $value ): void {
+		$current = $this->get_payment_intent_id();
+		if ( $current === $value ) {
+			return;
+		}
+		if ( '' !== $current ) {
+			$this->order->add_meta_data( self::PAYMENT_INTENT_HISTORY, $current );
+		}
+		$this->update_payment_intent_id( $value );
 	}
 
 	/** @return string 取得 PaymentIntent secret（未設定回空字串） */
@@ -125,7 +155,7 @@ final class PaynowMetaKeys {
 	}
 
 	/**
-	 * 儲存離線付款待繳資訊（ATM / 超商代碼）
+	 * 儲存離線付款待繳資訊（ATM / 超商代碼），並通知繳費提醒信重新排程
 	 *
 	 * @param array<string, mixed> $value 待繳資訊
 	 * @return void
@@ -133,6 +163,7 @@ final class PaynowMetaKeys {
 	public function update_payment_info( array $value ): void {
 		$this->order->update_meta_data( self::PAYMENT_INFO, $value );
 		$this->order->save_meta_data();
+		\do_action( 'power_checkout_payment_info_updated', $this->order );
 	}
 
 	/** @return array<string, mixed> 取得退款結果明細（未設定回空陣列） */
@@ -153,7 +184,7 @@ final class PaynowMetaKeys {
 	}
 
 	/**
-	 * 以 PaymentIntentId 反查訂單（⚠️ Webhook 反查主鍵，非 TradeNo）
+	 * 以 PaymentIntentId 反查訂單（⚠️ Webhook 反查主鍵，非 TradeNo）；目前的優先，其次為被取代的歷史
 	 *
 	 * 空字串守衛：空字串直接回 null（不查資料庫，避免誤撈）。
 	 *
@@ -165,14 +196,19 @@ final class PaynowMetaKeys {
 			return null;
 		}
 
-		$args = [
-			'limit'      => 1,
-			'meta_key'   => self::PAYMENT_INTENT_ID, // phpcs:ignore
-			'meta_value' => $payment_intent_id,       // phpcs:ignore
-		];
-
-		$orders = \wc_get_orders( $args );
-		$order  = \reset( $orders );
-		return ( $order instanceof \WC_Order ) ? $order : null;
+		foreach ( [ self::PAYMENT_INTENT_ID, self::PAYMENT_INTENT_HISTORY ] as $meta_key ) {
+			$orders = \wc_get_orders(
+				[
+					'limit'      => 1,
+					'meta_key'   => $meta_key,          // phpcs:ignore
+					'meta_value' => $payment_intent_id, // phpcs:ignore
+				]
+			);
+			$order  = \is_array( $orders ) ? \reset( $orders ) : null;
+			if ( $order instanceof \WC_Order ) {
+				return $order;
+			}
+		}
+		return null;
 	}
 }

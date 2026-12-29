@@ -3,7 +3,7 @@ import { EEcpgPaymentMethod } from '@/pages/Payments/EcpayEcpg/Shared/enums'
 /**
  * 允許的付款方式選項（對齊 EcpgSettingsDTO::$allowedPayments）
  *
- * 站內付 2.0 本階段僅信用卡，故只列 Credit。
+ * ATM / 超商由 OFFLINE_PAYMENT_METHODS 另外開啟，故只列 Credit。
  */
 export const PAYMENT_METHODS = [
 	{
@@ -12,6 +12,13 @@ export const PAYMENT_METHODS = [
 		disabled: false,
 		tooltip: undefined,
 	},
+] as const
+
+/** ATM / 超商付款方式選項（對齊 EcpgSettingsDTO::$offlinePayments，預設全部關閉） */
+export const OFFLINE_PAYMENT_METHODS = [
+	{ value: EEcpgPaymentMethod.ATM, label: 'ATM 虛擬帳號' },
+	{ value: EEcpgPaymentMethod.CVS, label: '超商代碼' },
+	{ value: EEcpgPaymentMethod.BARCODE, label: '超商條碼' },
 ] as const
 
 /**
@@ -33,4 +40,5 @@ export type TFormData = {
 
 	// --- 付款方式 --- //
 	allowedPayments: string[]
+	offlinePayments: string[]
 }
