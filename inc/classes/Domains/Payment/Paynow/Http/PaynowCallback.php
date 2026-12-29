@@ -34,6 +34,7 @@ declare(strict_types=1);
 namespace J7\PowerCheckout\Domains\Payment\Paynow\Http;
 
 use J7\PowerCheckout\Domains\Payment\Paynow\DTOs\PaynowSettingsDTO;
+use J7\PowerCheckout\Domains\Payment\Paynow\Managers\PendingManager;
 use J7\PowerCheckout\Domains\Payment\Paynow\Managers\StatusManager;
 use J7\PowerCheckout\Domains\Payment\Paynow\Shared\Helpers\PaynowMetaKeys;
 use J7\PowerCheckout\Domains\Payment\Paynow\Shared\Helpers\PaynowTradeNo;
@@ -169,7 +170,15 @@ final class PaynowCallback extends ApiBase {
 			return;
 		}
 
-		PendingPaymentWindow::settle( $order, static fn() => self::apply( $order, $payload, $payment_intent_id ) );
+		try {
+			PendingPaymentWindow::settle( $order, static fn() => self::apply( $order, $payload, $payment_intent_id ) );
+		} catch ( \Throwable $e ) {
+			// 一律回 200，PayNow 不會重送：沒寫進資料庫的付款改由背景查詢補入帳
+			if ( 'Success' === ( $payload['Status'] ?? '' ) ) {
+				PendingManager::watch( $order, $payment_intent_id );
+			}
+			throw $e;
+		}
 	}
 
 	/**

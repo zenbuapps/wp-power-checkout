@@ -364,8 +364,8 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 
 		if ( PaynowIntentStatus::Success === $status && self::can_view_order( $order ) ) {
 			try {
-				PendingManager::settle_paid( $order, $meta_keys->get_payment_intent_id(), $intent );
-			} catch ( \Throwable $e ) { // 內容對不上或等不到鎖：維持「付款確認中」，由付款通知或背景查詢處理
+				PendingManager::settle_paid( $order, $meta_keys->get_payment_intent_id(), $intent, PendingManager::SHORT_LOCK_WAIT );
+			} catch ( \Throwable $e ) { // 內容對不上、等不到鎖或沒寫進資料庫：維持「付款確認中」，由付款通知或背景查詢處理
 				Plugin::logger( "PayNow 完成頁入帳失敗 #{$order->get_id()}", 'error', [ 'error' => $e->getMessage() ] );
 			}
 			if ( ! $order->needs_payment() ) {
@@ -380,7 +380,7 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 		}
 
 		if ( ! \in_array( $status, [ PaynowIntentStatus::PendingReview, PaynowIntentStatus::Processing, PaynowIntentStatus::Success ], true ) ) {
-			PendingManager::close_unpaid( $order, $meta_keys->get_payment_intent_id() );
+			self::run_briefly( $order, static fn() => PendingManager::close_unpaid( $order, $meta_keys->get_payment_intent_id() ) );
 			return '';
 		}
 
@@ -391,8 +391,23 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 			}
 		}
 
-		PendingManager::open( $order ); // 改用別家付款的等待時間從這裡起算
+		self::run_briefly( $order, static fn() => PendingManager::open( $order ) ); // 改用別家付款的等待時間從這裡起算
 		return self::PENDING_CONFIRMATION;
+	}
+
+	/**
+	 * 完成頁更新等待紀錄：只短暫等訂單鎖，等不到就略過，不讓顧客久等或看到錯誤頁
+	 *
+	 * @param \WC_Order        $order    訂單
+	 * @param callable(): void $callback 要做的事
+	 * @return void
+	 */
+	private static function run_briefly( \WC_Order $order, callable $callback ): void {
+		try {
+			OrderLock::run( $order, OrderLock::PAYMENT, $callback, PendingManager::SHORT_LOCK_WAIT );
+		} catch ( \Throwable $e ) {
+			Plugin::logger( "PayNow 完成頁沒有更新等待紀錄 #{$order->get_id()}", 'error', [ 'error' => $e->getMessage() ] );
+		}
 	}
 
 	/**
@@ -852,19 +867,25 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 	 * @param string               $intent_id PaymentIntentId
 	 * @param array<string, mixed> $intent    付款意圖查詢結果
 	 * @return void
+	 * @throws \Throwable 沒有寫進資料庫（已排入背景查詢，之後會再入帳）
 	 */
 	private static function settle_from_intent( \WC_Order $order, string $intent_id, array $intent ): void {
 		$payload = self::get_success_payload( $intent_id, $intent );
-		PendingPaymentWindow::settle(
-			$order,
-			static function () use ( $order, $payload, $intent ): void {
-				if ( $order->has_status( OrderStatus::PROCESSING->value ) ) { // 查詢期間付款通知可能已經入帳
-					return;
+		try {
+			PendingPaymentWindow::settle(
+				$order,
+				static function () use ( $order, $payload, $intent ): void {
+					if ( $order->has_status( OrderStatus::PROCESSING->value ) ) { // 查詢期間付款通知可能已經入帳
+						return;
+					}
+					( new StatusManager( $payload, $order ) )->update_order_status();
+					self::note_unknown_method( $order, $intent );
 				}
-				( new StatusManager( $payload, $order ) )->update_order_status();
-				self::note_unknown_method( $order, $intent );
-			}
-		);
+			);
+		} catch ( \Throwable $e ) {
+			PendingManager::watch( $order, $intent_id );
+			throw $e;
+		}
 	}
 
 	/**

@@ -31,10 +31,11 @@ final class OrderLock {
 	 * @param \WC_Order     $order    訂單（就地更新為資料庫最新內容）
 	 * @param string        $scope    鎖的用途（英數底線，區隔不同金流）
 	 * @param callable(): T $callback 鎖內要做的事
+	 * @param int|null      $wait     最多等幾秒（null = WAIT_SECONDS）
 	 * @return T
 	 * @throws \RuntimeException 等不到鎖
 	 */
-	public static function run( \WC_Order $order, string $scope, callable $callback ): mixed {
+	public static function run( \WC_Order $order, string $scope, callable $callback, ?int $wait = null ): mixed {
 		global $wpdb;
 
 		$order_id = $order->get_id();
@@ -45,7 +46,7 @@ final class OrderLock {
 		}
 
 		// 連線結束時資料庫會自動釋放鎖
-		$locked = $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, %d)', $key, self::WAIT_SECONDS ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$locked = $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, %d)', $key, $wait ?? self::WAIT_SECONDS ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 		if ( '1' !== (string) $locked ) {
 			throw new \RuntimeException( "無法取得訂單 #{$order_id} 的處理鎖" );
 		}

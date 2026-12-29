@@ -9,8 +9,8 @@
  *  0. 幣別守衛：訂單幣別 ≠ TWD → 維持 pending（PayNow 僅接 TWD，Amount 為 TWD 整數；
  *     store 預設幣別 USD，不守衛則 USD 訂單金額可能誤判相符）。
  *  1. Status=Success（即時付款 / 離線付款繳費完成）：
- *     冪等（已 processing skip）→ 金額防竄改（ctype_digit + ceil 比對）→ payment_complete()
- *     → processing + 寫 _pc_paynow_payment_detail。
+ *     冪等（已 processing skip）→ 金額防竄改（ctype_digit + ceil 比對）→ 寫 _pc_paynow_payment_detail
+ *     → processing；確認寫進資料庫才記成已處理並結束等待（見 settle()）。
  *  2. Status=Failed：維持 pending + order note（含 'Failed'）。
  *  3. 離線付款待繳（Status 非 Success/Failed 且 PaymentType=ATM/ConvenienceStore）：
  *     寫 _pc_paynow_payment_info（虛擬帳號 / 超商代碼待繳資訊）+ 維持 pending。
@@ -34,6 +34,8 @@ use J7\PowerCheckout\Domains\Payment\Paynow\Services\PaynowGateway;
 use J7\PowerCheckout\Domains\Payment\Paynow\Shared\Enums\PaynowPaymentMethod;
 use J7\PowerCheckout\Domains\Payment\Paynow\Shared\Helpers\PaynowMetaKeys;
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\OrderStatus;
+use J7\PowerCheckout\Domains\Payment\Shared\Helpers\OrderLock;
+use J7\PowerCheckout\Domains\Payment\Shared\Helpers\OrderStatusWriter;
 use J7\PowerCheckout\Domains\Payment\Shared\Helpers\PaymentInfoResolver;
 use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentWindow;
 use J7\WpUtils\Classes\WP;
@@ -123,6 +125,7 @@ final class StatusManager {
 	 * 金額防竄改：Amount 不符 → 款項已收但不可出貨，訂單轉保留請商家處理，絕不 payment_complete。
 	 *
 	 * @return void
+	 * @throws \RuntimeException 沒有寫進資料庫：等待紀錄會保留，再收到通知或背景查詢時接著入帳
 	 */
 	private function handle_success(): void {
 		// 處理中與終態（資安 F-1）：重送不可重複入帳，也不可把終態訂單「復活」；確實是新收到的款項才留備註
@@ -138,7 +141,7 @@ final class StatusManager {
 		}
 
 		// 這筆早就入帳，之後商家手動改了狀態（例：保留）：重送不可改回處理中
-		if ( $this->is_settled() ) {
+		if ( ( new PaynowMetaKeys( $this->order ) )->is_handled( $this->get_intent_id() ) ) {
 			return;
 		}
 
@@ -155,6 +158,7 @@ final class StatusManager {
 			return;
 		}
 
+		$meta_keys->begin_handling();
 		if ( ! $this->is_current_intent() ) {
 			// 顧客改付款後仍繳了先前的代碼：以實際收到款項的付款意圖為準，查詢與退款才會對到這筆
 			$meta_keys->switch_payment_intent_id( (string) $this->payload['PaymentIntentId'] );
@@ -165,9 +169,11 @@ final class StatusManager {
 		// 寫付款明細（整個通知，供後台顯示與退款分流）
 		$meta_keys->update_payment_detail( $this->payload );
 
-		$this->order->add_order_note(
-			WP::array_to_html( $this->payload, [ 'title' => 'PayNow 付款成功通知' ] )
-		);
+		if ( ! $this->has_note( $intent_id, 'PayNow 付款成功通知' ) ) { // 上次入帳中斷時可能已經留過
+			$this->order->add_order_note(
+				WP::array_to_html( $this->payload, [ 'title' => 'PayNow 付款成功通知' ] )
+			);
+		}
 
 		$transaction_no = (string) ( $this->payload['TransactionNo'] ?? '' );
 		if ( ! $is_matched ) {
@@ -175,9 +181,58 @@ final class StatusManager {
 			PendingPaymentWindow::hold( $this->order, PaynowGateway::ID, 'PayNow ', $intent_id, \is_scalar( $amount ) ? (string) $amount : '', $this->get_order_amount(), $transaction_no );
 			return;
 		}
-		$this->order->payment_complete( $transaction_no );
-		$this->order->update_status( OrderStatus::PROCESSING->value );
+		$this->settle( $intent_id, $transaction_no );
 		PendingPaymentWindow::close( $this->order, $intent_id );
+	}
+
+	/**
+	 * 入帳：等同 WC_Order::payment_complete() 後改成處理中，但確認狀態真的寫進資料庫才繼續
+	 *
+	 * payment_complete() 會吞掉寫入失敗，還可能照樣扣庫存、寄信。
+	 *
+	 * @param string $intent_id      付款編號
+	 * @param string $transaction_no 交易編號（可能沒有提供）
+	 * @return void
+	 * @throws \RuntimeException 狀態沒有寫進資料庫（不記成已處理）
+	 */
+	private function settle( string $intent_id, string $transaction_no ): void {
+		$order_id    = $this->order->get_id();
+		$mark        = fn() => ( new PaynowMetaKeys( $this->order ) )->add_handled_intent( $intent_id );
+		$statuses    = \apply_filters( 'woocommerce_valid_order_statuses_for_payment_complete', [ 'on-hold', 'pending', 'failed', 'cancelled' ], $this->order ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound
+		$is_eligible = \in_array( $this->order->get_status(), (array) $statuses, true );
+		$this->fire_payment_action( 'woocommerce_pre_payment_complete', $transaction_no );
+		\WC()->session?->set( 'order_awaiting_payment', false );
+
+		if ( $is_eligible ) {
+			$props = '' !== $transaction_no ? [ 'transaction_id' => $transaction_no ] : [];
+			if ( null === $this->order->get_date_paid() ) {
+				$props['date_paid'] = (string) \time();
+			}
+			$status = \apply_filters( 'woocommerce_payment_complete_order_status', $this->order->needs_processing() ? OrderStatus::PROCESSING->value : OrderStatus::COMPLETED->value, $order_id, $this->order ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound
+			OrderStatusWriter::write( $this->order, \is_string( $status ) && '' !== $status ? $status : OrderStatus::PROCESSING->value, $mark, $props );
+			$this->fire_payment_action( 'woocommerce_payment_complete', $transaction_no );
+		} else {
+			$this->fire_payment_action( "woocommerce_payment_complete_order_status_{$this->order->get_status()}", $transaction_no );
+		}
+		if ( ! $this->order->has_status( OrderStatus::PROCESSING->value ) ) {
+			OrderStatusWriter::write( $this->order, OrderStatus::PROCESSING->value, $mark );
+		}
+	}
+
+	/**
+	 * 觸發 WooCommerce 付款完成的 hook；其他外掛出錯時和 payment_complete() 一樣只留備註，不影響入帳
+	 *
+	 * @param non-empty-string $hook           Hook 名稱
+	 * @param string           $transaction_no 交易編號
+	 * @return void
+	 */
+	private function fire_payment_action( string $hook, string $transaction_no ): void {
+		try {
+			\do_action( $hook, $this->order->get_id(), $transaction_no ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.DynamicHooknameFound
+		} catch ( \Exception $e ) {
+			$this->order->add_order_note( \__( 'Payment complete event failed.', 'woocommerce' ) . ' ' . $e->getMessage() ); // phpcs:ignore WordPress.WP.I18n.TextDomainMismatch
+		}
+		OrderLock::reload( $this->order ); // hook 可能改過訂單
 	}
 
 	/**
@@ -186,6 +241,7 @@ final class StatusManager {
 	 * 已入帳過的同一筆重送時不留備註，避免誤報。請在 PendingPaymentWindow::settle() 內呼叫。
 	 *
 	 * @return bool false = 不是付款成功或幣別不符，呼叫端照原本方式處理
+	 * @throws \RuntimeException 備註沒有寫進資料庫（等待紀錄會保留，之後再補）
 	 */
 	public function note_payment_after_closed(): bool {
 		if ( self::STATUS_SUCCESS !== ( $this->payload['Status'] ?? '' ) || ! $this->is_closed() || ! $this->is_currency_twd() ) {
@@ -196,8 +252,13 @@ final class StatusManager {
 		$meta_keys      = new PaynowMetaKeys( $this->order );
 		$detail         = $meta_keys->get_payment_detail();
 		$transaction_no = $this->get_transaction_no();
-		PendingPaymentWindow::close( $this->order, $intent_id );
-		if ( ( $detail['PaymentIntentId'] ?? '' ) === $intent_id || $transaction_no === (string) $this->order->get_transaction_id() || $this->is_noted_after_closed( $intent_id ) ) {
+		$is_recorded    = ( $detail['PaymentIntentId'] ?? '' ) === $intent_id;
+		$saved_no       = (string) $this->order->get_transaction_id();
+		// 有明細、有「已處理」紀錄但沒記到這一筆 = 上次處理到一半中斷，要接著留備註
+		$is_done = $meta_keys->has_handled_record() ? $meta_keys->is_handled( $intent_id ) : $is_recorded || $transaction_no === $saved_no;
+		if ( $is_done || $this->has_note( $intent_id, '收到付款，請確認' ) ) {
+			$meta_keys->add_handled_intent( $intent_id );
+			PendingPaymentWindow::close( $this->order, $intent_id );
 			return true;
 		}
 
@@ -211,7 +272,8 @@ final class StatusManager {
 			: \__( '⚠️ 訂單改成「處理中」後才收到付款，請確認是否重複收款。', 'power_checkout' ),
 		};
 
-		if ( ! $detail && '' === (string) $this->order->get_transaction_id() ) {
+		$meta_keys->begin_handling();
+		if ( ( ! $detail || $is_recorded ) && \in_array( $saved_no, [ '', $transaction_no ], true ) ) {
 			// 這張訂單唯一的一筆收款：存下明細與交易編號，商家才能在訂單頁退款
 			if ( ! $this->is_current_intent() ) {
 				$meta_keys->switch_payment_intent_id( $intent_id );
@@ -241,6 +303,9 @@ final class StatusManager {
 				$intent_id
 			)
 		);
+		$this->assert_noted( $this->has_note( $intent_id, '收到付款，請確認' ) );
+		$meta_keys->add_handled_intent( $intent_id );
+		PendingPaymentWindow::close( $this->order, $intent_id );
 		return true;
 	}
 
@@ -248,10 +313,22 @@ final class StatusManager {
 	 * 已付款的訂單又收到另一筆 PayNow 款項：留「疑似重複付款」備註，寫明金額與交易編號
 	 *
 	 * @return void
+	 * @throws \RuntimeException 備註沒有寫進資料庫（等待紀錄會保留，之後再補）
 	 */
 	public function note_extra_payment(): void {
+		$this->assert_noted( PendingPaymentWindow::note_extra_payment( $this->order, 'PayNow ', $this->get_intent_id(), $this->get_paid_amount(), $this->get_transaction_no() ) );
 		PendingPaymentWindow::close( $this->order, $this->get_intent_id() );
-		PendingPaymentWindow::note_extra_payment( $this->order, 'PayNow ', $this->get_intent_id(), $this->get_paid_amount(), $this->get_transaction_no() );
+	}
+
+	/**
+	 * @param bool $is_noted 訂單上是否真的有備註
+	 * @return void
+	 * @throws \RuntimeException 備註沒有寫進資料庫
+	 */
+	private function assert_noted( bool $is_noted ): void {
+		if ( ! $is_noted ) {
+			throw new \RuntimeException( "訂單 #{$this->order->get_id()} 的備註沒有寫進資料庫" );
+		}
 	}
 
 	/** @return string 實收金額（沒有提供時顯示「（未提供）」） */
@@ -267,24 +344,15 @@ final class StatusManager {
 	}
 
 	/**
-	 * 這一筆是否已經入帳過（有付款明細也有付款時間；入帳中斷的沒有付款時間，重送時要補完）
-	 *
-	 * @return bool
-	 */
-	private function is_settled(): bool {
-		$intent_id = $this->get_intent_id();
-		return '' !== $intent_id && ( ( new PaynowMetaKeys( $this->order ) )->get_payment_detail()['PaymentIntentId'] ?? '' ) === $intent_id && null !== $this->order->get_date_paid();
-	}
-
-	/**
-	 * 這一筆是否已留過「結案後收到付款」的備註
+	 * 訂單上是否已有同時包含付款編號與這段文字的備註
 	 *
 	 * @param string $intent_id 付款編號
+	 * @param string $text      文字
 	 * @return bool
 	 */
-	private function is_noted_after_closed( string $intent_id ): bool {
+	private function has_note( string $intent_id, string $text ): bool {
 		foreach ( \wc_get_order_notes( [ 'order_id' => $this->order->get_id() ] ) as $note ) {
-			if ( \str_contains( (string) $note->content, $intent_id ) && \str_contains( (string) $note->content, '收到付款，請確認' ) ) {
+			if ( \str_contains( (string) $note->content, $intent_id ) && \str_contains( (string) $note->content, $text ) ) {
 				return true;
 			}
 		}

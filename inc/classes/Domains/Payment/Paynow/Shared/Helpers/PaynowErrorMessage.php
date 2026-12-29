@@ -20,6 +20,16 @@ final class PaynowErrorMessage {
 	/** @var int 訊息長度上限 */
 	private const MAX_LENGTH = 200;
 
+	/** @var string 半形與全形數字 */
+	private const DIGIT = '[0-9\x{FF10}-\x{FF19}]';
+
+	/** @var string 半形與全形的連字號、各種破折號 */
+	private const DASH = '\-\x{2010}-\x{2015}\x{2212}\x{FE58}\x{FE63}\x{FF0D}';
+
+	/** @var string 不遮罩的內容：PayNow 付款編號、付款意圖編號、UUID、日期時間 */
+	private const KEEP = '\bPCN\d+(?:_\d{10})?(?!\d)|\bpp_[\w\-]+|\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b'
+	. '|(?<!\d)(?:19|20)\d{2}([\-\/.])(?:0?[1-9]|1[0-2])\1(?:0?[1-9]|[12]\d|3[01])(?!\d)(?:[ T]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?)?';
+
 	/** @var array<string, string> 退款 Reject 代碼（官方表） */
 	private const REJECT_REASONS = [
 		'R000' => '退款系統程式錯誤，請與系統商連絡',
@@ -149,23 +159,57 @@ final class PaynowErrorMessage {
 	/**
 	 * 去除 HTML、遮罩金鑰與 9 碼以上的數字（卡號、銀行帳號只留末四碼），並限制長度
 	 *
-	 * @param string $message     訊息
-	 * @param string $private_key 需要遮罩的金鑰
+	 * 卡號不論用空格、連字號、破折號、點、斜線或全形數字分隔都遮罩。
+	 *
+	 * @param string             $message     訊息
+	 * @param string             $private_key 需要遮罩的金鑰
+	 * @param array<int, string> $keep        已知不是卡號、不可遮罩的編號（例：這張訂單的編號）
 	 * @return string
 	 */
-	public static function sanitize( string $message, string $private_key = '' ): string {
+	public static function sanitize( string $message, string $private_key = '', array $keep = [] ): string {
 		if ( '' !== $private_key ) {
 			$message = \str_replace( $private_key, '***', $message );
 		}
 		$message = (string) \preg_replace( '/Bearer\s+\S+/i', 'Bearer ***', $message );
 		$message = \trim( (string) \preg_replace( '/\s+/u', ' ', \wp_strip_all_tags( $message ) ) );
-		$message = (string) \preg_replace_callback(
-			'/\d(?:[ -]?\d){8,}/',
-			static fn( array $matches ): string => '****' . \substr( (string) \preg_replace( '/\D/', '', $matches[0] ), -4 ),
-			$message
-		);
+		$message = self::mask_numbers( $message, $keep );
 
 		return \mb_strlen( $message ) > self::MAX_LENGTH ? \mb_substr( $message, 0, self::MAX_LENGTH ) . '…' : $message;
+	}
+
+	/**
+	 * 遮罩卡號與銀行帳號，只留末四碼
+	 *
+	 * 點與斜線也會出現在金額和日期，所以只有排成卡號的樣子（4-4-4-4、4-4-4-4-3、4-6-5、4-6-4）才遮罩。
+	 *
+	 * @param string             $message 訊息（空白已整理成單一空格）
+	 * @param array<int, string> $keep    不可遮罩的編號
+	 * @return string
+	 */
+	private static function mask_numbers( string $message, array $keep ): string {
+		$digit = self::DIGIT;
+		$dash  = self::DASH;
+		$sep   = "[ .\\/\\x{00B7}\\x{2022}\\x{30FB}\\x{FF0E}\\x{FF0F}{$dash}]{1,3}";
+		$skip  = self::KEEP;
+		foreach ( \array_filter( $keep ) as $value ) {
+			$skip .= '|(?<![0-9])' . \preg_quote( $value, '/' ) . '(?![0-9])';
+		}
+
+		$patterns = [
+			"(?<!{$digit}){$digit}{4}(?:(?:{$sep}{$digit}{4}){2}{$sep}{$digit}{3,4}(?:{$sep}{$digit}{3})?|{$sep}{$digit}{6}{$sep}{$digit}{4,5})(?!{$digit})",
+			"{$digit}(?:[ {$dash}]?{$digit}){8,}",
+		];
+		foreach ( $patterns as $pattern ) {
+			$message = (string) \preg_replace_callback(
+				"/(?:{$skip})(*SKIP)(*FAIL)|{$pattern}/u",
+				static function ( array $matches ): string {
+					\preg_match_all( '/' . self::DIGIT . '/u', $matches[0], $digits );
+					return '****' . \implode( '', \array_slice( $digits[0], -4 ) );
+				},
+				$message
+			);
+		}
+		return $message;
 	}
 
 	/**

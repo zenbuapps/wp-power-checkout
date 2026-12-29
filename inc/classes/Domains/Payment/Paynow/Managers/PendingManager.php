@@ -33,6 +33,9 @@ final class PendingManager {
 	/** @var string 元件回報失敗後的查詢間隔（transient 前綴，後接訂單 ID） */
 	private const REJECTED_THROTTLE_PREFIX = 'pc_paynow_rejected_check_';
 
+	/** @var int 留備註與完成頁入帳最多等訂單鎖幾秒；等不到就不留備註、交給背景查詢，不讓顧客久等 */
+	public const SHORT_LOCK_WAIT = 2;
+
 	/** @var int 每張訂單最多留幾則元件回報的失敗原文 */
 	private const MAX_REASONS = 5;
 
@@ -48,6 +51,24 @@ final class PendingManager {
 	public static function open( \WC_Order $order ): void {
 		if ( PendingPaymentWindow::open( $order, PaynowGateway::ID, ( new PaynowMetaKeys( $order ) )->get_payment_intent_id() ) ) {
 			PendingPaymentReconcileJob::schedule( $order );
+		}
+	}
+
+	/**
+	 * 已知道付款成功但沒有寫進訂單：確保背景查詢會再入帳一次（不拋例外）
+	 *
+	 * @param \WC_Order $order     訂單
+	 * @param string    $intent_id 付款意圖 ID
+	 * @return void
+	 */
+	public static function watch( \WC_Order $order, string $intent_id ): void {
+		try {
+			PendingPaymentWindow::open( $order, PaynowGateway::ID, $intent_id );
+			if ( \in_array( $intent_id, PendingPaymentWindow::get_unresolved( $order, PaynowGateway::ID ), true ) ) {
+				PendingPaymentReconcileJob::schedule( $order );
+			}
+		} catch ( \Throwable $e ) {
+			Plugin::logger( "PayNow 沒有排入背景查詢 #{$order->get_id()}", 'error', [ 'error' => $e->getMessage() ] );
 		}
 	}
 
@@ -96,34 +117,52 @@ final class PendingManager {
 	 * 把付款元件回報的失敗原文留在訂單備註，商家才查得到原因；客人只看到中文說明
 	 *
 	 * 內容來自顧客的瀏覽器，不能當成付款結果。相同內容只留一次，每張訂單最多 MAX_REASONS 則，之後只寫進 log。
+	 * 備註留不成（例：等不到訂單鎖）也只寫進 log，不拋例外：不可影響後面的付款結果查詢。
 	 *
 	 * @param \WC_Order $order  訂單
 	 * @param string    $reason 原文
 	 * @return void
 	 */
 	public static function note_reason( \WC_Order $order, string $reason ): void {
-		$reason = PaynowErrorMessage::sanitize( \mb_substr( $reason, 0, 1000 ), PaynowSettingsDTO::instance()->private_key );
-		if ( '' === $reason ) {
-			return;
-		}
-		$prefix = \__( '顧客的瀏覽器回報 PayNow 沒有完成付款', 'power_checkout' );
-		OrderLock::run(
-			$order,
-			OrderLock::PAYMENT,
-			static function () use ( $order, $reason, $prefix ): void {
-				$notes = \array_filter(
-					\array_map( static fn( $note ): string => (string) $note->content, \wc_get_order_notes( [ 'order_id' => $order->get_id() ] ) ),
-					static fn( string $content ): bool => \str_starts_with( $content, $prefix )
-				);
-				/* translators: 1: 「顧客的瀏覽器回報 PayNow 沒有完成付款」 2: PayNow 原始訊息 */
-				$text = \sprintf( \__( '%1$s，原始訊息：%2$s', 'power_checkout' ), $prefix, $reason );
-				if ( \count( $notes ) >= self::MAX_REASONS ) {
-					Plugin::logger( "#{$order->get_id()} {$text}", 'info' );
-				} elseif ( ! \in_array( $text, $notes, true ) ) {
-					$order->add_order_note( $text );
-				}
+		try {
+			$meta_keys = new PaynowMetaKeys( $order );
+			$reason    = PaynowErrorMessage::sanitize(
+				\mb_substr( $reason, 0, 1000 ),
+				PaynowSettingsDTO::instance()->private_key,
+				[ $order->get_order_number(), $meta_keys->get_trade_no(), $meta_keys->get_payment_intent_id() ]
+			);
+			if ( '' === $reason ) {
+				return;
 			}
-		);
+			$prefix = \__( '顧客的瀏覽器回報 PayNow 沒有完成付款', 'power_checkout' );
+			/* translators: 1: 「顧客的瀏覽器回報 PayNow 沒有完成付款」 2: PayNow 原始訊息 */
+			$text = \sprintf( \__( '%1$s，原始訊息：%2$s', 'power_checkout' ), $prefix, $reason );
+			OrderLock::run(
+				$order,
+				OrderLock::PAYMENT,
+				static function () use ( $order, $text, $prefix ): void {
+					$notes = \array_filter(
+						\array_map( static fn( $note ): string => (string) $note->content, \wc_get_order_notes( [ 'order_id' => $order->get_id() ] ) ),
+						static fn( string $content ): bool => \str_starts_with( $content, $prefix )
+					);
+					if ( \count( $notes ) >= self::MAX_REASONS ) {
+						Plugin::logger( "#{$order->get_id()} {$text}", 'info' );
+					} elseif ( ! \in_array( $text, $notes, true ) ) {
+						$order->add_order_note( $text );
+					}
+				},
+				self::SHORT_LOCK_WAIT
+			);
+		} catch ( \Throwable $e ) {
+			Plugin::logger(
+				"PayNow 沒有留下失敗原因備註 #{$order->get_id()}",
+				'error',
+				[
+					'error' => $e->getMessage(),
+					'note'  => $text ?? '',
+				]
+				);
+		}
 	}
 
 	/**
@@ -196,13 +235,21 @@ final class PendingManager {
 	 * @param \WC_Order            $order     訂單
 	 * @param string               $intent_id 付款意圖 ID
 	 * @param array<string, mixed> $intent    付款意圖查詢結果
+	 * @param int|null             $lock_wait 等訂單鎖的秒數（null = 預設）
 	 * @return void
-	 * @throws \Exception 不是這筆付款的結果，或等不到訂單鎖
+	 * @throws \Exception 不是這筆付款的結果、等不到訂單鎖，或沒有寫進資料庫（等待紀錄保留，之後再補入帳）
 	 */
-	public static function settle_paid( \WC_Order $order, string $intent_id, array $intent ): void {
+	public static function settle_paid( \WC_Order $order, string $intent_id, array $intent, ?int $lock_wait = null ): void {
 		self::assert_same_payment( $intent_id, $intent );
-		self::open( $order );
-		OrderLock::run( $order, OrderLock::PAYMENT, static fn() => self::settle( $order, $intent_id, $intent ) );
+		OrderLock::run(
+			$order,
+			OrderLock::PAYMENT,
+			static function () use ( $order, $intent_id, $intent ): void {
+				self::open( $order );
+				self::settle( $order, $intent_id, $intent );
+			},
+			$lock_wait
+		);
 	}
 
 	/**

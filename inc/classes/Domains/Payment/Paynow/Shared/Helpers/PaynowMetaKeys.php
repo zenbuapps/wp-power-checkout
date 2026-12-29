@@ -50,6 +50,9 @@ final class PaynowMetaKeys {
 	/** @var string 付款結果明細（Webhook / 查詢解析後） */
 	public const PAYMENT_DETAIL = '_pc_paynow_payment_detail';
 
+	/** @var string 已確認入帳（或已留備註處理完）的 PaymentIntentId 陣列；沒有這個 meta = 舊版入帳，或還沒收過款 */
+	public const HANDLED_INTENTS = '_pc_paynow_handled_intents';
+
 	/** @var string 離線付款（ATM / 超商代碼）待繳資訊 */
 	public const PAYMENT_INFO = '_pc_paynow_payment_info';
 
@@ -197,6 +200,66 @@ final class PaynowMetaKeys {
 	 */
 	public function update_payment_detail( array $value ): void {
 		$this->order->update_meta_data( self::PAYMENT_DETAIL, $value );
+		$this->order->save_meta_data();
+	}
+
+	/** @return array<int, string> 已處理完的付款意圖 */
+	public function get_handled_intents(): array {
+		$value = $this->order->get_meta( self::HANDLED_INTENTS );
+		return \is_array( $value ) ? \array_values( \array_filter( $value, 'is_string' ) ) : [];
+	}
+
+	/** @return bool 是否已由記錄付款意圖的版本處理過付款（false = 舊版入帳，或還沒收過款） */
+	public function has_handled_record(): bool {
+		return $this->order->meta_exists( self::HANDLED_INTENTS );
+	}
+
+	/**
+	 * 開始入帳前呼叫：之後付款明細已存但這裡沒記到，就知道是入帳中斷
+	 *
+	 * @return void
+	 */
+	public function begin_handling(): void {
+		if ( ! $this->has_handled_record() ) {
+			$this->save_handled_intents( $this->get_legacy_handled() );
+		}
+	}
+
+	/**
+	 * 記錄這筆付款已處理完，之後重送一律不改訂單
+	 *
+	 * @param string $intent_id PaymentIntentId
+	 * @return void
+	 */
+	public function add_handled_intent( string $intent_id ): void {
+		$intents = $this->has_handled_record() ? $this->get_handled_intents() : $this->get_legacy_handled();
+		if ( '' !== $intent_id && ! \in_array( $intent_id, $intents, true ) ) {
+			$this->save_handled_intents( [ ...$intents, $intent_id ] );
+		}
+	}
+
+	/**
+	 * 這筆付款是否已經處理完；入帳中斷的不算，之後要補完
+	 *
+	 * @param string $intent_id PaymentIntentId
+	 * @return bool
+	 */
+	public function is_handled( string $intent_id ): bool {
+		return '' !== $intent_id && \in_array( $intent_id, $this->has_handled_record() ? $this->get_handled_intents() : $this->get_legacy_handled(), true );
+	}
+
+	/** @return array<int, string> 舊版入帳的付款意圖：沒有記錄，看付款明細與付款時間 */
+	private function get_legacy_handled(): array {
+		$intent_id = $this->get_payment_detail()['PaymentIntentId'] ?? '';
+		return \is_string( $intent_id ) && '' !== $intent_id && null !== $this->order->get_date_paid() ? [ $intent_id ] : [];
+	}
+
+	/**
+	 * @param array<int, string> $intents 已處理完的付款意圖
+	 * @return void
+	 */
+	private function save_handled_intents( array $intents ): void {
+		$this->order->update_meta_data( self::HANDLED_INTENTS, $intents );
 		$this->order->save_meta_data();
 	}
 

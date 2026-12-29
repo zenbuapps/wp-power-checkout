@@ -7,6 +7,7 @@ namespace Tests\Integration\Payment;
 use J7\PowerCheckout\Domains\Payment\Paynow\DTOs\PaynowSettingsDTO;
 use J7\PowerCheckout\Domains\Payment\Paynow\Http\PaynowCallback;
 use J7\PowerCheckout\Domains\Payment\Paynow\Services\PaynowGateway;
+use J7\PowerCheckout\Domains\Payment\Paynow\Shared\Helpers\PaynowErrorMessage;
 use J7\PowerCheckout\Domains\Payment\Paynow\Shared\Helpers\PaynowMetaKeys;
 use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentWindow;
 use J7\PowerCheckout\Shared\Utils\ProviderUtils;
@@ -695,5 +696,419 @@ final class PaynowReconcileTest extends TestCase {
 		$this->assertSame( 5, $this->count_notes( $order, '顧客的瀏覽器回報' ), '不可被灌爆' );
 		$report( '' );
 		$this->assertSame( 5, $this->count_notes( $order, '顧客的瀏覽器回報' ) );
+	}
+
+	// ========== 處理中沒有寫進資料庫 ==========
+
+	/** @return array<string, array{string, bool, string}> 入帳來源 × 訂單儲存方式 × 失敗方式 */
+	public static function provide_save_failures(): array {
+		$cases = [];
+		foreach ( [ '通知', '背景查詢', '完成頁' ] as $source ) {
+			foreach ( self::provide_storage() as $name => [ $hpos ] ) {
+				foreach ( [ 'once', 'always', 'exception' ] as $mode ) {
+					$cases[ "{$source} {$name} {$mode}" ] = [ $source, $hpos, $mode ];
+				}
+			}
+		}
+		return $cases;
+	}
+
+	/** 由指定的來源收到付款成功 */
+	private function receive( \WC_Order $order, string $source ): void {
+		match ( $source ) {
+			'通知'   => $this->notify_as_paynow(),
+			'背景查詢' => $this->reconcile( $order ),
+			default => $this->visit( $order ),
+		};
+	}
+
+	/** 經由 REST 收到付款通知：不論結果都回 200，PayNow 不會重送 */
+	private function notify_as_paynow( string $intent_id = self::INTENT_ID ): void {
+		$body    = (string) \wp_json_encode(
+			[
+				'Status'          => 'Success',
+				'Amount'          => '1000',
+				'PaymentIntentId' => $intent_id,
+				'PaymentType'     => 'CreditCard',
+				'TransactionNo'   => 'TX1',
+			]
+		);
+		$request = new \WP_REST_Request( 'POST', '/power-checkout/paynow/notify' );
+		$request->set_body( $body );
+		$request->set_header( 'X-Payment-Center-Hmac-Sha256', \strtoupper( \hash_hmac( 'sha256', $body, self::PRIVATE_KEY ) ) );
+		$this->assertSame( 200, PaynowCallback::instance()->post_notify_callback( $request )->get_status() );
+	}
+
+	/**
+	 * @group error
+	 * @dataProvider provide_save_failures
+	 */
+	public function test_處理中沒寫進資料庫_保留等待紀錄_之後補入帳一次( string $source, bool $hpos, string $mode ): void {
+		foreach ( [ '通知', '背景查詢', '完成頁' ] as $recovery ) {
+			$order = '通知' === $source ? $this->create_unsubmitted_order( $hpos ) : $this->create_submitted_order( $hpos );
+			$this->set_paid();
+			$completed = [];
+			$complete  = static function ( int $id, string $transaction_id ) use ( &$completed ): void {
+				$completed[] = $transaction_id;
+			};
+			\add_action( 'woocommerce_payment_complete', $complete, 10, 2 );
+			$watched = $this->watch(
+				$order,
+				function () use ( $order, $source, $recovery, $mode ): void {
+					$this->with_failing_save( $mode, 'wc-processing', fn() => $this->receive( $order, $source ) );
+					$fresh = $this->reload( $order );
+					$this->assertSame( 'pending', $fresh->get_status() );
+					$this->assertSame( [ self::INTENT_ID ], PendingPaymentWindow::get_unresolved( $fresh, PaynowGateway::ID ), '等待紀錄要保留' );
+					$this->assertTrue( PendingPaymentWindow::is_waiting( $fresh, PaynowGateway::ID ), '不可讓顧客再付一次' );
+					$this->assertCount( 1, $this->get_jobs( $order ), '背景查詢要繼續' );
+
+					$this->receive( $order, $recovery );
+					$this->assertSame( 'processing', $this->reload( $order )->get_status(), '要補入帳' );
+					$this->receive( $order, '通知' );
+					$this->receive( $order, '背景查詢' );
+					$this->receive( $order, '完成頁' );
+				}
+			);
+			\remove_action( 'woocommerce_payment_complete', $complete );
+
+			$this->assert_settled_once( $watched, 'pending' );
+			$this->assertSame( [ 'TX1' ], $completed, '付款完成的 hook 只觸發一次' );
+			$fresh = $this->reload( $order );
+			$this->assert_stored( $fresh, $hpos );
+			$this->assertSame( 'TX1', $fresh->get_transaction_id() );
+			$this->assertNotNull( $fresh->get_date_paid() );
+			$this->assertSame( [], PendingPaymentWindow::get_unresolved( $fresh, PaynowGateway::ID ) );
+			$this->assertSame( 1, $this->count_notes( $order, 'PayNow 付款成功通知' ) );
+			$this->assertSame( 0, $this->count_notes( $order, '⚠️' ) );
+
+			$this->set_status( $order, 'on-hold' );
+			$this->receive( $order, '通知' );
+			$this->receive( $order, '完成頁' );
+			$this->assertSame( 'on-hold', $this->reload( $order )->get_status(), '商家改成保留後，重送不可再改狀態' );
+			$this->set_status( $order, 'cancelled' ); // 下一輪用同一個付款編號
+			( new PaynowMetaKeys( $this->reload( $order ) ) )->update_payment_intent_id( 'pp_done' );
+		}
+	}
+
+	/** 沒有前端通知的訂單（例：ATM 已取號、等繳費） */
+	private function create_unsubmitted_order( bool $hpos ): \WC_Order {
+		$this->use_storage( $hpos );
+		return $this->create_order( 'pending_review' );
+	}
+
+	/**
+	 * @group error
+	 * @dataProvider provide_storage
+	 */
+	public function test_後台補查沒寫進資料庫_留下失敗備註並由背景補入帳( bool $hpos ): void {
+		$order = $this->create_unsubmitted_order( $hpos );
+		$this->set_paid();
+		$this->with_failing_save( 'always', 'wc-processing', fn() => PaynowGateway::handle_query_action( $this->reload( $order ) ) );
+		$this->assertSame( 'pending', $this->reload( $order )->get_status() );
+		$this->assertSame( 1, $this->count_notes( $order, 'PayNow 補查付款意圖失敗' ) );
+		$this->reconcile( $order );
+		$this->assertSame( 'processing', $this->reload( $order )->get_status() );
+	}
+
+	/**
+	 * @group error
+	 * @dataProvider provide_storage
+	 */
+	public function test_金額不符_保留沒寫進資料庫_背景補上( bool $hpos ): void {
+		$order = $this->create_submitted_order( $hpos );
+		$this->set_paid( [ 'amount' => 900 ] );
+		$this->with_failing_save( 'always', 'wc-on-hold', fn() => $this->notify_amount( '900' ) );
+		$this->assertSame( 'pending', $this->reload( $order )->get_status() );
+		$this->assertCount( 1, $this->get_jobs( $order ) );
+		$this->reconcile( $order );
+		$this->reconcile( $order );
+		$this->assertSame( 'on-hold', $this->reload( $order )->get_status() );
+		$this->assertSame( 1, $this->count_notes( $order, '但金額不符' ) );
+		$this->assertSame( 1, $this->count_notes( $order, 'PayNow 付款成功通知' ) );
+	}
+
+	private function notify_amount( string $amount ): void {
+		try {
+			$this->notify( self::INTENT_ID, $amount );
+		} catch ( \RuntimeException $e ) {
+			$this->assertStringContainsString( '沒有寫進資料庫', $e->getMessage() );
+		}
+	}
+
+	/**
+	 * @group error
+	 * @dataProvider provide_storage
+	 */
+	public function test_取消後收款的備註沒寫進資料庫_背景補上( bool $hpos ): void {
+		$order = $this->create_submitted_order( $hpos );
+		$this->set_status( $order, 'cancelled' );
+		$this->set_paid();
+		$block = static fn( array $data ): array => [ 'comment_content' => \str_repeat( 'x', 70000 ) ] + $data;
+		\add_filter( 'woocommerce_new_order_note_data', $block );
+		$this->notify_as_paynow();
+		\remove_filter( 'woocommerce_new_order_note_data', $block );
+		$this->assertSame( 0, $this->count_notes( $order, '⚠️' ), '前提：備註沒寫進去' );
+		$this->reconcile( $order );
+		$this->reconcile( $order );
+		$this->assertSame( 'cancelled', $this->reload( $order )->get_status() );
+		$this->assertSame( 1, $this->count_notes( $order, '收到付款' ) );
+	}
+
+	/**
+	 * 舊版入帳的訂單沒有「已處理的付款意圖」
+	 *
+	 * @group edge
+	 * @dataProvider provide_storage
+	 */
+	public function test_舊版入帳的訂單_商家改成保留後重送不改狀態( bool $hpos ): void {
+		foreach ( [ 'on-hold', 'pending' ] as $status ) {
+			$order = $this->create_unsubmitted_order( $hpos );
+			$this->notify();
+			$fresh = $this->reload( $order );
+			$this->assertTrue( $fresh->meta_exists( PaynowMetaKeys::HANDLED_INTENTS ) );
+			$fresh->delete_meta_data( PaynowMetaKeys::HANDLED_INTENTS );
+			$fresh->save();
+			$this->set_status( $order, $status );
+			$this->set_paid();
+			$this->notify();
+			$this->visit( $order );
+			$this->assertSame( $status, $this->reload( $order )->get_status() );
+			$this->assertSame( 1, $this->count_notes( $order, 'PayNow 付款成功通知' ) );
+			( new PaynowMetaKeys( $this->reload( $order ) ) )->update_payment_intent_id( 'pp_done' );
+		}
+	}
+
+	/**
+	 * 舊版入帳的訂單收到第二筆付款後才開始有紀錄，第一筆重送仍要認得出來
+	 *
+	 * @group edge
+	 * @dataProvider provide_storage
+	 */
+	public function test_舊版入帳的訂單_收到第二筆付款後_第一筆重送不改狀態( bool $hpos ): void {
+		foreach ( [ 'processing', 'on-hold', 'cancelled', 'pending' ] as $status ) {
+			$order = $this->create_unsubmitted_order( $hpos );
+			$this->notify();
+			$fresh = $this->reload( $order );
+			$fresh->delete_meta_data( PaynowMetaKeys::HANDLED_INTENTS );
+			$fresh->save();
+			( new PaynowMetaKeys( $fresh ) )->switch_payment_intent_id( 'pp_second' );
+			$this->set_status( $order, $status );
+			$this->notify( 'pp_second' );
+			$this->assertSame( 'pending' === $status ? 'processing' : $status, $this->reload( $order )->get_status(), '商家改回等待付款時，重新付款照舊入帳' );
+
+			$this->set_status( $order, 'on-hold' );
+			$notes = $this->count_notes( $order, '' );
+			$this->notify();
+			$this->notify( 'pp_second' );
+			$this->assertSame( 'on-hold', $this->reload( $order )->get_status(), "{$status}：重送不可改回處理中" );
+			$this->assertLessThanOrEqual( $notes + 1, $this->count_notes( $order, '' ), '最多留一則疑似重複付款' );
+			$fresh = $this->reload( $order );
+			$fresh->delete_meta_data( PaynowMetaKeys::PAYMENT_INTENT_HISTORY );
+			$fresh->save();
+			( new PaynowMetaKeys( $fresh ) )->update_payment_intent_id( 'pp_done' );
+		}
+	}
+
+	/**
+	 * 更新前入帳到一半的訂單（有明細、沒有付款時間）：更新後要補完
+	 *
+	 * @group edge
+	 * @dataProvider provide_storage
+	 */
+	public function test_更新前入帳中斷的訂單_更新後補入帳( bool $hpos ): void {
+		$order = $this->create_submitted_order( $hpos );
+		( new PaynowMetaKeys( $order ) )->update_payment_detail( [ 'PaymentIntentId' => self::INTENT_ID ] );
+		$this->set_paid();
+		$this->reconcile( $order );
+		$this->assertSame( 'processing', $this->reload( $order )->get_status() );
+	}
+
+	/**
+	 * 只含虛擬可下載商品的訂單、其他外掛改過付款完成狀態時，狀態變更的順序不變
+	 *
+	 * @group edge
+	 * @dataProvider provide_storage
+	 */
+	public function test_付款完成狀態是已完成_最後仍是處理中_重送不變( bool $hpos ): void {
+		$order   = $this->create_unsubmitted_order( $hpos );
+		$filter  = static fn(): string => 'completed';
+		\add_filter( 'woocommerce_payment_complete_order_status', $filter );
+		$watched = $this->watch(
+			$order,
+			function (): void {
+				$this->notify();
+				$this->notify();
+			}
+		);
+		\remove_filter( 'woocommerce_payment_complete_order_status', $filter );
+		$this->assertSame( [ 'pending>completed', 'completed>processing' ], $watched['changes'] );
+		$this->assertSame( 9, $watched['stock'] );
+		$this->assertSame( 'processing', $this->reload( $order )->get_status() );
+		$this->set_status( $order, 'on-hold' );
+		$this->notify();
+		$this->assertSame( 'on-hold', $this->reload( $order )->get_status() );
+	}
+
+	/** @group error */
+	public function test_其他外掛在付款完成時出錯_照樣入帳(): void {
+		$order = $this->create_unsubmitted_order( true );
+		$throw = static function (): void {
+			throw new \Exception( '其他外掛出錯' );
+		};
+		\add_action( 'woocommerce_payment_complete', $throw );
+		\add_action( 'woocommerce_pre_payment_complete', $throw );
+		$this->notify();
+		\remove_action( 'woocommerce_payment_complete', $throw );
+		\remove_action( 'woocommerce_pre_payment_complete', $throw );
+		$fresh = $this->reload( $order );
+		$this->assertSame( 'processing', $fresh->get_status() );
+		$this->assertSame( 'TX1', $fresh->get_transaction_id() );
+		$this->assertSame( [], $this->get_jobs( $order ) );
+	}
+
+	// ========== 等不到訂單鎖 ==========
+
+	/** 模擬訂單鎖被別的請求拿著；回傳實際等待的秒數 */
+	private function with_locked_order( callable $callback ): array {
+		$waits = [];
+		$lock  = static function ( string $query ) use ( &$waits ): string {
+			if ( 1 === \preg_match( "/^SELECT GET_LOCK\('pc_\w+', (\d+)\)$/", $query, $matches ) ) {
+				$waits[] = (int) $matches[1];
+				return 'SELECT 0';
+			}
+			return $query;
+		};
+		\add_filter( 'query', $lock );
+		try {
+			$callback();
+		} finally {
+			\remove_filter( 'query', $lock );
+		}
+		return $waits;
+	}
+
+	/**
+	 * @group error
+	 * @dataProvider provide_storage
+	 */
+	public function test_完成頁等不到鎖_很快交給背景查詢( bool $hpos ): void {
+		$order = $this->create_submitted_order( $hpos );
+		$this->set_paid();
+		$page  = [];
+		$waits = $this->with_locked_order(
+			function () use ( $order, &$page ): void {
+				$page = $this->page( $order );
+			}
+		);
+		$this->assertNotSame( [], $waits );
+		$this->assertLessThanOrEqual( 4, \array_sum( $waits ), '不可讓顧客久等' );
+		$this->assertSame( 'yes', $page['awaiting_confirmation'] );
+		$this->assertSame( 'pending', $this->reload( $order )->get_status() );
+		$this->assertCount( 1, $this->get_jobs( $order ) );
+		$this->reconcile( $order );
+		$this->assertSame( 'processing', $this->reload( $order )->get_status() );
+
+		// 還沒有等待紀錄、付款失敗：等不到鎖也不可出錯
+		foreach ( [ 'processing', 'draft', 'success' ] as $status ) {
+			$other = $this->create_order( $status );
+			$waits = $this->with_locked_order( fn() => $this->page( $other ) );
+			$this->assertLessThanOrEqual( 4, \array_sum( $waits ), $status );
+			( new PaynowMetaKeys( $this->reload( $other ) ) )->update_payment_intent_id( 'pp_done' );
+		}
+	}
+
+	/** 附上失敗原文回報 */
+	private function report( \WC_Order $order, string $reason ): \WP_REST_Response {
+		$request = new \WP_REST_Request( 'POST', '/power-checkout/paynow/submitted' );
+		$request->set_body_params(
+			[
+				'order_id'  => (string) $order->get_id(),
+				'order_key' => $order->get_order_key(),
+				'rejected'  => 'yes',
+				'reason'    => $reason,
+			]
+		);
+		return \rest_ensure_response( \rest_do_request( $request ) );
+	}
+
+	/** @group error */
+	public function test_失敗原文留不成備註_照樣向PayNow確認結果(): void {
+		// 留備註時出錯
+		$order = $this->create_submitted_order();
+		$this->set_intent( 'draft' );
+		$throw = static function (): void {
+			throw new \Exception( '其他外掛出錯' );
+		};
+		\add_filter( 'woocommerce_new_order_note_data', $throw );
+		$response = $this->report( $order, 'Bank error' );
+		\remove_filter( 'woocommerce_new_order_note_data', $throw );
+		$this->assertSame( [ 'confirming' => false ], $response->get_data()['data'], '要查詢並結束等待' );
+
+		// 第一次（留備註）等不到鎖
+		$this->pass_interval( $order );
+		$this->submit( $order );
+		$waits = [];
+		$lock  = static function ( string $query ) use ( &$waits ): string {
+			if ( [] === $waits && 1 === \preg_match( "/^SELECT GET_LOCK\('pc_\w+', (\d+)\)$/", $query, $matches ) ) {
+				$waits[] = (int) $matches[1];
+				return 'SELECT 0';
+			}
+			return $query;
+		};
+		\add_filter( 'query', $lock );
+		$response = $this->report( $order, 'Bank error' );
+		\remove_filter( 'query', $lock );
+		$this->assertSame( [ 2 ], $waits );
+		$this->assertSame( [ 'confirming' => false ], $response->get_data()['data'] );
+	}
+
+	/**
+	 * @group security
+	 * @dataProvider provide_card_numbers
+	 */
+	public function test_卡號不論怎麼分隔都遮罩( string $card, string $last ): void {
+		$text = PaynowErrorMessage::sanitize( "失敗：{$card}，請確認" );
+		$this->assertSame( "失敗：****{$last}，請確認", $text );
+	}
+
+	/** @return array<string, array{string, string}> */
+	public static function provide_card_numbers(): array {
+		$cards = [
+			'連續'     => [ '4000221111111234', '1234' ],
+			'全形'     => [ '４０００２２１１１１１１１２３４', '１２３４' ],
+			'全形加連字號' => [ '４０００－２２１１－１１１１－１２３４', '１２３４' ],
+			'空格加破折號' => [ '4000 – 2211 – 1111 – 1234', '1234' ],
+			'美國運通'   => [ '3782.822463.11234', '1234' ],
+			'大來'     => [ '3056/930902/1234', '1234' ],
+			'十九碼'    => [ '6222.0211.1111.1111.234', '1234' ],
+			'銀行帳號'   => [ '012–345678–901234', '1234' ],
+		];
+		foreach ( [ '.', '/', '-', ' ', '．', '／', '·', '‐', '‑', '–', '—', '―', '−', ' / ' ] as $separator ) {
+			$cards[ "分隔 {$separator}" ] = [ \implode( $separator, [ '4000', '2211', '1111', '1234' ] ), '1234' ];
+		}
+		return $cards;
+	}
+
+	/**
+	 * @group edge
+	 * @dataProvider provide_not_cards
+	 */
+	public function test_訂單編號金額付款編號日期不遮罩( string $text ): void {
+		$this->assertSame( $text, PaynowErrorMessage::sanitize( $text, '', [ '202612290001', '#A-20261229-0001' ] ) );
+	}
+
+	/** @return array<string, array{string}> */
+	public static function provide_not_cards(): array {
+		return [
+			'訂單編號'     => [ '訂單 #10023 建立失敗' ],
+			'長訂單編號'    => [ '訂單 202612290001 建立失敗' ],
+			'有前綴的訂單編號' => [ '訂單 #A-20261229-0001 建立失敗' ],
+			'金額'       => [ '金額 1000.00/1200.00 不符，應為 NT$ 1,234,567.89' ],
+			'付款編號'     => [ 'PCN13_1798524113 already exists、PCN10023' ],
+			'付款意圖編號'   => [ 'pp_0123456789012345678901 不存在' ],
+			'退款編號'     => [ '12345678-1234-1234-1234-123456789012' ],
+			'日期時間'     => [ '2026-12-29 10:30:00、2026/12/29、2026.12.29T10:30:00.123' ],
+			'錯誤代碼'     => [ 'A5012 / 4001 / 5002' ],
+		];
 	}
 }
