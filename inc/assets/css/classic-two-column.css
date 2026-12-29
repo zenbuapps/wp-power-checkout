@@ -339,6 +339,9 @@ form.checkout.pc-tc-form.pc-tc-form--block {
 }
 
 .pc-tc-layout:not(#pc-tc-scope) .select2-container .select2-selection--single .select2-selection__rendered {
+	/* 上下內距也要歸零：Twenty Twenty-Five 在文字區加了內距，欄位會比其他輸入框高（#208） */
+	padding-top: 0;
+	padding-bottom: 0;
 	padding-left: 0;
 	line-height: 40px;
 	color: var(--pc-tc-fg);
@@ -596,6 +599,7 @@ form.checkout.pc-tc-form.pc-tc-form--block {
 
 /* 金流說明 / 卡號欄位整合在選項卡片內（與標題文字對齊） */
 .pc-tc-layout #payment ul.payment_methods > li > .payment_box {
+	width: auto; /* Twenty Twenty-Five 設為 100%，加上左縮排會超出卡片（#207） */
 	margin: 8px 0 0 30px;
 	padding: 0;
 	font-size: 12px;
@@ -688,6 +692,33 @@ form.checkout.pc-tc-form.pc-tc-form--block {
 	white-space: nowrap;
 }
 
+/*
+ * 標準「標題 | 選項」兩格的運送方式列（#205；Blocksy 是單一跨欄儲存格，走下一條規則）。
+ * 名稱可換行，否則最長的一個會把整張表撐出外框。
+ */
+.pc-tc-layout table.woocommerce-checkout-review-order-table tr.woocommerce-shipping-totals > th + td {
+	white-space: normal;
+}
+
+/*
+ * 有多種運送方式可選時，標題一行、選項另起一行佔滿整個摘要寬度，品名才不會被擠成一字一行。
+ * 兩格改成 block 後會被包進第一欄；以負外距抵銷寬度，不參與欄寬計算，再用容器寬度（cqi）橫跨兩欄。
+ */
+.pc-tc-layout #order_review:has(tr.woocommerce-shipping-totals > th + td input.shipping_method[type="radio"]) {
+	container-type: inline-size;
+}
+
+.pc-tc-layout table.woocommerce-checkout-review-order-table tr.woocommerce-shipping-totals:has(input.shipping_method[type="radio"]) > th:has(+ td),
+.pc-tc-layout table.woocommerce-checkout-review-order-table tr.woocommerce-shipping-totals:has(input.shipping_method[type="radio"]) > th + td {
+	display: block;
+	box-sizing: border-box;
+	width: 100cqi;
+	margin-right: -100cqi;
+	padding-left: 0;
+	border: 0;
+	text-align: left;
+}
+
 /* 跨欄儲存格（例：Blocksy 的運送方式列為單一 td colspan=2）維持靠左 */
 .pc-tc-layout table.woocommerce-checkout-review-order-table td[colspan] {
 	padding-left: 0;
@@ -726,6 +757,7 @@ form.checkout.pc-tc-form.pc-tc-form--block {
 
 .pc-tc-layout table.woocommerce-checkout-review-order-table td.product-name:has(.pc-tc-thumb) {
 	display: flex;
+	width: auto; /* Storefront 設為 45%；改成 flex 後會變成「欄寬的 45%」，品名只剩一字寬（#205） */
 	align-items: center;
 	gap: 14px;
 }
