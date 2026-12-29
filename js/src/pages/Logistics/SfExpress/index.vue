@@ -186,7 +186,7 @@ const rules = reactive<FormRules<TFormData>>({
 		style="max-width: 40rem"
 	>
 		<el-alert
-			title="台灣島內件（台灣寄台灣）注意：順豐國際開放平台文件沒有島內件說明，沙箱雖可試算 / 校驗，但正式環境能否下單、該用哪個產品代碼，請先向順豐台灣客戶經理確認後再上線。"
+			title="台灣島內件（台灣寄台灣）注意：順豐國際開放平台文件沒有島內件說明，測試環境雖可試算 / 校驗，但正式環境能否下單、該用哪個產品代碼，請先向順豐台灣客戶經理確認後再上線。"
 			type="warning"
 			class="mb-4"
 			:closable="false"
@@ -225,8 +225,8 @@ const rules = reactive<FormRules<TFormData>>({
 
 		<el-form-item prop="mode" label="環境">
 			<el-radio-group v-model="form.mode">
-				<el-radio value="test">沙箱（api-ifsp-sit.sf.global）</el-radio>
-				<el-radio value="prod">正式（api-ifsp.sf.global）</el-radio>
+				<el-radio value="test">測試</el-radio>
+				<el-radio value="prod">正式（真的寄件）</el-radio>
 			</el-radio-group>
 		</el-form-item>
 
@@ -254,7 +254,7 @@ const rules = reactive<FormRules<TFormData>>({
 					>，複製客戶編碼、月結卡號（月結卡號需請順豐業務綁定）
 				</li>
 			</ol>
-			<p class="my-1">※ 沙箱與正式的值不同，別混用。</p>
+			<p class="my-1">※ 測試與正式的值不同，別混用。</p>
 		</HelpNote>
 
 		<el-form-item prop="app_key" label="appKey">
@@ -293,7 +293,7 @@ const rules = reactive<FormRules<TFormData>>({
 				<span class="flex gap-x-2 items-center">
 					<span>產品代碼</span>
 					<el-tooltip
-						content="interProductCode，例：INT0005 順豐特快；實際可用產品以順豐簽約為準"
+						content="填順豐合約上的產品代碼，例如 INT0005（順豐特快）。"
 						placement="top"
 					>
 						<el-icon><InfoFilled /></el-icon>
@@ -311,14 +311,14 @@ const rules = reactive<FormRules<TFormData>>({
 					</el-button>
 				</div>
 				<div class="text-xs leading-5 text-gray-500">
-					使用「已儲存」的憑證取 token 並查詢一張不存在的運單（唯讀）
+					用已儲存的金鑰試連順豐，不會建立運單。
 				</div>
 				<el-alert
 					v-if="pingResult"
 					type="success"
 					:closable="false"
 					show-icon
-					:title="`連線成功（${pingResult.mode === 'prod' ? '正式' : '沙箱'}）：appKey / appSecret / AES 金鑰驗證通過；客戶編碼無法以唯讀接口驗證，請以實際建單確認`"
+					:title="`連線成功（${pingResult.mode === 'prod' ? '正式' : '測試'}）：appKey / appSecret / AES 金鑰驗證通過；客戶編碼無法以唯讀接口驗證，請以實際建單確認`"
 				/>
 			</div>
 		</el-form-item>
@@ -327,17 +327,27 @@ const rules = reactive<FormRules<TFormData>>({
 
 		<HelpNote
 			class="mb-4"
-			summary="軌跡推送需向順豐申請聯調並取得簽章金鑰；未設定時改由後台查詢貨態"
+			summary="開通後順豐會主動把貨態傳回本站（選填，不設定也能用）"
 		>
-			<p class="my-1">
-				軌跡推送需 email 順豐客戶經理（並抄送
-				open_intl@sf-express.com）申請聯調，聯調時順豐會提供簽章金鑰；伺服器有防火牆時需開放順豐推送
-				IP。未設定金鑰時推送一律拒收，貨態改由後台查詢更新。
-			</p>
+			<ol class="pl-4 my-1 list-decimal">
+				<li>
+					寄信給順豐客戶經理（副本
+					open_intl@sf-express.com），說要開通「軌跡推送」
+				</li>
+				<li>附上下方「推送接收網址」</li>
+				<li>把順豐回覆的簽章金鑰貼到「推送簽章金鑰」</li>
+			</ol>
+			<p class="my-1">※ 不設定也能用，貨態改由系統定時查詢。</p>
+		</HelpNote>
+		<HelpNote class="mb-4" summary="工程師用：伺服器防火牆與推送驗證">
+			<ul class="pl-4 my-1 list-disc">
+				<li>伺服器有防火牆時，需開放順豐推送 IP（向順豐索取）</li>
+				<li>沒有設定簽章金鑰時，推送一律拒收</li>
+			</ul>
 		</HelpNote>
 		<el-form-item label="推送接收網址">
 			<CopyableUrl :url="trackPushUrl" label="推送接收網址">
-				申請聯調時把上方網址交給順豐，順豐才能把貨態傳回本站。
+				寄信申請時附上這個網址，順豐才能把貨態傳回本站。
 			</CopyableUrl>
 		</el-form-item>
 		<el-form-item prop="push_sign_key" label="推送簽章金鑰">
