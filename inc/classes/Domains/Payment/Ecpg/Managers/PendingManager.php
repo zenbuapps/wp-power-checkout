@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace J7\PowerCheckout\Domains\Payment\Ecpg\Managers;
 
+use J7\PowerCheckout\Domains\Payment\EcpayAIO\Managers\LatePaymentManager;
 use J7\PowerCheckout\Domains\Payment\EcpayAIO\Shared\Helpers\EcpayMetaKeys;
 use J7\PowerCheckout\Domains\Payment\Ecpg\DTOs\EcpgSettingsDTO;
 use J7\PowerCheckout\Domains\Payment\Ecpg\Http\EcpgApiClient;
@@ -119,14 +120,23 @@ final class PendingManager {
 				PendingPaymentWindow::close( $order, $trade_no ); // 已在綠界後台全額退款，不能入帳
 				continue;
 			}
-			PendingPaymentWindow::settle(
-				$order,
-				static function () use ( $order, $data ): void {
-					if ( $order->needs_payment() ) { // 查詢期間付款通知可能已經入帳
-						( new StatusManager( $data, $order ) )->update_order_status();
+			try {
+				PendingPaymentWindow::settle(
+					$order,
+					static function () use ( $order, $data, $trade_no ): void {
+						if ( $order->needs_payment() ) { // 查詢期間付款通知可能已經入帳
+							LatePaymentManager::record_legacy_payment( $order );
+							( new StatusManager( $data, $order ) )->update_order_status();
+						} elseif ( $order->has_status( 'cancelled' ) ) { // 逾時自動取消的照舊入帳，其他只留備註
+							self::settle( $order, $trade_no, $data );
+						}
 					}
-				}
-			);
+				);
+			} catch ( \Throwable $e ) {
+				// 沒有寫進資料庫：紀錄還在，頁面顯示「付款確認中」，之後再查一次
+				Plugin::logger( "綠界站內付查到已付款但入帳失敗 #{$order->get_id()}", 'error', [ 'error' => $e->getMessage() ] );
+				return;
+			}
 			if ( ! $order->needs_payment() ) {
 				return;
 			}
@@ -183,19 +193,18 @@ final class PendingManager {
 			return;
 		}
 
-		OrderLock::run( $order, OrderLock::PAYMENT, static fn() => self::settle( $order, $trade_no, $data, $order_info ) );
+		OrderLock::run( $order, OrderLock::PAYMENT, static fn() => self::settle( $order, $trade_no, $data ) );
 	}
 
 	/**
 	 * 鎖內處理查到的已付款
 	 *
-	 * @param \WC_Order            $order      訂單（已重讀）
-	 * @param string               $trade_no   MerchantTradeNo
-	 * @param array<string, mixed> $data       查詢結果
-	 * @param array<string, mixed> $order_info 查詢結果的 OrderInfo
+	 * @param \WC_Order            $order    訂單（已重讀）
+	 * @param string               $trade_no MerchantTradeNo
+	 * @param array<string, mixed> $data     查詢結果
 	 * @return void
 	 */
-	private static function settle( \WC_Order $order, string $trade_no, array $data, array $order_info ): void {
+	private static function settle( \WC_Order $order, string $trade_no, array $data ): void {
 		if ( ! \in_array( $trade_no, PendingPaymentWindow::get_unresolved( $order, EcpgGateway::ID ), true ) ) {
 			return; // 查詢期間付款通知已經處理完
 		}
@@ -203,65 +212,14 @@ final class PendingManager {
 		// 訂單已收過別筆款項：和付款通知一樣留「疑似重複付款」。其餘不在等待付款的訂單（取消、商家手動改過狀態）只留備註
 		$is_current   = EcpgGateway::ID === $order->get_payment_method() && ( new EcpayMetaKeys( $order ) )->get_trade_no() === $trade_no;
 		$is_duplicate = ! $is_current && ( $order->is_paid() || $order->has_status( 'refunded' ) );
-		$is_payable   = $order->has_status( [ 'pending', 'failed', 'on-hold' ] );
+		$is_payable   = $order->has_status( [ 'pending', 'failed', 'on-hold' ] ) || LatePaymentManager::can_settle_timeout_cancelled( $order, $trade_no, $data );
 		if ( 'TWD' === $order->get_currency() && ( $is_payable || $is_duplicate ) ) {
 			EcpgCallback::apply( $order, $data, $trade_no );
-		} elseif ( ! EcpgCallback::is_recorded( $order, $trade_no ) ) {
-			self::note_not_settled( $order, $trade_no, $data, $order_info );
+		} else {
+			LatePaymentManager::note_not_settled( $order, EcpgGateway::ID, \__( '綠界站內付', 'power_checkout' ), $trade_no, $data );
 		}
 		if ( ! PendingPaymentWindow::is_held( $order, $trade_no ) ) {
 			PendingPaymentWindow::close( $order, $trade_no );
 		}
-	}
-
-	/**
-	 * 收到款項但不能自動入帳：不改訂單狀態，存下明細與交易編號，留備註請商家處理
-	 *
-	 * @param \WC_Order            $order      訂單
-	 * @param string               $trade_no   MerchantTradeNo
-	 * @param array<string, mixed> $data       查詢結果
-	 * @param array<string, mixed> $order_info 查詢結果的 OrderInfo
-	 * @return void
-	 */
-	private static function note_not_settled( \WC_Order $order, string $trade_no, array $data, array $order_info ): void {
-		$amount         = (int) ( $order_info['TradeAmt'] ?? 0 );
-		$order_amount   = (int) \ceil( (float) $order->get_total() );
-		$transaction_id = (string) ( $order_info['TradeNo'] ?? '' );
-		$transaction_id = '' !== $transaction_id ? $transaction_id : $trade_no;
-		$text           = match ( true ) {
-			'TWD' !== $order->get_currency()  => \__( '⚠️ 收到付款，但訂單幣別不是新台幣，沒有自動入帳，請確認金額。', 'power_checkout' ),
-			$order->has_status( 'cancelled' ) => \__( '⚠️ 訂單已取消但收到付款，請確認並退款。', 'power_checkout' ),
-			$order->has_status( 'refunded' )  => \__( '⚠️ 訂單已退款但又收到付款，請確認並退款。', 'power_checkout' ),
-			$amount !== $order_amount         => \__( '⚠️ 訂單狀態改變後才收到付款，請確認是否重複收款。', 'power_checkout' ),
-			default                           => \__( '⚠️ 訂單狀態改變後才收到付款，請確認是否重複收款；沒有的話不用處理。', 'power_checkout' ),
-		};
-		if ( 'TWD' === $order->get_currency() && $amount !== $order_amount ) {
-			$text .= \sprintf(
-				$order->has_status( [ 'cancelled', 'refunded' ] )
-					/* translators: %d: 訂單金額 */
-					? \__( '金額不符：訂單金額是 %d 元，請依實收金額退款。', 'power_checkout' )
-					/* translators: %d: 訂單金額 */
-					: \__( '金額不符：訂單金額是 %d 元，請核對差額，再決定補收或退款。', 'power_checkout' ),
-				$order_amount
-			);
-		}
-
-		$meta_keys = new EcpayMetaKeys( $order );
-		if ( ! $meta_keys->get_payment_detail() && '' === (string) $order->get_transaction_id() ) {
-			$meta_keys->settle_trade_no( $trade_no );
-			$meta_keys->update_payment_detail( $data );
-			$order->set_transaction_id( $transaction_id );
-			$order->save();
-			PendingPaymentWindow::restore_payment_method( $order, EcpgGateway::ID, '綠界站內付' );
-		}
-		$order->add_order_note(
-			$text . \sprintf(
-				/* translators: 1: 金額 2: 交易編號 3: 付款編號 */
-				\__( '綠界收到顧客付款 %1$d 元（交易編號 %2$s，付款編號 %3$s）。訂單狀態沒有變更；訂單頁不能退款時，請到綠界後台處理。', 'power_checkout' ),
-				$amount,
-				$transaction_id,
-				$trade_no
-			)
-		);
 	}
 }

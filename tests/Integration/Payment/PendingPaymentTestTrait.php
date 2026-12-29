@@ -192,6 +192,119 @@ trait PendingPaymentTestTrait {
 		\do_action( 'woocommerce_order_action_' . PendingPaymentWindow::ACTION_RELEASE, $fresh );
 	}
 
+	/** 讓訂單超過庫存保留時間，由 WooCommerce 真正的流程自動取消 */
+	private function cancel_by_timeout( \WC_Order $order, bool $is_cancelled = true ): void {
+		global $wpdb;
+		\update_option( 'woocommerce_manage_stock', 'yes' );
+		\update_option( 'woocommerce_hold_stock_minutes', '60' );
+		$fresh = $this->reload( $order );
+		$fresh->set_created_via( 'checkout' );
+		$fresh->save();
+		$old = \gmdate( 'Y-m-d H:i:s', \time() - 2 * \DAY_IN_SECONDS );
+		$wpdb->update( "{$wpdb->prefix}wc_orders", [ 'date_updated_gmt' => $old ], [ 'id' => $order->get_id() ] );
+		$wpdb->update(
+			$wpdb->posts,
+			[
+				'post_modified'     => $old,
+				'post_modified_gmt' => $old,
+			],
+			[ 'ID' => $order->get_id() ]
+		);
+		\clean_post_cache( $order->get_id() );
+		\wc_cancel_unpaid_orders();
+		$this->assertSame( $is_cancelled ? 'cancelled' : 'pending', $this->reload( $order )->get_status(), '前提：WooCommerce 自動取消的結果' );
+	}
+
+	/** @var bool 這個測試是否已註冊信件 hook */
+	private bool $has_mail_hooks = false;
+
+	/**
+	 * 執行期間寄出的信件標題與狀態變更的次數；商品改成管理庫存（10 件）
+	 *
+	 * @param \WC_Order         $order    訂單
+	 * @param callable(): void  $callback 要執行的動作
+	 * @return array{mails: array<int, string>, changes: array<int, string>, stock: int}
+	 */
+	private function watch( \WC_Order $order, callable $callback ): array {
+		$item    = \current( $order->get_items() );
+		$product = $item instanceof \WC_Order_Item_Product ? $item->get_product() : null;
+		$this->assertInstanceOf( \WC_Product::class, $product );
+		$product->set_manage_stock( true );
+		$product->set_stock_quantity( 10 );
+		$product->save();
+		// 其他測試可能已建立過信件物件，hook 隨測試還原而消失；每個測試重新註冊一次
+		if ( ! $this->has_mail_hooks ) {
+			\remove_all_actions( 'woocommerce_order_status_pending_to_processing_notification' );
+			\remove_all_actions( 'woocommerce_order_status_cancelled_to_processing_notification' );
+			\WC_Emails::instance()->init();
+			$this->has_mail_hooks = true;
+		}
+
+		$mails   = [];
+		$changes = [];
+		$mail    = static function ( mixed $pre, array $args ) use ( &$mails ): bool {
+			$mails[] = $args['subject'];
+			return true;
+		};
+		$change  = static function ( int $id, string $from, string $to ) use ( &$changes ): void {
+			$changes[] = "{$from}>{$to}";
+		};
+		\add_filter( 'pre_wp_mail', $mail, 10, 2 );
+		\add_action( 'woocommerce_order_status_changed', $change, 10, 3 );
+		try {
+			$callback();
+		} finally {
+			\remove_filter( 'pre_wp_mail', $mail );
+			\remove_action( 'woocommerce_order_status_changed', $change );
+		}
+		return [
+			'mails'   => $mails,
+			'changes' => $changes,
+			'stock'   => (int) \wc_get_product( $product->get_id() )->get_stock_quantity(),
+		];
+	}
+
+	/** 入帳只發生一次：信件不重複、狀態變更一次、庫存扣一次 */
+	private function assert_settled_once( array $watched, string $from ): void {
+		$this->assertSame( [ "{$from}>processing" ], $watched['changes'], '狀態變更的 hook 只觸發一次' );
+		$this->assertNotSame( [], $watched['mails'], '前提：入帳會寄信' );
+		$this->assertSame( \array_unique( $watched['mails'] ), $watched['mails'], '同一封信只寄一次' );
+		$this->assertSame( 9, $watched['stock'], '庫存只扣一次' );
+	}
+
+	/**
+	 * 讓訂單寫入失敗
+	 *
+	 * @param string   $mode     once = 失敗一次；always = 整個請求都失敗；exception = 其他外掛在存檔前丟例外
+	 * @param string   $needle   寫入內容含這段文字才失敗
+	 * @param callable $callback 要執行的動作
+	 */
+	private function with_failing_save( string $mode, string $needle, callable $callback ): void {
+		global $wpdb;
+		$failed        = 0;
+		$query         = static function ( string $sql ) use ( $mode, $needle, &$failed ): string {
+			if ( 1 === \preg_match( '/^\s*(UPDATE|INSERT INTO)\s+`?\w*(wc_orders|posts|postmeta|wc_orders_meta)`?\s/i', $sql ) && \str_contains( $sql, $needle ) && ( 'always' === $mode || 0 === $failed ) ) {
+				++$failed;
+				return 'UPDATE pc_table_locked SET a = 1';
+			}
+			return $sql;
+		};
+		$throw         = static function () use ( &$failed ): void {
+			++$failed;
+			throw new \Exception( '其他外掛出錯' );
+		};
+		$is_suppressed = $wpdb->suppress_errors( true );
+		'exception' === $mode ? \add_action( 'woocommerce_before_order_object_save', $throw ) : \add_filter( 'query', $query );
+		try {
+			$callback();
+		} finally {
+			\remove_action( 'woocommerce_before_order_object_save', $throw );
+			\remove_filter( 'query', $query );
+			$wpdb->suppress_errors( $is_suppressed );
+		}
+		$this->assertGreaterThan( 0, $failed, '前提：真的有寫入失敗' );
+	}
+
 	/** 訂單備註中含指定文字的數量 */
 	private function count_notes( \WC_Order $order, string $text ): int {
 		return \count( \array_filter( \wc_get_order_notes( [ 'order_id' => $order->get_id() ] ), static fn( $note ): bool => \str_contains( $note->content, $text ) ) );
