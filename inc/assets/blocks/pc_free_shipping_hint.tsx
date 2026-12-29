@@ -32,6 +32,9 @@ const NAMESPACE = 'power-checkout'
 /** WC 區塊購物車 data store 名稱 */
 const CART_STORE = 'wc/store/cart'
 
+/** 結帳頁的 slot context；購物車頁是 'woocommerce/cart' */
+const CHECKOUT_CONTEXT = 'woocommerce/checkout'
+
 /** 後端注入的免運提示資料 */
 type TFreeShippingHint = {
 	/** 是否已達免運門檻 */
@@ -86,8 +89,13 @@ const useFreeShippingHint = (): TFreeShippingHint | null =>
 /**
  * 免運提示元件
  * 依後端資料顯示「再買 X 元即可享免運」或「已享免運」；無資料時不渲染
+ *
+ * 結帳頁的訂單摘要有外框，WC 的小計、總計各自留 16px 左右內距，色塊要自己留才會對齊（issue #209）；
+ * 購物車頁沒有外框、各列貼齊邊緣，不可縮排。
+ * @param props         slot fill 傳入的屬性
+ * @param props.context 目前所在頁面
  */
-const FreeShippingHint = (): unknown => {
+const FreeShippingHint = ({ context }: { context?: string }): unknown => {
 	const hint = useFreeShippingHint()
 	if (!hint) return null
 
@@ -105,7 +113,7 @@ const FreeShippingHint = (): unknown => {
 				color: hint.text_color,
 				padding: '8px 12px',
 				borderRadius: '8px',
-				margin: '8px 0',
+				margin: context === CHECKOUT_CONTEXT ? '8px 16px' : '8px 0',
 				fontSize: '14px',
 			},
 		},
