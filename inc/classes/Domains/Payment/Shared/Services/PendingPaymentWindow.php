@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace J7\PowerCheckout\Domains\Payment\Shared\Services;
 
 use J7\PowerCheckout\Domains\Payment\Shared\Helpers\OrderLock;
+use J7\PowerCheckout\Domains\Payment\Shared\Helpers\OrderStatusWriter;
 
 /**
  * 已送出但結果未定的付款：記錄何時開始等，最多等 30 分鐘，商家可提早放行
@@ -179,6 +180,7 @@ final class PendingPaymentWindow {
 	 * @param int       $expected       訂單應收金額
 	 * @param string    $transaction_id 交易編號（空字串 = 用付款編號）
 	 * @return void
+	 * @throws \RuntimeException 狀態或備註沒有寫進資料庫（不標記，再收到同一筆時會接著處理）
 	 */
 	public static function hold( \WC_Order $order, string $gateway, string $provider, string $ref, string $paid, int $expected, string $transaction_id = '' ): void {
 		if ( self::is_held( $order, $ref ) ) {
@@ -188,10 +190,9 @@ final class PendingPaymentWindow {
 
 		// 商家自訂的狀態（例：出貨中）或已取消的訂單不動，只留備註
 		if ( $order->needs_payment() || $order->has_status( [ 'pending', 'failed', 'on-hold' ] ) ) {
-			$order->set_transaction_id( $transaction_id );
-			$order->update_status( 'on-hold' );
+			OrderStatusWriter::write( $order, 'on-hold', null, [ 'transaction_id' => $transaction_id ] );
 		}
-		$order->add_order_note(
+		$note_id = $order->add_order_note(
 			\sprintf(
 				/* translators: 1: 金流名稱 2: 平台實收 3: 訂單應收 4: 付款編號 5: 交易編號 */
 				\__( '⚠️ %1$s已收到款項，但金額不符：實收 %2$s 元，訂單應收 %3$d 元（付款編號 %4$s，交易編號 %5$s）。訂單先不出貨，顧客也不能再付款。請到%1$s後台確認，補收差額或退款後，再手動更改訂單狀態。', 'power_checkout' ),
@@ -202,6 +203,9 @@ final class PendingPaymentWindow {
 				$transaction_id
 			)
 		);
+		if ( ! $note_id ) {
+			throw new \RuntimeException( "訂單 #{$order->get_id()} 的備註沒有寫進資料庫" );
+		}
 
 		// 最後才標記：中途被中斷時，平台重送會再處理一次
 		$records         = \array_diff_key( self::get_records( $order ), [ $ref => 0 ] );
@@ -331,6 +335,9 @@ final class PendingPaymentWindow {
 		$previous = $order->get_payment_method_title();
 		$order->set_payment_method( \WC()->payment_gateways()->payment_gateways()[ $gateway ] ?? $gateway );
 		$order->save();
+		if ( OrderLock::fresh( $order )->get_payment_method() !== $order->get_payment_method() ) {
+			return; // 沒有寫進資料庫，不留不實的備註
+		}
 		$order->add_order_note(
 			\sprintf(
 				/* translators: 1: 金流名稱 2: 顧客後來改選的付款方式 */
@@ -349,17 +356,17 @@ final class PendingPaymentWindow {
 	 * @param string    $ref      付款編號
 	 * @param string    $amount   實收金額（空字串 = 不寫金額與交易編號）
 	 * @param string    $transaction_id 交易編號
-	 * @return void
+	 * @return bool 訂單上是否已有這則備註；false = 備註沒有寫進資料庫
 	 */
-	public static function note_extra_payment( \WC_Order $order, string $provider, string $ref, string $amount = '', string $transaction_id = '' ): void {
+	public static function note_extra_payment( \WC_Order $order, string $provider, string $ref, string $amount = '', string $transaction_id = '' ): bool {
 		$is_noted = \array_filter(
 			\wc_get_order_notes( [ 'order_id' => $order->get_id() ] ),
 			static fn( $note ): bool => \str_contains( (string) $note->content, $ref ) && \str_contains( (string) $note->content, '疑似重複付款' )
 		);
 		if ( $is_noted ) {
-			return;
+			return true;
 		}
-		$order->add_order_note(
+		return (bool) $order->add_order_note(
 			\sprintf(
 				/* translators: 1: 金流名稱 2: 付款編號 3: 訂單目前的付款方式 */
 				\__( '⚠️ %1$s疑似重複付款：訂單的付款方式是「%3$s」，又收到一筆%1$s的付款（%2$s）。訂單狀態沒有變更，請到%1$s後台確認是否需要退款；若這張是貨到付款，請不要再向顧客收款。', 'power_checkout' ),

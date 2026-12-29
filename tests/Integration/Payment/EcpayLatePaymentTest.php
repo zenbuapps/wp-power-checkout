@@ -524,4 +524,339 @@ final class EcpayLatePaymentTest extends TestCase {
 			$order->delete( true );
 		}
 	}
+
+	// ========== 訂單沒有寫進資料庫 ==========
+
+	/** @return array<string, array{string, bool, string, string}> 金流 × 訂單儲存方式 × 失敗方式 × 訂單狀態 */
+	public static function provide_failures(): array {
+		$cases = [];
+		foreach ( self::provide_gateways() as $name => $case ) {
+			foreach ( [ 'once', 'always', 'exception' ] as $mode ) {
+				foreach ( [ 'pending', 'on-hold' ] as $status ) {
+					$cases[ "{$name} {$mode} {$status}" ] = [ ...$case, $mode, $status ];
+				}
+			}
+		}
+		return $cases;
+	}
+
+	/**
+	 * @group error
+	 * @dataProvider provide_failures
+	 */
+	public function test_處理中沒有寫進資料庫_重送後補入帳且只處理一次( string $gateway, bool $hpos, string $mode, string $status ): void {
+		$order = $this->create_order( $gateway, $hpos );
+		$this->set_status( $order, $status );
+		$watched = $this->watch(
+			$order,
+			function () use ( $order, $gateway, $mode, $status ): void {
+				$this->with_failing_save( $mode, 'wc-processing', fn() => $this->notify( $gateway ) );
+				$this->assertSame( $status, $this->status( $order ) );
+				$this->assertNotContains( $this->first, ( new EcpayMetaKeys( $this->reload( $order ) ) )->get_handled_trade_nos(), '沒入帳就不可記成已處理' );
+				$this->notify( $gateway );
+				$this->assertSame( 'processing', $this->status( $order ), '重送要補入帳' );
+				$this->notify( $gateway );
+			}
+		);
+		if ( 'pending' === $status ) {
+			$this->assert_settled_once( $watched, $status );
+		} else {
+			$this->assertSame( [ 'on-hold>processing' ], $watched['changes'] );
+		}
+		$this->assertSame( 1, $this->count_notes( $order, '付款結果通知' ) );
+		$this->assertSame( 0, $this->count_notes( $order, '⚠️' ) );
+
+		$this->set_status( $order, 'on-hold' );
+		$this->notify( $gateway );
+		$this->assertSame( 'on-hold', $this->status( $order ), '補入帳後再重送不可再改狀態' );
+	}
+
+	/**
+	 * @group error
+	 * @dataProvider provide_gateways
+	 */
+	public function test_取消後收款的交易編號沒存成功_重送後補存且備註一次( string $gateway, bool $hpos ): void {
+		foreach ( [ 'once', 'always' ] as $mode ) {
+			$order = $this->create_order( $gateway, $hpos );
+			$this->set_status( $order, 'cancelled' );
+			// HPOS 存在訂單資料表，訂單存在 posts 時是一筆 meta
+			$this->with_failing_save( $mode, $this->txn( $this->first ), fn() => $this->notify( $gateway ) );
+			$this->notify( $gateway );
+			$this->notify( $gateway );
+			$fresh = $this->reload( $order );
+			$this->assertSame( 'cancelled', $fresh->get_status() );
+			$this->assertSame( $this->txn( $this->first ), $fresh->get_transaction_id(), '重送要補存交易編號' );
+			$this->assertSame( $this->txn( $this->first ), EcpayPaymentType::get_trade_no( $fresh ) );
+			$this->assertSame( 1, $this->count_notes( $order, '訂單已取消但收到付款' ) );
+		}
+	}
+
+	/**
+	 * 站內付金額不符轉保留：狀態沒寫成功時不可記成已處理
+	 *
+	 * @group error
+	 * @dataProvider provide_storage
+	 */
+	public function test_站內付金額不符_保留沒寫進資料庫_重送後補上( bool $hpos ): void {
+		foreach ( [ 'once', 'always', 'exception' ] as $mode ) {
+			$order = $this->create_order( EcpgGateway::ID, $hpos );
+			$this->with_failing_save( $mode, 'wc-on-hold', fn() => $this->notify( EcpgGateway::ID, '', 'Credit_CreditCard', 1, 900 ) );
+			$this->assertSame( 'pending', $this->status( $order ) );
+			$this->notify( EcpgGateway::ID, '', 'Credit_CreditCard', 1, 900 );
+			$this->notify( EcpgGateway::ID, '', 'Credit_CreditCard', 1, 900 );
+			$this->assertSame( 'on-hold', $this->status( $order ) );
+			$this->assertSame( 1, $this->count_notes( $order, '但金額不符' ) );
+		}
+	}
+
+	/**
+	 * @group edge
+	 * @dataProvider provide_gateways
+	 */
+	public function test_備註沒有寫進資料庫_重送時補上( string $gateway, bool $hpos ): void {
+		$block = static fn( array $data ): array => [ 'comment_content' => \str_repeat( 'x', 70000 ) ] + $data;
+		foreach ( [ 'cancelled', 'on-hold', 'processing' ] as $status ) {
+			$order = $this->create_order( $gateway, $hpos );
+			if ( 'cancelled' !== $status ) {
+				$this->notify( $gateway );
+			}
+			$this->set_status( $order, $status );
+			\add_filter( 'woocommerce_new_order_note_data', $block );
+			$this->notify( $gateway, $this->second );
+			\remove_filter( 'woocommerce_new_order_note_data', $block );
+			$this->assertSame( 0, $this->count_notes( $order, '⚠️' ), '前提：備註沒寫進去' );
+			$this->notify( $gateway, $this->second );
+			$this->notify( $gateway, $this->second );
+			$this->assertSame( 1, $this->count_notes( $order, '⚠️' ), $status );
+		}
+	}
+
+	// ========== 付款失敗通知重複送來 ==========
+
+	/**
+	 * @group edge
+	 * @dataProvider provide_gateways
+	 */
+	public function test_已取消或保留的訂單_同一筆失敗通知只留一次備註( string $gateway, bool $hpos ): void {
+		foreach ( [ 'cancelled', 'on-hold' ] as $status ) {
+			$order = $this->create_order( $gateway, $hpos );
+			if ( 'on-hold' === $status ) {
+				$this->notify( $gateway );
+			}
+			$this->set_status( $order, $status );
+			for ( $i = 0; $i < 3; $i++ ) {
+				$this->notify( $gateway, $this->second, 'Credit_CreditCard', 10100058 );
+			}
+			$this->assertSame( $status, $this->status( $order ) );
+			$this->assertSame( 1, $this->count_notes( $order, '先前的付款失敗' ) );
+
+			$this->notify( $gateway, $this->second );
+			$this->assertSame( $status, $this->status( $order ) );
+			$this->assertSame( 1, $this->count_notes( $order, 'cancelled' === $status ? '訂單已取消但收到付款' : '疑似重複付款' ), '同一編號之後付款成功仍要處理' );
+		}
+	}
+
+	/**
+	 * @group edge
+	 * @dataProvider provide_gateways
+	 */
+	public function test_取消後失敗_商家改回等待付款後同一編號付款成功_照舊入帳( string $gateway, bool $hpos ): void {
+		$order = $this->create_order( $gateway, $hpos );
+		$this->set_status( $order, 'cancelled' );
+		$this->notify( $gateway, $this->first, 'Credit_CreditCard', 10100058 );
+		$this->set_status( $order, 'pending' );
+		$this->notify( $gateway );
+		$this->assertSame( 'processing', $this->status( $order ) );
+	}
+
+	/**
+	 * @group edge
+	 * @dataProvider provide_storage
+	 */
+	public function test_顧客改用銀行轉帳保留中_站內付失敗通知只留一次備註( bool $hpos ): void {
+		$order = $this->create_order( EcpgGateway::ID, $hpos );
+		$fresh = $this->reload( $order );
+		$fresh->set_payment_method( 'bacs' );
+		$fresh->update_status( 'on-hold' );
+		$this->notify( EcpgGateway::ID, '', 'Credit_CreditCard', 10100058 );
+		$this->notify( EcpgGateway::ID, '', 'Credit_CreditCard', 10100058 );
+		$this->assertSame( 'on-hold', $this->status( $order ) );
+		$this->assertSame( 1, $this->count_notes( $order, '先前的付款失敗' ) );
+	}
+
+	// ========== WooCommerce 庫存保留逾時自動取消 ==========
+
+	private function is_marked( \WC_Order $order ): bool {
+		return $this->reload( $order )->meta_exists( '_pc_ecpay_timeout_cancelled' );
+	}
+
+	/**
+	 * @group happy
+	 * @dataProvider provide_gateways
+	 */
+	public function test_逾時自動取消後收到款項_照舊入帳且只處理一次( string $gateway, bool $hpos ): void {
+		foreach ( [ 'Credit_CreditCard', 'ATM_LAND' ] as $type ) {
+			$order = $this->create_order( $gateway, $hpos );
+			$this->cancel_by_timeout( $order );
+			$this->assertTrue( $this->is_marked( $order ) );
+			$watched = $this->watch(
+				$order,
+				function () use ( $gateway, $type ): void {
+					$this->notify( $gateway, '', $type );
+					$this->notify( $gateway, '', $type );
+				}
+			);
+			$this->assertSame( 'processing', $this->status( $order ) );
+			$this->assert_settled_once( $watched, 'cancelled' );
+			$this->assertFalse( $this->is_marked( $order ) );
+			$this->assertSame( 0, $this->count_notes( $order, '⚠️' ) );
+			$this->assertNotNull( $this->reload( $order )->get_date_paid() );
+
+			$this->notify( $gateway, $this->second, $type );
+			$this->assertSame( 1, $this->count_notes( $order, '疑似重複付款' ), '第二筆只留備註' );
+			$this->set_status( $order, 'cancelled' );
+			$this->notify( $gateway, '', $type );
+			$this->assertSame( 'cancelled', $this->status( $order ), '入帳後商家自己取消，重送不可再入帳' );
+		}
+	}
+
+	/**
+	 * @group error
+	 * @dataProvider provide_gateways
+	 */
+	public function test_逾時自動取消後收到款項_沒寫進資料庫_重送後補入帳( string $gateway, bool $hpos ): void {
+		foreach ( [ 'once', 'always', 'exception' ] as $mode ) {
+			$order = $this->create_order( $gateway, $hpos );
+			$this->cancel_by_timeout( $order );
+			$watched = $this->watch(
+				$order,
+				function () use ( $order, $gateway, $mode ): void {
+					$this->with_failing_save( $mode, 'wc-processing', fn() => $this->notify( $gateway ) );
+					$this->assertSame( 'cancelled', $this->status( $order ) );
+					$this->notify( $gateway );
+				}
+			);
+			$this->assertSame( 'processing', $this->status( $order ), $mode );
+			$this->assert_settled_once( $watched, 'cancelled' );
+			$this->assertSame( 0, $this->count_notes( $order, '⚠️' ) );
+		}
+	}
+
+	/**
+	 * @group security
+	 * @dataProvider provide_gateways
+	 */
+	public function test_逾時自動取消_金額不符或已退款或收過款都不入帳( string $gateway, bool $hpos ): void {
+		$order = $this->create_order( $gateway, $hpos );
+		$this->cancel_by_timeout( $order );
+		$this->notify( $gateway, '', 'Credit_CreditCard', 1, 900 );
+		$this->notify( $gateway, $this->second );
+		$this->assertSame( 'cancelled', $this->status( $order ), '金額不符、第二筆付款' );
+		$this->assertSame( 2, $this->count_notes( $order, '訂單已取消但收到付款' ) );
+
+		foreach ( [
+			300  => 'cancelled',
+			1000 => 'refunded',
+		] as $amount => $expected ) {
+			$order = $this->create_order( $gateway, $hpos );
+			$this->cancel_by_timeout( $order );
+			$refund = \wc_create_refund(
+				[
+					'order_id' => $order->get_id(),
+					'amount'   => $amount,
+				]
+			);
+			$this->assertInstanceOf( \WC_Order_Refund::class, $refund );
+			$this->assertSame( $expected, $this->status( $order ), '前提' );
+			$this->notify( $gateway );
+			$this->assertSame( $expected, $this->status( $order ), "已退款 {$amount}" );
+		}
+
+		// 已入帳 → 商家改回等待付款 → 逾時取消：同一筆重送、另一筆付款都不入帳
+		$order = $this->create_order( $gateway, $hpos );
+		$this->notify( $gateway );
+		$this->set_status( $order, 'pending' );
+		$this->cancel_by_timeout( $order );
+		$this->notify( $gateway );
+		$this->notify( $gateway, $this->second );
+		$this->assertSame( 'cancelled', $this->status( $order ) );
+		$this->assertSame( 1, $this->count_notes( $order, '訂單已取消但收到付款' ) );
+	}
+
+	/**
+	 * @group edge
+	 * @dataProvider provide_gateways
+	 */
+	public function test_逾時自動取消後又改過狀態_以最後一次取消為準( string $gateway, bool $hpos ): void {
+		$order = $this->create_order( $gateway, $hpos );
+		$this->cancel_by_timeout( $order );
+		$this->set_status( $order, 'pending' );
+		$this->assertFalse( $this->is_marked( $order ), '改回等待付款就清掉標記' );
+		$this->set_status( $order, 'cancelled' );
+		$this->assertFalse( $this->is_marked( $order ) );
+		$this->notify( $gateway );
+		$this->assertSame( 'cancelled', $this->status( $order ), '最後是客人自己取消' );
+		$this->assertSame( 1, $this->count_notes( $order, '訂單已取消但收到付款' ) );
+
+		$order = $this->create_order( $gateway, $hpos );
+		$this->set_status( $order, 'cancelled' );
+		$this->set_status( $order, 'pending' );
+		$this->cancel_by_timeout( $order );
+		$this->notify( $gateway );
+		$this->assertSame( 'processing', $this->status( $order ), '最後是逾時取消' );
+	}
+
+	/**
+	 * @group edge
+	 * @dataProvider provide_gateways
+	 */
+	public function test_其他外掛改成不自動取消_不留標記( string $gateway, bool $hpos ): void {
+		foreach ( [ 20, PHP_INT_MAX ] as $priority ) {
+			$order = $this->create_order( $gateway, $hpos );
+			\add_filter( 'woocommerce_cancel_unpaid_order', '__return_false', $priority );
+			$this->cancel_by_timeout( $order, false );
+			\remove_filter( 'woocommerce_cancel_unpaid_order', '__return_false', $priority );
+			$this->assertFalse( $this->is_marked( $order ) );
+
+			$this->set_status( $order, 'cancelled' );
+			$this->assertFalse( $this->is_marked( $order ) );
+			$this->notify( $gateway );
+			$this->assertSame( 'cancelled', $this->status( $order ) );
+		}
+	}
+
+	/**
+	 * 自動取消沒有寫進資料庫：之後客人自己取消，不可當成逾時取消
+	 *
+	 * @group error
+	 * @dataProvider provide_gateways
+	 */
+	public function test_自動取消沒寫進資料庫_之後客人取消_不算逾時取消( string $gateway, bool $hpos ): void {
+		$order = $this->create_order( $gateway, $hpos );
+		$this->with_failing_save( 'always', 'wc-cancelled', fn() => $this->cancel_by_timeout( $order, false ) );
+		$this->set_status( $order, 'cancelled' );
+		$this->notify( $gateway );
+		$this->assertSame( 'cancelled', $this->status( $order ) );
+	}
+
+	/**
+	 * @group edge
+	 * @dataProvider provide_gateways
+	 */
+	public function test_逾時自動取消後先失敗再成功_照舊入帳( string $gateway, bool $hpos ): void {
+		$order = $this->create_order( $gateway, $hpos );
+		$this->cancel_by_timeout( $order );
+		$this->notify( $gateway, '', 'Credit_CreditCard', 10100058 );
+		$this->assertSame( 'cancelled', $this->status( $order ) );
+		$this->notify( $gateway );
+		$this->assertSame( 'processing', $this->status( $order ) );
+	}
+
+	/** @group edge */
+	public function test_沒用過綠界的訂單_逾時取消不留標記(): void {
+		$this->use_storage( true );
+		$order = $this->create_pending_order( 'bacs' );
+		$this->cancel_by_timeout( $order );
+		$this->assertFalse( $this->is_marked( $order ) );
+	}
 }

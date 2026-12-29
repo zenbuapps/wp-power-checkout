@@ -120,16 +120,22 @@ final class PendingManager {
 				PendingPaymentWindow::close( $order, $trade_no ); // 已在綠界後台全額退款，不能入帳
 				continue;
 			}
-			PendingPaymentWindow::settle(
-				$order,
-				static function () use ( $order, $data, $trade_no ): void {
-					if ( $order->needs_payment() ) { // 查詢期間付款通知可能已經入帳
-						( new StatusManager( $data, $order ) )->update_order_status();
-					} elseif ( $order->has_status( 'cancelled' ) ) { // 已取消的訂單不入帳，只留備註
-						self::settle( $order, $trade_no, $data );
+			try {
+				PendingPaymentWindow::settle(
+					$order,
+					static function () use ( $order, $data, $trade_no ): void {
+						if ( $order->needs_payment() ) { // 查詢期間付款通知可能已經入帳
+							( new StatusManager( $data, $order ) )->update_order_status();
+						} elseif ( $order->has_status( 'cancelled' ) ) { // 逾時自動取消的照舊入帳，其他只留備註
+							self::settle( $order, $trade_no, $data );
+						}
 					}
-				}
-			);
+				);
+			} catch ( \Throwable $e ) {
+				// 沒有寫進資料庫：紀錄還在，頁面顯示「付款確認中」，之後再查一次
+				Plugin::logger( "綠界站內付查到已付款但入帳失敗 #{$order->get_id()}", 'error', [ 'error' => $e->getMessage() ] );
+				return;
+			}
 			if ( ! $order->needs_payment() ) {
 				return;
 			}
@@ -205,7 +211,7 @@ final class PendingManager {
 		// 訂單已收過別筆款項：和付款通知一樣留「疑似重複付款」。其餘不在等待付款的訂單（取消、商家手動改過狀態）只留備註
 		$is_current   = EcpgGateway::ID === $order->get_payment_method() && ( new EcpayMetaKeys( $order ) )->get_trade_no() === $trade_no;
 		$is_duplicate = ! $is_current && ( $order->is_paid() || $order->has_status( 'refunded' ) );
-		$is_payable   = $order->has_status( [ 'pending', 'failed', 'on-hold' ] );
+		$is_payable   = $order->has_status( [ 'pending', 'failed', 'on-hold' ] ) || LatePaymentManager::can_settle_timeout_cancelled( $order, $trade_no, $data );
 		if ( 'TWD' === $order->get_currency() && ( $is_payable || $is_duplicate ) ) {
 			EcpgCallback::apply( $order, $data, $trade_no );
 		} else {

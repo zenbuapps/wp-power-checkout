@@ -205,24 +205,29 @@ final class EcpgCallback extends ApiBase {
 	 * @return void
 	 */
 	private static function note_duplicate_payment( \WC_Order $order, array $decrypted, string $trade_no ): void {
-		PendingPaymentWindow::close( $order, $trade_no );
-		if ( ! self::is_paid_notice( $decrypted ) ) {
-			return;
+		if ( self::is_paid_notice( $decrypted ) && ! self::note_paid_twice( $order, $trade_no ) ) {
+			throw new \Exception( "訂單 #{$order->get_id()} 的重複付款備註沒有寫進資料庫" );
 		}
+		PendingPaymentWindow::close( $order, $trade_no );
+	}
+
+	/**
+	 * @param \WC_Order $order    訂單
+	 * @param string    $trade_no 通知的 MerchantTradeNo
+	 * @return bool false = 該留的備註沒有寫進資料庫
+	 */
+	private static function note_paid_twice( \WC_Order $order, string $trade_no ): bool {
 
 		$settled = ( new EcpayMetaKeys( $order ) )->get_trade_no();
 		if ( EcpgGateway::ID !== $order->get_payment_method() ) {
 			// 訂單已用別家付款：沒有這一筆的收款紀錄才提醒（有的話是商家事後改了付款方式）
-			if ( ! self::is_recorded( $order, $trade_no ) ) {
-				PendingPaymentWindow::note_extra_payment( $order, '綠界站內付', $trade_no );
-			}
-			return;
+			return self::is_recorded( $order, $trade_no ) || PendingPaymentWindow::note_extra_payment( $order, '綠界站內付', $trade_no );
 		}
 		if ( $trade_no === $settled || LatePaymentManager::is_handled( $order, $trade_no ) ) {
-			return;
+			return true;
 		}
 
-		$order->add_order_note(
+		$note_id = $order->add_order_note(
 			\sprintf(
 				/* translators: 1: 本次通知的 MerchantTradeNo, 2: 訂單已記錄的付款編號 */
 				\__( '⚠️ 疑似重複付款：此訂單已入帳（付款編號 %2$s），又收到 MerchantTradeNo %1$s 的綠界站內付付款成功通知。訂單狀態與付款明細未變更，請至綠界廠商後台核對，必要時人工退款。', 'power_checkout' ),
@@ -230,7 +235,11 @@ final class EcpgCallback extends ApiBase {
 				'' !== $settled ? $settled : '-'
 			)
 		);
+		if ( ! $note_id ) {
+			return false;
+		}
 		( new EcpayMetaKeys( $order ) )->add_handled_trade_no( $trade_no );
+		return true;
 	}
 
 	/**

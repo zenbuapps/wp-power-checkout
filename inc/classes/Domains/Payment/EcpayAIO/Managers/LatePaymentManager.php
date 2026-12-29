@@ -7,7 +7,11 @@ namespace J7\PowerCheckout\Domains\Payment\EcpayAIO\Managers;
 use J7\PowerCheckout\Domains\Payment\EcpayAIO\Shared\Enums\EcpayPaymentMethod;
 use J7\PowerCheckout\Domains\Payment\EcpayAIO\Shared\Helpers\EcpayMetaKeys;
 use J7\PowerCheckout\Domains\Payment\EcpayAIO\Shared\Helpers\EcpayPaymentType;
+use J7\PowerCheckout\Domains\Payment\Shared\Enums\OrderStatus;
+use J7\PowerCheckout\Domains\Payment\Shared\Helpers\OrderLock;
+use J7\PowerCheckout\Domains\Payment\Shared\Helpers\OrderStatusWriter;
 use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentWindow;
+use J7\WpUtils\Classes\WP;
 
 /**
  * 綠界付款結果在訂單已入帳或已取消後才到：不改訂單狀態（跳轉付款與站內付共用）
@@ -37,7 +41,9 @@ final class LatePaymentManager {
 		}
 
 		if ( ! $is_paid ) {
-			$order->add_order_note(
+			self::note_failure(
+				$order,
+				$trade_no,
 				\sprintf(
 					/* translators: 1: 金流名稱 2: 付款編號 3: 錯誤代碼 4: 錯誤訊息 */
 					\__( '%1$s先前的付款失敗（付款編號 %2$s，RtnCode：%3$s，RtnMsg：%4$s）。訂單狀態沒有變更。', 'power_checkout' ),
@@ -50,14 +56,128 @@ final class LatePaymentManager {
 			return true;
 		}
 
+		if ( self::can_settle_timeout_cancelled( $order, $trade_no, $data ) ) {
+			return false;
+		}
+
 		if ( $order->has_status( 'cancelled' ) ) {
 			self::note_not_settled( $order, $gateway, $provider, $trade_no, $data );
 			return true;
 		}
 
-		PendingPaymentWindow::note_extra_payment( $order, $provider, $trade_no, EcpayPaymentType::extract( $data, 'TradeAmt' ), EcpayPaymentType::extract( $data, 'TradeNo' ) );
+		if ( ! PendingPaymentWindow::note_extra_payment( $order, $provider, $trade_no, EcpayPaymentType::extract( $data, 'TradeAmt' ), EcpayPaymentType::extract( $data, 'TradeNo' ) ) ) {
+			self::throw_not_saved( $order );
+		}
 		( new EcpayMetaKeys( $order ) )->add_handled_trade_no( $trade_no );
 		return true;
+	}
+
+	/**
+	 * 入帳：確認「處理中」真的寫進資料庫，才記錄這筆付款已處理
+	 *
+	 * @param \WC_Order $order    訂單（其他變更請先儲存）
+	 * @param string    $trade_no MerchantTradeNo
+	 * @return void
+	 * @throws \RuntimeException 沒有寫進資料庫（不記錄，之後重送或背景查詢會再入帳）
+	 */
+	public static function settle( \WC_Order $order, string $trade_no ): void {
+		OrderStatusWriter::write( $order, OrderStatus::PROCESSING->value, static fn() => ( new EcpayMetaKeys( $order ) )->add_handled_trade_no( $trade_no ) );
+	}
+
+	/**
+	 * 存付款明細並留備註；同一筆付款上次入帳中斷時已經留過就不重複
+	 *
+	 * @param \WC_Order            $order    訂單
+	 * @param string               $title    備註標題
+	 * @param string               $trade_no MerchantTradeNo
+	 * @param array<string, mixed> $data     付款結果
+	 * @return void
+	 */
+	public static function record_payment_detail( \WC_Order $order, string $title, string $trade_no, array $data ): void {
+		$meta_keys  = new EcpayMetaKeys( $order );
+		$is_resumed = $meta_keys->get_paid_trade_no() === $trade_no && '1' === EcpayPaymentType::extract( $data, 'RtnCode' );
+		$meta_keys->update_payment_detail( $data );
+		if ( ! $is_resumed || ! self::has_note( $order, $title, $trade_no ) ) {
+			$order->add_order_note( WP::array_to_html( $data, [ 'title' => $title ] ) );
+		}
+	}
+
+	/**
+	 * 不動訂單狀態的付款失敗：同一個付款編號只留一次備註，之後付款成功仍照常處理
+	 *
+	 * @param \WC_Order $order    訂單
+	 * @param string    $trade_no MerchantTradeNo
+	 * @param string    $note     備註
+	 * @return void
+	 */
+	public static function note_failure( \WC_Order $order, string $trade_no, string $note ): void {
+		$meta_keys = new EcpayMetaKeys( $order );
+		if ( ! $meta_keys->is_failure_noted( $trade_no ) && $order->add_order_note( $note ) ) {
+			$meta_keys->add_noted_failure( $trade_no );
+		}
+	}
+
+	/**
+	 * WooCommerce 庫存保留逾時自動取消的訂單，第一次收到款項且金額相符時照舊入帳
+	 *
+	 * 更新前就取消的訂單沒有標記，無法分辨是誰取消的，一律不入帳。
+	 *
+	 * @param \WC_Order            $order    訂單
+	 * @param string               $trade_no MerchantTradeNo
+	 * @param array<string, mixed> $data     付款結果
+	 * @return bool
+	 */
+	public static function can_settle_timeout_cancelled( \WC_Order $order, string $trade_no, array $data ): bool {
+		$meta_keys = new EcpayMetaKeys( $order );
+		if ( ! $order->has_status( 'cancelled' ) || ! $meta_keys->is_timeout_cancelled() || ! self::is_amount_matched( $order, $data ) ) {
+			return false;
+		}
+		if ( (float) $order->get_total_refunded() > 0 || (int) EcpayPaymentType::extract( $data, 'RefundAmount' ) > 0 ) {
+			return false;
+		}
+		if ( [] !== $meta_keys->get_handled_trade_nos() || '' !== (string) $order->get_transaction_id() ) {
+			return false;
+		}
+		// 同一筆上次入帳到一半失敗：付款明細與付款時間可能已經寫入，要接著入帳
+		$paid_trade_no = $meta_keys->get_paid_trade_no();
+		return $paid_trade_no === $trade_no ? $meta_keys->has_handled_record() : '' === $paid_trade_no && null === $order->get_date_paid();
+	}
+
+	/**
+	 * 幣別是新台幣，且實收金額等於訂單金額
+	 *
+	 * @param \WC_Order            $order 訂單
+	 * @param array<string, mixed> $data  付款結果
+	 * @return bool
+	 */
+	private static function is_amount_matched( \WC_Order $order, array $data ): bool {
+		return 'TWD' === $order->get_currency() && (int) EcpayPaymentType::extract( $data, 'TradeAmt' ) === (int) \ceil( (float) $order->get_total() );
+	}
+
+	/**
+	 * 訂單上是否已有同時包含這兩段文字的備註
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @param string    $text  文字
+	 * @param string    $ref   付款編號
+	 * @return bool
+	 */
+	private static function has_note( \WC_Order $order, string $text, string $ref ): bool {
+		foreach ( \wc_get_order_notes( [ 'order_id' => $order->get_id() ] ) as $note ) {
+			if ( \str_contains( (string) $note->content, $text ) && \str_contains( (string) $note->content, $ref ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * @param \WC_Order $order 訂單
+	 * @return never
+	 * @throws \RuntimeException 一律丟出，呼叫端才不會當成已處理
+	 */
+	private static function throw_not_saved( \WC_Order $order ): never {
+		throw new \RuntimeException( "綠界付款結果沒有完整寫入訂單 #{$order->get_id()}，再收到同一筆時會接著處理" );
 	}
 
 	/**
@@ -78,11 +198,12 @@ final class LatePaymentManager {
 
 		// 舊版入帳的訂單沒有記錄付款編號，看有沒有付款時間
 		$is_legacy = ! $meta_keys->has_handled_record();
-		if ( null !== $order->get_date_paid() ) {
-			return $is_legacy || ! $order->needs_payment();
+		if ( ! $is_legacy ) {
+			return false; // 入帳中斷：付款時間可能已寫入，但狀態沒寫成功
 		}
 		// 只含虛擬可下載商品的訂單，WooCommerce 在「處理中」時不寫付款時間
-		return $is_legacy && ! $order->needs_processing() && ! $order->has_status( [ 'pending', 'failed', 'cancelled' ] ) && ! PendingPaymentWindow::is_held( $order, $trade_no );
+		return null !== $order->get_date_paid()
+		|| ( ! $order->needs_processing() && ! $order->has_status( [ 'pending', 'failed', 'cancelled' ] ) && ! PendingPaymentWindow::is_held( $order, $trade_no ) );
 	}
 
 	/**
@@ -122,7 +243,7 @@ final class LatePaymentManager {
 		$order_amount   = (int) \ceil( (float) $order->get_total() );
 		$transaction_id = EcpayPaymentType::extract( $data, 'TradeNo' );
 		$transaction_id = '' !== $transaction_id ? $transaction_id : $trade_no;
-		$is_matched     = 'TWD' === $order->get_currency() && $amount === $order_amount;
+		$is_matched     = self::is_amount_matched( $order, $data );
 		$text           = match ( true ) {
 			'TWD' !== $order->get_currency()  => \__( '⚠️ 收到付款，但訂單幣別不是新台幣，沒有自動入帳，請確認金額。', 'power_checkout' ),
 			$order->has_status( 'cancelled' ) => \__( '⚠️ 訂單已取消但收到付款，請確認並退款。', 'power_checkout' ),
@@ -143,17 +264,22 @@ final class LatePaymentManager {
 
 		// 這張訂單唯一的一筆收款才存成訂單的付款明細，商家才能在訂單頁退款；已有別筆收款時不可蓋掉
 		$meta_keys = new EcpayMetaKeys( $order );
-		$is_stored = \in_array( $meta_keys->get_paid_trade_no(), [ '', $trade_no ], true ) && '' === (string) $order->get_transaction_id();
+		$is_stored = \in_array( $meta_keys->get_paid_trade_no(), [ '', $trade_no ], true ) && \in_array( (string) $order->get_transaction_id(), [ '', $transaction_id ], true );
+		$is_saved  = true;
 		if ( $is_stored ) {
 			$meta_keys->settle_trade_no( $trade_no );
 			$meta_keys->update_payment_detail( $data );
 			$order->set_transaction_id( $transaction_id );
 			$order->save();
 			PendingPaymentWindow::restore_payment_method( $order, $gateway, $provider );
+
+			$fresh     = OrderLock::fresh( $order );
+			$is_saved  = $transaction_id === (string) $fresh->get_transaction_id() && $trade_no === ( new EcpayMetaKeys( $fresh ) )->get_paid_trade_no() && \in_array( $fresh->get_payment_method(), [ '', $gateway ], true );
+			$is_stored = $is_saved; // 沒存成功就不能在訂單頁退款
 		}
 
 		$payment_type = EcpayPaymentType::extract( $data, 'PaymentType' );
-		$order->add_order_note(
+		$is_noted     = self::has_note( $order, '綠界收到顧客付款', $trade_no ) || $order->add_order_note(
 			$text . \sprintf(
 				/* translators: 1: 金額 2: 交易編號 3: 付款編號 4: 付款方式 */
 				\__( '綠界收到顧客付款 %1$d 元（交易編號 %2$s，付款編號 %3$s，付款方式：%4$s）。訂單狀態沒有變更；', 'power_checkout' ),
@@ -166,6 +292,9 @@ final class LatePaymentManager {
 				default => \__( '這筆不能在訂單頁退款，要退款時請到綠界後台處理。', 'power_checkout' ),
 			}
 		);
+		if ( ! $is_noted || ! $is_saved ) {
+			self::throw_not_saved( $order );
+		}
 		$meta_keys->add_handled_trade_no( $trade_no );
 	}
 

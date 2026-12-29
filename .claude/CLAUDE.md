@@ -506,6 +506,9 @@ Runs after the "already paid / refunded" check and before `StatusManager`, insid
 - **First payment** of an order on hold / pending / failed settles as before
 - **Another payment** on an order that already collected money and is not waiting for payment → one「疑似重複付款」note. The merchant set it back to pending → the customer may pay again, settles
 - **Cancelled order** → stays cancelled, one note per number (amount, TradeNo, MerchantTradeNo, method, where to refund). The first such payment is stored as payment detail + transaction ID, so a credit card can be refunded from the order (full refund → `refunded`); ATM / CVS / barcode and a second payment → ECPay back office. A failure notice never reopens it to pending
+- **Exception: cancelled by WooCommerce "Hold stock"** (`EcpayAIO/Managers/TimeoutCancelManager`, meta `_pc_ecpay_timeout_cancelled`) → settles as before (processing, stock / mails / status hook once) on all three paths (`LatePaymentManager::can_settle_timeout_cancelled()`). Not when the amount or currency differs, anything was refunded, or the order already collected another payment → cancelled rules above. The mark is written in the same save that sets `cancelled`, only when it is the order object WooCommerce's own loop just asked `woocommerce_cancel_unpaid_order` about (so another plugin answering "do not cancel" leaves nothing), and removed as soon as the order leaves `cancelled`. Orders cancelled before this version have no mark → stay cancelled
+- **Failure notice** on a cancelled / on-hold order → one note per number (`_pc_ecpay_noted_failures`, separate from the handled numbers, so a later success of the same number is still processed)
+- **Nothing is recorded as done before the database has it**: `Payment/Shared/Helpers/OrderStatusWriter` writes through a freshly read order, reads the order again and compares the status, then records the number, and only then fires WooCommerce's status hooks (stock, mails). WooCommerce itself swallows save errors, so `update_status()` returning `true` proves nothing. Not written → `\RuntimeException`, number not recorded, the next notice / background query finishes it. Notes and `PendingPaymentWindow::hold()` follow the same rule. The ack stays `1|OK` even then, so AIO depends on a resend from the ECPay back office; ECPG is also picked up by the background query
 
 ### ECPG Embedded (ecpay_ecpg)
 
@@ -1130,6 +1133,8 @@ Existing TW display format (`DefaultSetting::modify_tw_address_formats`) stays a
 | `_pc_ecpay_trade_no` | ECPay MerchantTradeNo — AIO / ECPG: latest attempt, overwritten with the settled attempt on payment success |
 | `_pc_ecpay_trade_no_history` | AIO / ECPG: every MerchantTradeNo ever sent for the order (callback lookup fallback; retry payments generate new numbers) |
 | `_pc_ecpay_handled_trade_nos` | AIO / ECPG: MerchantTradeNos already settled or noted (array); a repeated notice never changes the order again |
+| `_pc_ecpay_noted_failures` | AIO / ECPG: MerchantTradeNos whose failure notice already got a note on a cancelled / on-hold order (array) |
+| `_pc_ecpay_timeout_cancelled` | AIO / ECPG: `yes` = WooCommerce "Hold stock" cancelled the order (a late payment still settles); removed when the order leaves `cancelled` |
 | `_pc_ecpay_redirect_pending` | AIO: `process_payment` ran and the order-received page should auto-redirect to ECPay once |
 | `_pc_ecpay_payment_detail` | ECPay payment result detail (ReturnURL / CreatePayment response) |
 | `_pc_ecpay_payment_info` | ATM/CVS/BARCODE payment info (BankCode, vAccount, PaymentNo, Barcode, ExpireDate) |
@@ -1273,6 +1278,7 @@ Existing TW display format (`DefaultSetting::modify_tw_address_formats`) stays a
 | `pc_payuni_uni_reconcile` (Action Scheduler action, group `power_checkout`) | `PayuniUniEmbed\Managers\ReconcileJob::run( order_id )` — queries unresolved attempts 5 / 15 / 35 / 65 / 125 / 305 min, then about 17 / 25 / 49 / 73 h after sending; filter `power_checkout_payuni_uni_reconcile_delay` `( int $delay, int $order_id, int $round )`, floor 60 |
 | `pc_pending_payment_reconcile` (Action Scheduler action, group `power_checkout`) | `PendingPaymentReconcileJob::run( order_id )` — queries unresolved ECPG / PayNow payments; see「Embedded Payment Background Query」 |
 | filter `power_checkout_pending_payment_message` | `( string $message, \WC_Order $order, string $chosen )` — a gateway reports that its previous payment is unresolved, `PendingPaymentGuard` blocks paying with another method |
+| filter `woocommerce_cancel_unpaid_order` / `woocommerce_before_order_object_save` (PHP_INT_MAX), `woocommerce_order_status_changed` (PHP_INT_MIN) | `TimeoutCancelManager` — mark / unmark orders cancelled by "Hold stock" (ECPay only; the filter value is never changed) |
 | filter `power_checkout_tcat_pay_reconcile_delay` | Reconcile delay seconds `( int $default, int $order_id, string $method, int $round )` (default credit 300→1800 back-off / CVS-ATM 14400); floor 60 |
 | filter `power_checkout_logistics_provider_ids` | Extend `LogisticsApiService::PROVIDER_IDS` (new providers / test doubles) |
 | `update_option_woocommerce_hct_logistics_settings` / `…kerrytj_logistics_settings` (+ `add_option_…`) | Sync waybill ranges into `WaybillNumberAllocator` on settings save (registered without requiring the provider to be enabled) |

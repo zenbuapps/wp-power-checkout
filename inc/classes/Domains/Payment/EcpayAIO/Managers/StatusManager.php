@@ -7,7 +7,6 @@ namespace J7\PowerCheckout\Domains\Payment\EcpayAIO\Managers;
 use J7\PowerCheckout\Domains\Payment\EcpayAIO\Shared\Enums\RtnCode;
 use J7\PowerCheckout\Domains\Payment\EcpayAIO\Shared\Helpers\EcpayMetaKeys;
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\OrderStatus;
-use J7\WpUtils\Classes\WP;
 
 /**
  * 綠界 AIO StatusManager
@@ -43,20 +42,13 @@ final class StatusManager {
 		$rtn_code = (string) ( $this->_payload['RtnCode'] ?? '' );
 		$rtn_msg  = (string) ( $this->_payload['RtnMsg'] ?? '' );
 
-		$meta_keys = new EcpayMetaKeys( $this->order );
 		if ( RtnCode::is_paid_success( $rtn_code ) ) {
-			$meta_keys->begin_handling();
+			( new EcpayMetaKeys( $this->order ) )->begin_handling();
 		}
 
-		// 寫入付款明細
-		$meta_keys->update_payment_detail( $this->_payload );
-
-		// order note 記錄付款明細
-		$note = WP::array_to_html(
-			$this->_payload,
-			[ 'title' => '綠界 ECPay 付款結果通知' ]
-		);
-		$this->order->add_order_note( $note );
+		// 寫入付款明細與備註
+		$trade_no = (string) ( $this->_payload['MerchantTradeNo'] ?? '' );
+		LatePaymentManager::record_payment_detail( $this->order, '綠界 ECPay 付款結果通知', $trade_no, $this->_payload );
 
 		$order_status = match ( true ) {
 			RtnCode::is_paid_success( $rtn_code ) => OrderStatus::PROCESSING,
@@ -86,12 +78,11 @@ final class StatusManager {
 
 		if ( OrderStatus::PROCESSING === $order_status ) {
 			$this->record_paid_trade_no();
+			LatePaymentManager::settle( $this->order, $trade_no );
+			return;
 		}
 
-		$is_updated = $this->order->update_status( $order_status->value );
-		if ( OrderStatus::PROCESSING === $order_status && $is_updated ) {
-			$meta_keys->add_handled_trade_no( (string) ( $this->_payload['MerchantTradeNo'] ?? '' ) );
-		}
+		$this->order->update_status( $order_status->value );
 	}
 
 	/**

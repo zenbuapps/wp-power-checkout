@@ -187,7 +187,7 @@ final class AioCallback extends ApiBase {
 			return;
 		}
 
-		$order->add_order_note(
+		$note_id = $order->add_order_note(
 			WP::array_to_html(
 				$params,
 				[
@@ -200,7 +200,9 @@ final class AioCallback extends ApiBase {
 				]
 			)
 		);
-		$meta_keys->add_handled_trade_no( $trade_no );
+		if ( $note_id ) {
+			$meta_keys->add_handled_trade_no( $trade_no );
+		}
 	}
 
 	/**
