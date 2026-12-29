@@ -250,9 +250,8 @@ final class AioRedirectGateway extends AbstractPaymentGateway implements IGatewa
 
 		$meta_keys = new EcpayMetaKeys( $order );
 
-		$payment_info = $meta_keys->get_payment_info();
-		if ( $payment_info ) {
-			echo WP::array_to_html( $payment_info, [ 'title' => '綠界繳費資訊' ] );
+		if ( $meta_keys->get_payment_info() ) {
+			echo PaymentInfoView::get_admin_html( $order, \__( '綠界繳費資訊', 'power_checkout' ) ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- 內容已逐欄 escape
 		}
 
 		$payment_detail = $meta_keys->get_payment_detail();
@@ -611,9 +610,20 @@ final class AioRedirectGateway extends AbstractPaymentGateway implements IGatewa
 				if ( $gateway instanceof AbstractPaymentGateway ) {
 					// 用 AIO 專屬 integration，block data 額外帶結帳頁信用卡分期欄位設定
 					$payment_method_registry->register( new AioBlocksIntegration( $gateway ) );
+					\add_filter( 'woocommerce_saved_payment_methods_list', [ __CLASS__, 'hide_saved_cards_in_blocks' ], 20 );
 				}
 			}
 		);
+	}
+
+	/**
+	 * 區塊結帳不列出這家的儲存卡片：卡片在綠界付款頁填寫，選了儲存卡片會無法下單（會員中心與傳統結帳不受影響）
+	 *
+	 * @param mixed $methods 儲存的付款方式，類型 => 清單
+	 * @return mixed
+	 */
+	public static function hide_saved_cards_in_blocks( mixed $methods ): mixed {
+		return GatewayUtils::hide_saved_cards_in_blocks( $methods, self::ID );
 	}
 
 	/**

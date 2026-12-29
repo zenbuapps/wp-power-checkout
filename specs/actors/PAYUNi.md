@@ -40,6 +40,7 @@ PAYUNi（統一金流）第三方金流服務商。Power Checkout 透過兩種�
   - NotifyURL（幕後 Server-to-Server Form POST，3D 完成後回打；交易結果以此為準，商家須回 HTTP 200）
   - ReturnURL（前景，可能因關閉瀏覽器漏收）
 - 3D 交易：merchant_trade（或 API3D=1 強制 3D）回傳導頁 URL，前端導向銀行 3D 驗證，銀行驗證後 Form POST 至 NotifyURL
+- 外掛目前只提供一次付清（付款元件 `useInst: false`）；以下為 PAYUNi 平台能力
 - 僅支援信用卡（一次付清 / 分期 / 約定信用卡 / 記憶卡號 / 強制約定）；其他付款工具（ATM/CVS/LINE Pay 等）走 UPP
 
 ### 後台交易管理（UNi Embed，信用卡）

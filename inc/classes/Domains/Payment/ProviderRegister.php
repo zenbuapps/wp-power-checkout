@@ -34,7 +34,11 @@ final class ProviderRegister {
 		Shared\Services\PaymentApiService::register_hooks();
 		Shared\Services\PaymentDispatchApiService::register_hooks();
 		Shared\Services\PaymentInfoView::register_hooks();
+		Shared\Helpers\EmbeddedPaymentPanel::register_hooks();
 		Shared\Services\PaymentReminderJob::register_hooks();
+		Shared\Services\UnexpiredCodeOrderKeeper::register_hooks();
+		EcpayAIO\Managers\TimeoutCancelManager::register_hooks();
+		Shared\Services\PendingPaymentActions::register_hooks();
 		ShoplinePayment\Managers\SlpReconcileJob::register_hooks();
 
 		\add_filter( 'woocommerce_payment_gateways', [ __CLASS__, 'add_method' ] );
@@ -54,10 +58,24 @@ final class ProviderRegister {
 			2
 		);
 
+		// 改用其他付款方式前，先確認上一筆付款；PAYUNi UNi Embed 背景對帳 —— 無條件註冊，金流停用後在途付款仍要能確認
+		Shared\Services\PendingPaymentGuard::register_hooks();
+		\add_filter( Shared\Services\PendingPaymentGuard::FILTER, [ PayuniUniEmbed\Services\PayuniUniEmbedGateway::class, 'get_pending_message' ], 10, 3 );
+		PayuniUniEmbed\Managers\ReconcileJob::register_hooks();
+		Shared\Services\PendingPaymentReconcileJob::register_hooks(); // 綠界、PayNow 站內付沒收到付款通知時的背景查詢
+		PayuniUniEmbed\Services\BlocksCheckoutDefault::register_hooks();
+		PayuniUniEmbed\Http\PayuniUniEmbedReturn::register_hooks(); // 3D 驗證期間金流被停用，顧客仍要能回到商店
+
 		// PayNow Webhook（payment_result）NotifyURL + block 結帳整合 —— 無條件註冊（不依賴 gateway 啟用）。
 		// 理由：PayNow 為 server-to-server Webhook（source of truth），端點須恆常可達並 always 回 200
 		// （HMAC 驗簽 + provider 啟用判定在 callback 內完成）；block 整合由 GatewayUtils 守衛，未啟用時 no-op。
 		Paynow\Http\PaynowCallback::register_hooks();
+		Paynow\Http\PaynowSubmittedApi::register_hooks();
+		// 上一筆 PayNow 付款結果未定時，擋下改用別家付款
+		Shared\Services\PendingPaymentWindow::register_hooks();
+		// 退款存檔時先記下「經由 PayNow 退款」，送出前就中斷時才說得清楚
+		\add_action( 'woocommerce_create_refund', [ Paynow\Managers\RefundManager::class, 'mark_requested' ], 10, 2 );
+		\add_filter( Shared\Services\PendingPaymentGuard::FILTER, [ Paynow\Services\PaynowGateway::class, 'get_pending_message' ], 10, 3 );
 		// woocommerce_blocks_loaded 已觸發（如測試 bootstrap 已載入 WC Blocks）則立即註冊，
 		// 否則 defer 至該 action（production 正常路徑：register_hooks 早於 blocks_loaded）。
 		if ( \did_action( 'woocommerce_blocks_loaded' ) ) {
@@ -69,10 +87,23 @@ final class ProviderRegister {
 			);
 		}
 
+		// 綠界站內付 ReturnURL + ATM / 超商取號 —— 無條件註冊（gateway 停用後，已取號的訂單仍會收到繳費通知）。
+		Ecpg\Http\EcpgCallback::register_hooks();
+		Ecpg\Managers\OfflinePaymentManager::register_hooks();
+		// 上一筆綠界站內付結果未定時，擋下改用別家付款
+		Shared\Services\PendingPaymentWindow::register_hooks();
+		\add_filter( Shared\Services\PendingPaymentGuard::FILTER, [ Ecpg\Managers\PendingManager::class, 'get_pending_message' ], 10, 3 );
+
+		// 上一筆 SHOPLINE 站內付結果未定時，擋下改用別家付款（跳轉付款不擋）
+		\add_filter( Shared\Services\PendingPaymentGuard::FILTER, [ ShoplinePayment\Managers\EmbeddedPendingManager::class, 'get_pending_message' ], 10, 3 );
+
 		// 黑貓PAY APN 端點 + Action Scheduler 補單 hook + block 結帳整合 —— 無條件註冊（同 PayNow：server-to-server
 		// 通知端點須恆常可達，gateway 停用期間在途訂單仍須能補單；入帳一律以平台查詢為準；block 整合由 GatewayUtils 守衛，未啟用時 no-op）。
 		TcatPay\Http\TcatPayCallback::register_hooks();
 		TcatPay\Managers\TcatPayReconcileJob::register_hooks();
+		// 上一筆黑貓PAY 刷卡結果未定時，擋下改用別家付款
+		Shared\Services\PendingPaymentWindow::register_hooks();
+		\add_filter( Shared\Services\PendingPaymentGuard::FILTER, [ TcatPay\Services\TcatPayGateway::class, 'get_pending_message' ], 10, 3 );
 		if ( \did_action( 'woocommerce_blocks_loaded' ) ) {
 			TcatPay\Services\TcatPayGateway::register_checkout_blocks();
 		} else {

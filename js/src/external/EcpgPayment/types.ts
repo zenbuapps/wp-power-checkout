@@ -6,6 +6,8 @@
  * 來源：ECPay-API-Skill guides/02-payment-ecpg.md §前端 JavaScript SDK 整合（唯一 API 來源，禁猜）。
  */
 
+import { IEmbeddedPaymentTexts } from '@/external/EmbeddedPayment/index'
+
 /**
  * order-received 頁專屬逐訂單 + 靜態 SDK 設定（power_checkout_ecpg_data）
  *
@@ -38,6 +40,12 @@ export interface IEcpgData {
 
 	/** 訂單 order_key（WC 原生擁有權憑證，POST create-payment 授權用） */
 	order_key: string
+
+	/** 'yes'：已送出過、等待綠界回覆結果，不可再顯示付款畫面 */
+	awaiting_confirmation?: 'yes' | 'no'
+
+	/** 付款區文字（EmbeddedPaymentPanel::get_texts） */
+	panel: IEmbeddedPaymentTexts
 }
 
 /** create-payment 端點回應的 data 內容（{ code, message, data } 的 data） */
@@ -47,6 +55,12 @@ export interface ICreatePaymentData {
 
 	/** 是否需 3D 驗證（true → 導向 three_d_url） */
 	need_3ds: boolean
+
+	/** ATM / 超商已取號：訂單完成頁網址，前往後顯示繳費資訊；其他付款方式為空字串 */
+	code_url?: string
+
+	/** 失敗時：這個付款畫面不能再送出，要重新載入 */
+	reload?: boolean
 }
 
 /** create-payment 端點回應（後端統一 { code, message, data } 格式） */

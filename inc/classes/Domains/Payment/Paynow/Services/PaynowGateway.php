@@ -30,13 +30,17 @@ use J7\PowerCheckout\Domains\Payment\Paynow\DTOs\CreatePaymentIntentParams;
 use J7\PowerCheckout\Domains\Payment\Paynow\DTOs\PaynowSettingsDTO;
 use J7\PowerCheckout\Domains\Payment\Paynow\DTOs\RefundParams;
 use J7\PowerCheckout\Domains\Payment\Paynow\Http\PaynowCallback;
+use J7\PowerCheckout\Domains\Payment\Paynow\Http\PaynowSubmittedApi;
 use J7\PowerCheckout\Domains\Payment\Paynow\Http\PaynowRestClient;
+use J7\PowerCheckout\Domains\Payment\Paynow\Managers\PendingManager;
+use J7\PowerCheckout\Domains\Payment\Paynow\Managers\RefundManager;
 use J7\PowerCheckout\Domains\Payment\Paynow\Managers\StatusManager;
 use J7\PowerCheckout\Domains\Payment\Paynow\Shared\Enums\PaynowIntentStatus;
 use J7\PowerCheckout\Domains\Payment\Paynow\Shared\Enums\PaynowPaymentMethod;
-use J7\PowerCheckout\Domains\Payment\Paynow\Shared\Enums\PaynowRefundStatus;
+use J7\PowerCheckout\Domains\Payment\Paynow\Shared\Exceptions\PaynowApiException;
 use J7\PowerCheckout\Domains\Payment\Paynow\Shared\Helpers\ItemName;
 use J7\PowerCheckout\Domains\Payment\Paynow\Shared\Helpers\PaynowBlocksIntegration;
+use J7\PowerCheckout\Domains\Payment\Paynow\Shared\Helpers\PaynowErrorMessage;
 use J7\PowerCheckout\Domains\Payment\Paynow\Shared\Helpers\PaynowMetaKeys;
 use J7\PowerCheckout\Domains\Payment\Paynow\Shared\Helpers\PaynowTradeNo;
 use J7\PowerCheckout\Domains\Payment\Shared\Abstracts\AbstractPaymentGateway;
@@ -49,6 +53,11 @@ use J7\PowerCheckout\Domains\Payment\Shared\DTOs\PaymentCapabilitiesDTO;
 use J7\PowerCheckout\Domains\Payment\Shared\DTOs\ProviderMetaDTO;
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\OrderCreationStrategy;
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\PaymentMode;
+use J7\PowerCheckout\Domains\Payment\Shared\Helpers\EmbeddedPaymentPanel;
+use J7\PowerCheckout\Domains\Payment\Shared\Helpers\OrderLock;
+use J7\PowerCheckout\Domains\Payment\Shared\Helpers\PaymentInfoResolver;
+use J7\PowerCheckout\Domains\Payment\Shared\Services\PaymentInfoView;
+use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentWindow;
 use J7\PowerCheckout\Shared\Enums\Mode;
 use J7\PowerCheckout\Shared\Errors\ErrorCode;
 use J7\PowerCheckout\Shared\Errors\NormalizedError;
@@ -90,11 +99,11 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 	 * 流程：
 	 *  1. 幣別守衛：currency≠TWD → throw（父類 process_payment catch → failure + notice「僅支援 TWD」，
 	 *     此時 PayNow API 尚未被呼叫，符合「非 TWD 不呼叫 API」）。
-	 *  2. 冪等：已有 PaymentIntentId → 不重複 create_payment_intent，直接回 order-received URL，
+	 *  2. 冪等（以下在每張訂單的鎖內）：已有 PaymentIntentId → 不重複 create_payment_intent，直接回 order-received URL，
 	 *     不覆寫既有 intent_id / secret（比照 UNi Embed SDK_TOKEN 冪等）。
 	 *  3. 預寫冪等鍵 MerTradeNo（PCN{order_id}，Webhook / 對帳輔助；Webhook 反查主鍵為 intent_id）。
 	 *  4. create_payment_intent（amount 後端依訂單計算，防金額竄改）→ 取 result.id（pp_xxx）+
-	 *     result.secret（pp_xxx_st_xxx）寫入 meta。
+	 *     result.secret（pp_xxx_st_xxx）寫入 meta；PayNow 回覆付款編號重複時換新編號再建立（見 create_payment_intent()）。
 	 *  5. 回傳 order-received URL，前端 Component SDK 以 secret 渲染收單。
 	 *
 	 * create_payment_intent 失敗（RuntimeException）由父類 process_payment 攔截 → 記 log + order note，
@@ -118,11 +127,51 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 			);
 		}
 
+		// 同一張訂單同時送出（連按、開兩個分頁）時一次只建立一筆，後到的沿用先建立的
+		$is_entered = false;
+		$started_at = \time();
+		$create     = function () use ( $order, &$is_entered ): void {
+			$is_entered = true;
+			$this->ensure_payment_intent( $order );
+		};
+		try {
+			OrderLock::run( $order, self::CREATE_LOCK, $create );
+		} catch ( \RuntimeException $e ) {
+			// 等了很久還拿不到鎖，表示另一個請求還在建立；馬上失敗的是資料庫不支援鎖，照常建立
+			if ( $is_entered || \time() - $started_at >= self::CREATE_LOCK_WAITED ) {
+				throw $e;
+			}
+			$create();
+		}
+
+		return $this->get_return_url( $order );
+	}
+
+	/** @var string 建立付款意圖的鎖；和入帳的鎖分開，建立時要連線，不可擋住付款通知 */
+	private const CREATE_LOCK = 'paynow_create';
+
+	/** @var int 等鎖超過幾秒，視為另一個請求正在建立付款 */
+	private const CREATE_LOCK_WAITED = 5;
+
+	/** @var int PayNow 回覆付款編號重複時，最多換幾次新編號 */
+	private const MAX_RENUMBER = 2;
+
+	/**
+	 * 訂單沒有可用的付款意圖時建立一筆
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @return void
+	 * @throws \RuntimeException 建立付款意圖失敗
+	 */
+	private function ensure_payment_intent( \WC_Order $order ): void {
 		$meta_keys = new PaynowMetaKeys( $order );
 
-		// 2. 冪等：已有 PaymentIntentId → 不重建，直接回 order-received URL（不覆寫既有 intent_id / secret）
-		if ( '' !== $meta_keys->get_payment_intent_id() ) {
-			return $this->get_return_url( $order );
+		// 2. 冪等：已有 PaymentIntentId → 不重建（不覆寫既有 intent_id / secret）
+		// 例外：已取號（ATM / 超商）的付款意圖不能再改付款方式，已收款但金額不符的不能再付，顧客重新付款時要換一個新的
+		$needs_new_intent = '' !== $meta_keys->get_payment_intent_id()
+		&& ( null !== PaymentInfoResolver::from_order( $order ) || PendingPaymentWindow::is_held( $order, $meta_keys->get_payment_intent_id() ) );
+		if ( '' !== $meta_keys->get_payment_intent_id() && ! $needs_new_intent ) {
+			return;
 		}
 
 		// 3. 預寫冪等鍵 MerTradeNo（PCN{order_id}）
@@ -131,38 +180,103 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 		}
 
 		// 4. create_payment_intent（amount 後端依訂單計算，禁前端傳入 → 防金額竄改）
-		$settings = PaynowSettingsDTO::instance();
-		$params   = CreatePaymentIntentParams::create(
-			[
-				'paymentNo'             => $meta_keys->get_trade_no(),
-				'amount'                => (int) \ceil( (float) $order->get_total() ),
-				'currency'              => 'TWD',
-				'description'           => ItemName::get( $order ),
-				'resultUrl'             => $this->get_return_url( $order ),
-				'webhookUrl'            => self::get_webhook_url(),
-				'allowedPaymentMethods' => $settings->allowed_payment_methods,
-				'allowInstallments'     => $settings->allow_installments ? self::default_installments() : [],
-				'expireDays'            => $settings->expire_days,
-			]
-		);
-
-		$client = new PaynowRestClient(
-			private_key: $settings->private_key,
-			is_sandbox: Mode::PROD->value !== $settings->mode,
-		);
-		$result = $client->create_payment_intent( $params->to_array() );
-
-		// 5. 寫入 PaymentIntentId（pp_xxx，Webhook 反查主鍵）+ secret（pp_xxx_st_xxx，前端 SDK）
-		$intent_id = (string) ( $result['id'] ?? '' );
-		$secret    = (string) ( $result['secret'] ?? '' );
-		if ( '' === $intent_id || '' === $secret ) {
-			throw new \RuntimeException( 'PayNow create_payment_intent 回應缺少 id / secret' );
+		$created = $this->create_payment_intent( $order, $needs_new_intent ? PaynowTradeNo::generate_unique( $order->get_id() ) : $meta_keys->get_trade_no() );
+		if ( null === $created ) {
+			return;
 		}
 
-		$meta_keys->update_payment_intent_id( $intent_id );
-		$meta_keys->update_secret( $secret );
+		// 5. 寫入 PaymentIntentId（pp_xxx，Webhook 反查主鍵）+ secret（pp_xxx_st_xxx，前端 SDK）
+		if ( $needs_new_intent ) {
+			// 新的付款意圖建立成功才換掉舊的；舊代碼若之後仍被繳費，Webhook 依歷史找回訂單
+			$meta_keys->update_trade_no( $created['trade_no'] );
+			$meta_keys->update_payment_info( [] );
+		}
+		$meta_keys->switch_payment_intent_id( $created['id'] );
+		$meta_keys->update_secret( $created['secret'] );
+	}
 
-		return $this->get_return_url( $order );
+	/**
+	 * 向 PayNow 建立付款意圖；PayNow 明確回覆付款編號重複時，換新編號再建立
+	 *
+	 * 編號重複的原因：兩個網站共用金鑰、網站重裝後訂單編號重來，或上次建立成功但沒收到回應。
+	 * PayNow 不能用付款編號查詢付款意圖（沙盒實測 404，也沒有列表），無法分辨是哪一種；沒收到回應的那筆，
+	 * 付款需要的 secret 只在當時的回應裡，沒有任何人拿到，所以換編號不會讓同一張訂單有兩筆可以付款。
+	 * 逾時、5xx、轉址、看不懂的回應都不換編號，下次付款先用原本的編號再試。
+	 *
+	 * @param \WC_Order $order    訂單
+	 * @param string    $trade_no 付款編號
+	 * @return array{id: string, secret: string, trade_no: string}|null null = 另一個請求剛建立好，沿用那一筆
+	 * @throws PaynowApiException PayNow 沒有建立（含結果不明）
+	 * @throws \RuntimeException 回應缺少必要資料
+	 */
+	private function create_payment_intent( \WC_Order $order, string $trade_no ): ?array {
+		$settings  = PaynowSettingsDTO::instance();
+		$meta_keys = new PaynowMetaKeys( $order );
+		$previous  = $meta_keys->get_payment_intent_id();
+
+		for ( $renumbered = 0; ; ++$renumbered ) {
+			$params = CreatePaymentIntentParams::create(
+				[
+					'paymentNo'             => $trade_no,
+					'amount'                => (int) \ceil( (float) $order->get_total() ),
+					'currency'              => 'TWD',
+					'description'           => ItemName::get( $order ),
+					'resultUrl'             => $this->get_return_url( $order ),
+					'webhookUrl'            => self::get_webhook_url(),
+					'allowedPaymentMethods' => $settings->allowed_payment_methods,
+					'allowInstallments'     => $settings->allow_installments ? self::default_installments() : [],
+					'expireDays'            => $settings->expire_days,
+				]
+			);
+			$meta_keys->remember_trade_no( $trade_no );
+
+			try {
+				$result = self::make_rest_client()->create_payment_intent( $params->to_array() );
+			} catch ( PaynowApiException $e ) {
+				if ( $e->uncertain || ! PaynowErrorMessage::is_duplicate_no( $e->getMessage() ) || $renumbered >= self::MAX_RENUMBER ) {
+					throw $e;
+				}
+
+				// 編號可能是另一個請求剛剛用掉的：已經有付款意圖就沿用
+				OrderLock::reload( $order );
+				if ( $meta_keys->get_payment_intent_id() !== $previous ) {
+					return null;
+				}
+
+				$used     = $trade_no;
+				$trade_no = PaynowTradeNo::generate_unique( $order->get_id(), $renumbered + 1 );
+				$meta_keys->update_trade_no( $trade_no );
+				$order->add_order_note(
+					\sprintf(
+						/* translators: 1: 原本的付款編號 2: 新的付款編號 */
+						\__( 'PayNow 回覆付款編號 %1$s 已經用過（例：其他網站使用同一組金鑰、網站重裝過，或上次建立付款時沒收到回應），改用新的付款編號 %2$s。', 'power_checkout' ),
+						$used,
+						$trade_no
+					)
+				);
+				continue;
+			}
+
+			$intent_id = \is_string( $result['id'] ?? null ) ? $result['id'] : '';
+			$secret    = \is_string( $result['secret'] ?? null ) ? $result['secret'] : '';
+			if ( '' === $intent_id || '' === $secret ) {
+				throw new \RuntimeException( 'PayNow create_payment_intent 回應缺少 id / secret' );
+			}
+			return [
+				'id'       => $intent_id,
+				'secret'   => $secret,
+				'trade_no' => $trade_no,
+			];
+		}
+	}
+
+	/**
+	 * 建立付款失敗時給顧客看的說明；原始訊息在訂單備註與 log
+	 *
+	 * @return string
+	 */
+	protected function get_checkout_error_message(): string {
+		return \__( '暫時無法建立付款，這次沒有扣款。請稍候再試一次，或改用其他付款方式。', 'power_checkout' );
 	}
 
 	/**
@@ -188,6 +302,12 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 			return;
 		}
 
+		// 已取號待繳費：付款元件不能再用，改由 render_pending_payment_notice 顯示繳費資訊
+		$pending_state = self::sync_pending_state( $order );
+		if ( self::PENDING_CODE === $pending_state || ! $order->needs_payment() ) { // 查到已付款並入帳的，直接顯示付款結果
+			return;
+		}
+
 		// 確保前端 bundle 已註冊 / enqueue（與退款、發票表單、ECPG、UNi Embed 共用同一 handle）
 		SettingTabService::enqueue_vue_app();
 
@@ -197,12 +317,171 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 			\array_merge(
 				self::build_sdk_config(),
 				[
-					'secret'    => $secret,
-					'order_id'  => (string) $order->get_id(),
-					'order_key' => $order->get_order_key(),
+					'secret'                => $secret,
+					'order_id'              => (string) $order->get_id(),
+					'order_key'             => $order->get_order_key(),
+					'submitted_url'         => PaynowSubmittedApi::get_submitted_url(),
+					'awaiting_confirmation' => self::PENDING_CONFIRMATION === $pending_state ? 'yes' : 'no',
+					'panel'                 => EmbeddedPaymentPanel::get_texts( \__( '訂單已建立，在下方完成付款後才算付款成功。', 'power_checkout' ) ),
 				]
 			)
 		);
+	}
+
+	/** @var string 已取號（ATM / 超商代碼），等顧客繳費 */
+	private const PENDING_CODE = 'code';
+
+	/** @var string 已送出付款，等 PayNow 通知結果 */
+	private const PENDING_CONFIRMATION = 'confirmation';
+
+	/** @var int 完成頁查詢付款意圖的逾時秒數 */
+	private const PAGE_QUERY_TIMEOUT = 8;
+
+	/** @var int 已取號的完成頁查詢逾時秒數；繳費資訊已經有了，查不到也不影響顯示，不讓顧客久等 */
+	private const CODE_QUERY_TIMEOUT = 4;
+
+	/**
+	 * 目前的付款意圖是否已送出付款；已取號時一併把繳費資訊寫入訂單
+	 *
+	 * 顧客在 PayNow 元件內才選付款方式，後端不知道選了什麼，取號也只回給瀏覽器，因此向 PayNow 查詢。
+	 * 送出後的付款意圖不能再載入付款元件。查詢失敗時，送出過的繼續顯示「付款確認中」，沒送出過的照舊顯示付款元件。
+	 * 查到已付款就直接入帳，規則與背景查詢相同（見 PendingManager::settle_paid()）。
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @return string PENDING_CODE｜PENDING_CONFIRMATION｜''（尚未送出付款）
+	 */
+	private static function sync_pending_state( \WC_Order $order ): string {
+		$is_issued = null !== PaymentInfoResolver::from_order( $order );
+		$meta_keys = new PaynowMetaKeys( $order );
+		try {
+			$intent = self::make_rest_client( $is_issued ? self::CODE_QUERY_TIMEOUT : self::PAGE_QUERY_TIMEOUT )->retrieve_payment_intent( $meta_keys->get_payment_intent_id() );
+			$status = PaynowIntentStatus::tryFrom( (string) ( $intent['status'] ?? '' ) );
+		} catch ( \Throwable $e ) {
+			Plugin::logger( "PayNow 完成頁查詢付款意圖失敗 #{$order->get_id()}", 'error', [ 'error' => $e->getMessage() ] );
+			$intent = [];
+			$status = null;
+		}
+
+		if ( PaynowIntentStatus::Success === $status && self::can_view_order( $order ) ) {
+			try {
+				PendingManager::settle_paid( $order, $meta_keys->get_payment_intent_id(), $intent, PendingManager::SHORT_LOCK_WAIT );
+			} catch ( \Throwable $e ) { // 內容對不上、等不到鎖或沒寫進資料庫：維持「付款確認中」，由付款通知或背景查詢處理
+				Plugin::logger( "PayNow 完成頁入帳失敗 #{$order->get_id()}", 'error', [ 'error' => $e->getMessage() ] );
+			}
+			if ( ! $order->needs_payment() ) {
+				return '';
+			}
+		}
+		if ( $is_issued && PaynowIntentStatus::Success !== $status ) {
+			return self::PENDING_CODE;
+		}
+		if ( null === $status ) { // 沒有明確結果：顧客送出過就繼續等，不可讓顧客再付一次
+			return PendingPaymentWindow::is_waiting( $order, self::ID ) ? self::PENDING_CONFIRMATION : '';
+		}
+
+		if ( ! \in_array( $status, [ PaynowIntentStatus::PendingReview, PaynowIntentStatus::Processing, PaynowIntentStatus::Success ], true ) ) {
+			self::run_briefly( $order, static fn() => PendingManager::close_unpaid( $order, $meta_keys->get_payment_intent_id() ) );
+			return '';
+		}
+
+		if ( PaynowIntentStatus::PendingReview === $status ) {
+			self::store_payment_info( $order, $intent );
+			if ( null !== PaymentInfoResolver::from_order( $order ) ) {
+				return self::PENDING_CODE;
+			}
+		}
+
+		self::run_briefly( $order, static fn() => PendingManager::open( $order ) ); // 改用別家付款的等待時間從這裡起算
+		return self::PENDING_CONFIRMATION;
+	}
+
+	/**
+	 * 完成頁更新等待紀錄：只短暫等訂單鎖，等不到就略過，不讓顧客久等或看到錯誤頁
+	 *
+	 * @param \WC_Order        $order    訂單
+	 * @param callable(): void $callback 要做的事
+	 * @return void
+	 */
+	private static function run_briefly( \WC_Order $order, callable $callback ): void {
+		try {
+			OrderLock::run( $order, OrderLock::PAYMENT, $callback, PendingManager::SHORT_LOCK_WAIT );
+		} catch ( \Throwable $e ) {
+			Plugin::logger( "PayNow 完成頁沒有更新等待紀錄 #{$order->get_id()}", 'error', [ 'error' => $e->getMessage() ] );
+		}
+	}
+
+	/**
+	 * 目前的訪客能不能看這張訂單（訂單 key 已驗過）：會員訂單要登入本人，訪客訂單可能要先驗證 Email
+	 *
+	 * 和 WooCommerce 完成頁的判斷相同；不能看的人打開頁面不入帳，交給付款通知或背景查詢。
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @return bool
+	 */
+	private static function can_view_order( \WC_Order $order ): bool {
+		$customer_id = $order->get_customer_id();
+		if ( $customer_id > 0 ) {
+			return \get_current_user_id() === $customer_id;
+		}
+		$should_verify = [ 'Automattic\WooCommerce\Internal\Utilities\Users', 'should_user_verify_order_email' ]; // WooCommerce 內部類別，舊版可能沒有
+		return ! \is_callable( $should_verify ) || ! \call_user_func( $should_verify, $order->get_id(), null, 'order-received' );
+	}
+
+	/**
+	 * 把付款意圖查詢結果裡的繳費資訊寫入訂單（同一付款意圖的代碼不會變，已有就不重寫）
+	 *
+	 * @param \WC_Order            $order  訂單
+	 * @param array<string, mixed> $intent 付款意圖查詢結果
+	 * @return void
+	 */
+	public static function store_payment_info( \WC_Order $order, array $intent ): void {
+		if ( null !== PaymentInfoResolver::from_order( $order ) ) {
+			return;
+		}
+
+		$meta = \is_array( $intent['meta'] ?? null ) ? $intent['meta'] : [];
+		$info = [];
+		foreach ( [ 'atmInfo', 'convenienceStoreInfo' ] as $key ) {
+			if ( \is_array( $meta[ $key ] ?? null ) ) {
+				$info[ $key ] = \array_diff_key( $meta[ $key ], [ 'qrCode' => '' ] ); // qrCode 是 base64 圖檔，不存進訂單
+			}
+		}
+		if ( [] !== $info ) {
+			( new PaynowMetaKeys( $order ) )->update_payment_info( $info );
+		}
+	}
+
+	/**
+	 * [Admin] 訂單編輯頁地址下方顯示 ATM / 超商代碼的繳費資訊
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @return void
+	 */
+	public function render_after_billing_address( \WC_Order $order ): void {
+		if ( $order->get_payment_method() !== $this->id || ! ( new PaynowMetaKeys( $order ) )->get_payment_info() ) {
+			return;
+		}
+
+		echo PaymentInfoView::get_admin_html( $order, \__( 'PayNow 繳費資訊', 'power_checkout' ) ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- 內容已逐欄 escape
+	}
+
+	/**
+	 * [thank-you 頁] 已取號的待付款訂單顯示繳費資訊與「前往付款」（woocommerce_thankyou_paynow）
+	 *
+	 * @param int $order_id 訂單 ID
+	 * @return void
+	 */
+	public static function render_pending_payment_notice( int $order_id ): void {
+		$order = \wc_get_order( $order_id );
+		if ( ! $order instanceof \WC_Order || self::ID !== $order->get_payment_method() || ! $order->needs_payment() ) {
+			return;
+		}
+		// 沒取號：付款元件（或「付款確認中」）已在頁面上；連付款意圖都沒有才需要「前往付款」
+		if ( null === PaymentInfoResolver::from_order( $order ) && '' !== ( new PaynowMetaKeys( $order ) )->get_secret() ) {
+			return;
+		}
+
+		PaymentInfoView::render_pending_notice( $order );
 	}
 
 	/**
@@ -259,11 +538,15 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 		// 整合區塊結帳（比照 5 個既有 gateway）
 		\add_action( 'woocommerce_blocks_loaded', [ __CLASS__, 'register_checkout_blocks' ] );
 
+		// 完成頁：取號繳費資訊與「前往付款」
+		\add_action( 'woocommerce_thankyou_' . self::ID, [ __CLASS__, 'render_pending_payment_notice' ] );
+
 		// 後台訂單操作：補查付款意圖（GET /payment-intents/:id）/ 退款查詢（GET /refunds/:uuid）。
 		// ⚠️ 不註冊 capture / void_auth（PayNow 體系 1 無此端點，維持父類 no-op）。
 		\add_filter( 'woocommerce_order_actions', [ __CLASS__, 'add_order_actions' ], 10, 2 );
 		\add_action( 'woocommerce_order_action_' . self::ACTION_QUERY, [ __CLASS__, 'handle_query_action' ] );
 		\add_action( 'woocommerce_order_action_' . self::ACTION_REFUND_QUERY, [ __CLASS__, 'handle_refund_query_action' ] );
+		\add_action( 'woocommerce_order_action_' . self::ACTION_REFUND_RELEASE, [ __CLASS__, 'handle_refund_release_action' ] );
 	}
 
 	/**
@@ -332,6 +615,9 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 	/** @var string 後台訂單操作 — 退款查詢（GET /refunds/:uuid） */
 	public const ACTION_REFUND_QUERY = 'pc_paynow_refund_query';
 
+	/** @var string 後台訂單操作 — 商家確認過舊的退款失敗備註，允許再次退款 */
+	public const ACTION_REFUND_RELEASE = 'pc_paynow_refund_release';
+
 	/**
 	 * 訂單退款 bank 三欄 meta（ATM 退款必填，由後台 / REST 寫入）
 	 *
@@ -381,7 +667,12 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 
 		// 信用卡 / ATM 才允許 API 退款（依後端 PaymentType，非前端）；其餘擋下
 		if ( self::is_refundable_order( $order ) ) {
-			return true;
+			// 上一筆不知道有沒有退成功：先查清楚，避免同一筆錢退兩次
+			$unknown = RefundManager::get_unknown_refund( $order );
+			$blocked = null !== $unknown
+			? RefundManager::get_blocked_message( $unknown )
+			: ( new RefundManager( $order, self::make_rest_client( 15 ) ) )->get_legacy_block_reason();
+			return '' === $blocked ? true : NormalizedError::from( ErrorCode::UNKNOWN, $blocked, [ 'provider' => $this->id ] );
 		}
 
 		return NormalizedError::from(
@@ -402,12 +693,8 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 	 *  1. is_this_gateway 守衛：非 paynow 訂單 → 靜默略過（不刪 refund、不發 API）。
 	 *  2. refund 物件守衛：缺 / 非 gateway 退款（手動退款）→ 不發 API。
 	 *  3. 能力守衛：非信用卡 / ATM → note 提示 + 不發 API（process_refund 理應已擋，雙重防禦）。
-	 *  4. PaymentIntentId 守衛：缺 intent_id → 無法組退款端點 → 失敗（ROLLBACK + 刪 refund）。
-	 *  5. ATM 守衛：缺 bank 三欄 → 不發 API，視同失敗（fail_gateway_refund，ErrorCode::VALIDATION，提示「銀行」必填）。
-	 *  6. wpdb TRANSACTION → RestClient::refund：
-	 *     - result.type=success → 寫 _pc_paynow_refund_detail + note '退款成功' → COMMIT。
-	 *     - result.type=rejected / failed / 其餘非 success → 視同失敗 → ROLLBACK + 刪 refund + note（含拒絕原因）。
-	 *  7. 任何 \Throwable（含 API 失敗）→ ROLLBACK + fail_gateway_refund（note '退款失敗' + 刪 refund + 全額退款狀態回滾 + 失敗原因透出）。
+	 *  4. ATM 守衛：缺 bank 三欄 → 不發 API，視同失敗（fail_gateway_refund，ErrorCode::VALIDATION，提示「銀行」必填）。
+	 *  5. RefundManager::send()：成功 / 明確失敗 / 結果未定三種收尾。
 	 *
 	 * 金額一律來自 WC refund 物件（非前端），防止前端竄改金額。
 	 *
@@ -454,71 +741,66 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 			return;
 		}
 
-		// PaymentIntentId 守衛：缺 intent_id 無法組退款端點 → 視同失敗（ROLLBACK + 刪 refund）
-		$payment_intent_id = $meta_keys->get_payment_intent_id();
+		$body = [
+			'amount' => (int) \ceil( $amount ),
+			'reason' => self::get_refund_reason( $order, $reason ),
+		];
+		( new RefundManager( $order, self::make_rest_client() ) )->send(
+			$refund,
+			$is_atm ? RefundParams::create_for_atm( $body + $bank_data ) : RefundParams::create( $body )
+		);
+	}
 
-		global $wpdb;
-		try {
-			$wpdb->query( 'START TRANSACTION' ); // phpcs:ignore
+	/**
+	 * 送給 PayNow 的退款原因（必填、最多 255 字；商家沒填時帶訂單編號）
+	 *
+	 * @param \WC_Order $order  訂單
+	 * @param string    $reason 商家填的原因
+	 * @return string
+	 */
+	private static function get_refund_reason( \WC_Order $order, string $reason ): string {
+		$reason = \trim( $reason );
+		return \mb_substr( '' !== $reason ? $reason : "訂單 #{$order->get_order_number()} 退款", 0, 255 );
+	}
 
-			if ( '' === $payment_intent_id ) {
-				throw new \RuntimeException( '缺少 PaymentIntentId，無法發起退款' );
-			}
+	/**
+	 * 退款沒有成功：刪除 WC 退款、還原訂單狀態、寫備註並把原因交給退款視窗
+	 *
+	 * @internal 供 RefundManager 使用
+	 * @param \WC_Order        $order    訂單
+	 * @param \WC_Order_Refund $refund   WC 退款（將被刪除）
+	 * @param string           $message  原因
+	 * @param string|null      $raw_code PayNow 原始代碼
+	 * @param ErrorCode        $code     正規化錯誤碼
+	 * @return void
+	 */
+	public static function fail_refund( \WC_Order $order, \WC_Order_Refund $refund, string $message, ?string $raw_code, ErrorCode $code ): void {
+		self::fail_gateway_refund( $order, $refund, 'PayNow', $message, $raw_code, $code );
+	}
 
-			$params = $is_atm
-			? RefundParams::create_for_atm(
-					[
-						'amount'         => (int) \ceil( $amount ),
-						'reason'         => $reason,
-						'bankCode'       => $bank_data['bankCode'],
-						'bankBranchCode' => $bank_data['bankBranchCode'],
-						'bankAccount'    => $bank_data['bankAccount'],
-					]
-				)
-			: RefundParams::create(
-					[
-						'amount' => (int) \ceil( $amount ),
-						'reason' => $reason,
-					]
-				);
+	/**
+	 * 清除留給退款視窗的訊息（「退款查詢」發現失敗時，沒有退款視窗會來讀）
+	 *
+	 * @internal 供 RefundManager 使用
+	 * @param \WC_Order $order 訂單
+	 * @return void
+	 */
+	public static function forget_refund_message( \WC_Order $order ): void {
+		$order->delete_meta_data( self::REFUND_ERROR_META );
+		$order->save_meta_data();
+	}
 
-			$client   = self::make_rest_client();
-			$response = $client->refund( $payment_intent_id, $params->to_array() );
-
-			$refund_type = (string) ( $response['type'] ?? '' );
-			$status      = PaynowRefundStatus::tryFrom( $refund_type );
-
-			// 退款成功（success）→ 寫明細 + note → COMMIT
-			if ( null !== $status && $status->is_success() ) {
-				$meta_keys->update_refund_detail( $response );
-				$order->add_order_note(
-					\sprintf(
-						'✅ PayNow 退款成功，金額 %1$d 元，退款原因：%2$s',
-						(int) \ceil( $amount ),
-						$reason
-					)
-				);
-				$wpdb->query( 'COMMIT' ); // phpcs:ignore
-				return;
-			}
-
-			// rejected / failed / processing / 其餘非 success → 視同失敗（含 RejectReason）
-			$reject_reason = (string) ( $response['RejectReason'] ?? $response['message'] ?? '' );
-			$is_rejected   = null !== $status && $status->is_rejected();
-			throw new \RuntimeException(
-				$is_rejected
-					? \sprintf( '退款遭拒絕（RejectReason：%s）', '' !== $reject_reason ? $reject_reason : '未提供' )
-					: \sprintf( '退款未成功（type：%s）%s', $refund_type, '' !== $reject_reason ? '：' . $reject_reason : '' )
-			);
-		} catch ( \Throwable $e ) {
-			$wpdb->query( 'ROLLBACK' ); // phpcs:ignore
-			self::fail_gateway_refund( $order, $refund, 'PayNow', $e->getMessage() );
-			Plugin::logger(
-				"PayNow 退款失敗 #{$order_id}",
-				'error',
-				[ 'error' => $e->getMessage() ]
-			);
-		}
+	/**
+	 * 把訊息交給退款視窗（結果未定時使用，不動 WC 退款）
+	 *
+	 * @internal 供 RefundManager 使用
+	 * @param \WC_Order $order   訂單
+	 * @param string    $message 訊息
+	 * @param ErrorCode $code    正規化錯誤碼
+	 * @return void
+	 */
+	public static function report_refund_message( \WC_Order $order, string $message, ErrorCode $code ): void {
+		self::record_refund_error( $order, NormalizedError::from( $code, $message, [ 'provider' => self::ID ] ) );
 	}
 
 	// endregion
@@ -565,14 +847,144 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 		if ( ! $order instanceof \WC_Order ) {
 			return $actions;
 		}
-		if ( $order->get_payment_method() !== self::ID ) {
+		if ( ! self::has_paynow_payment( $order ) ) {
 			return $actions;
 		}
 
 		$actions[ self::ACTION_QUERY ]        = \__( 'PayNow 補查付款意圖（重新查詢付款狀態 / 補單）', 'power_checkout' );
 		$actions[ self::ACTION_REFUND_QUERY ] = \__( 'PayNow 退款查詢（更新退款明細）', 'power_checkout' );
+		if ( self::is_refundable_order( $order ) && RefundManager::can_release( $order ) ) {
+			$actions[ self::ACTION_REFUND_RELEASE ] = \__( '已確認 PayNow 退款，允許再次退款', 'power_checkout' );
+		}
 
 		return $actions;
+	}
+
+	/**
+	 * 把已付款的付款意圖查詢結果交給 StatusManager 結算（金額防竄改 + 冪等 + 幣別守衛）
+	 *
+	 * @param \WC_Order            $order     訂單
+	 * @param string               $intent_id PaymentIntentId
+	 * @param array<string, mixed> $intent    付款意圖查詢結果
+	 * @return void
+	 * @throws \Throwable 沒有寫進資料庫（已排入背景查詢，之後會再入帳）
+	 */
+	private static function settle_from_intent( \WC_Order $order, string $intent_id, array $intent ): void {
+		$payload = self::get_success_payload( $intent_id, $intent );
+		try {
+			PendingPaymentWindow::settle(
+				$order,
+				static function () use ( $order, $payload, $intent ): void {
+					if ( $order->has_status( OrderStatus::PROCESSING->value ) ) { // 查詢期間付款通知可能已經入帳
+						return;
+					}
+					( new StatusManager( $payload, $order ) )->update_order_status();
+					self::note_unknown_method( $order, $intent );
+				}
+			);
+		} catch ( \Throwable $e ) {
+			PendingManager::watch( $order, $intent_id );
+			throw $e;
+		}
+	}
+
+	/**
+	 * 已付款的付款意圖查詢結果，轉成和付款通知相同的格式
+	 *
+	 * @param string               $intent_id PaymentIntentId
+	 * @param array<string, mixed> $intent    付款意圖查詢結果
+	 * @return array<string, mixed>
+	 */
+	public static function get_success_payload( string $intent_id, array $intent ): array {
+		$payment = \is_array( $intent['payment'] ?? null ) ? $intent['payment'] : [];
+		return [
+			'Status'          => 'Success',
+			'Amount'          => $intent['amount'] ?? '',
+			'PaymentIntentId' => $intent_id,
+			'PaymentType'     => \is_string( $payment['paymentMethod'] ?? null ) ? $payment['paymentMethod'] : '',
+			'TransactionNo'   => \is_scalar( $payment['transactionNo'] ?? null ) ? (string) $payment['transactionNo'] : '',
+		];
+	}
+
+	/**
+	 * 查詢結果的付款方式辨識不出來時，提醒商家不能從網站退款
+	 *
+	 * @param \WC_Order            $order  訂單
+	 * @param array<string, mixed> $intent 付款意圖查詢結果
+	 * @return void
+	 */
+	public static function note_unknown_method( \WC_Order $order, array $intent ): void {
+		if ( null === PaynowPaymentMethod::tryFrom( (string) self::get_success_payload( '', $intent )['PaymentType'] ) ) { // @phpstan-ignore cast.string
+			$order->add_order_note( '⚠️ 無法辨識 PayNow 回傳的付款方式，這張訂單不能從網站退款；需要退款時請到 PayNow 商家後台處理' );
+		}
+	}
+
+	/**
+	 * 查詢付款意圖（背景查詢用，短逾時）
+	 *
+	 * @param string $intent_id PaymentIntentId
+	 * @return array<string, mixed>
+	 * @throws \Exception 查詢失敗
+	 */
+	public static function retrieve_intent( string $intent_id ): array {
+		return self::make_rest_client( self::PAGE_QUERY_TIMEOUT )->retrieve_payment_intent( $intent_id );
+	}
+
+	/**
+	 * [Filter] 顧客要改用別家付款時，上一筆 PayNow 是否結果未定（見 PendingPaymentGuard::FILTER）
+	 *
+	 * 付款由 PayNow 元件直接送出，後端不知道有沒有送出，因此每次都向 PayNow 查詢；查詢失敗也先擋，最多 30 分鐘。
+	 * ⚠️ PayNow 沒有取消付款意圖的 API：放行後，顧客若從還開著的舊分頁送出，仍會收款，只能在訂單備註提醒。
+	 *
+	 * @param string    $message 攔截原因
+	 * @param \WC_Order $order   訂單
+	 * @param string    $chosen  顧客選的付款方式
+	 * @return string
+	 */
+	public static function get_pending_message( string $message, \WC_Order $order, string $chosen ): string {
+		$meta_keys = new PaynowMetaKeys( $order );
+		$intent_id = $meta_keys->get_payment_intent_id();
+		// 選 PayNow 會沿用同一個付款意圖，不會重複收款
+		if ( '' !== $message || self::ID === $chosen || '' === $intent_id ) {
+			return $message;
+		}
+
+		try {
+			$intent = self::make_rest_client( self::PAGE_QUERY_TIMEOUT )->retrieve_payment_intent( $intent_id );
+			$status = PaynowIntentStatus::tryFrom( (string) ( $intent['status'] ?? '' ) );
+			if ( PaynowIntentStatus::Success === $status ) {
+				self::settle_from_intent( $order, $intent_id, $intent );
+				if ( ! $order->needs_payment() ) {
+					return $message;
+				}
+			} elseif ( PaynowIntentStatus::PendingReview === $status ) {
+				self::store_payment_info( $order, $intent );
+			}
+			if ( \in_array( $status, [ PaynowIntentStatus::Draft, PaynowIntentStatus::Canceled ], true ) ) {
+				PendingPaymentWindow::close( $order, $intent_id );
+				return $message;
+			}
+		} catch ( \Throwable $e ) {
+			Plugin::logger( "PayNow 改用別家付款前查詢失敗 #{$order->get_id()}", 'error', [ 'error' => $e->getMessage() ] );
+		}
+
+		if ( $meta_keys->get_payment_info() && PaynowIntentStatus::Success !== ( $status ?? null ) ) {
+			PendingPaymentWindow::close( $order, $intent_id ); // 已取號（ATM / 超商）還沒繳費，可以改用別家
+			return $message;
+		}
+
+		PendingManager::open( $order );
+		return PendingPaymentWindow::is_waiting( $order, self::ID ) ? PendingPaymentWindow::get_message( 'PayNow' ) : $message;
+	}
+
+	/**
+	 * 這張訂單是否用 PayNow 付款，或還有結果未定的 PayNow 付款（顧客已改選別家）
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @return bool
+	 */
+	private static function has_paynow_payment( \WC_Order $order ): bool {
+		return self::ID === $order->get_payment_method() || [] !== PendingPaymentWindow::get_unresolved( $order, self::ID );
 	}
 
 	/**
@@ -581,14 +993,15 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 	 * 呼叫 retrieve_payment_intent → 若 status=success 且訂單尚未 processing →
 	 * 將回應映射為 StatusManager 可吃的 payload（Status=Success + Amount + PaymentType），
 	 * 交 StatusManager 補單（含金額防竄改 + 冪等 + 幣別守衛）。
-	 * status≠success（如 draft）→ 不補單，記 order note 說明目前狀態。
+	 * PaymentType 決定退款流程，只記 PayNow 回傳的實際付款方式；辨識不出來時照實記錄並提醒人工退款。
+	 * status≠success（如 draft）→ 不補單，記 order note 說明目前狀態；已取號則把繳費資訊寫入訂單。
 	 * 任何 \Throwable 一律捕捉並記錄，不外露內部錯誤。
 	 *
 	 * @param \WC_Order $order 訂單
 	 * @return void
 	 */
 	public static function handle_query_action( \WC_Order $order ): void {
-		if ( $order->get_payment_method() !== self::ID ) {
+		if ( ! self::has_paynow_payment( $order ) ) {
 			return;
 		}
 
@@ -602,28 +1015,30 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 			$result = self::make_rest_client()->retrieve_payment_intent( $intent_id );
 			$status = (string) ( $result['status'] ?? '' );
 
+			// 付款方式與交易編號在 payment 物件內（尚未送出付款時 payment 為 null）
+			$payment      = \is_array( $result['payment'] ?? null ) ? $result['payment'] : [];
+			$payment_type = \is_string( $payment['paymentMethod'] ?? null ) ? $payment['paymentMethod'] : '';
+			$method       = PaynowPaymentMethod::tryFrom( $payment_type );
+
 			$order->add_order_note(
 				\sprintf(
-					'PayNow 補查付款意圖查詢結果：status=%s，amount=%s，PaymentIntentId=%s',
+					'PayNow 補查付款意圖查詢結果：status=%1$s，amount=%2$s，PaymentIntentId=%3$s，付款方式：%4$s',
 					$status,
 					(string) ( $result['amount'] ?? '' ),
-					$intent_id
+					$intent_id,
+					$method?->label() ?? ( '' !== $payment_type ? $payment_type : '未提供' )
 				)
 			);
 
 			$intent_status = PaynowIntentStatus::tryFrom( $status );
+			if ( PaynowIntentStatus::PendingReview === $intent_status && $order->needs_payment() ) {
+				self::store_payment_info( $order, $result );
+			}
 
-			// 已付款且訂單尚未 processing → 映射為 StatusManager payload 補單
+			// 已付款且訂單尚未 processing → 補單
 			if ( null !== $intent_status && $intent_status->is_success()
 				&& ! $order->has_status( OrderStatus::PROCESSING->value ) ) {
-				$payload = [
-					'Status'          => 'Success',
-					'Amount'          => $result['amount'] ?? '',
-					'PaymentIntentId' => $intent_id,
-					'PaymentType'     => (string) ( $result['paymentType'] ?? ( new PaynowMetaKeys( $order ) )->get_payment_detail()['PaymentType'] ?? PaynowPaymentMethod::CreditCard->value ),
-					'TransactionNo'   => (string) ( $result['transactionNo'] ?? '' ),
-				];
-				( new StatusManager( $payload, $order ) )->update_order_status();
+				self::settle_from_intent( $order, $intent_id, $result );
 			}
 		} catch ( \Throwable $e ) {
 			$order->add_order_note( "❌ PayNow 補查付款意圖失敗：{$e->getMessage()}" );
@@ -636,10 +1051,9 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 	}
 
 	/**
-	 * 後台「退款查詢」訂單操作 handler（GET /refunds/:uuid）
+	 * 後台「退款查詢」訂單操作 handler
 	 *
-	 * 取 _pc_paynow_refund_detail 的退款 uuid（id）→ retrieve_refund → 寫回明細 + note。
-	 * 無 uuid（尚無退款 / 退款明細缺 id）→ 記 note 提示，不查詢。
+	 * 逐筆查詢這張訂單的 PayNow 退款，結果寫成一則備註；結果未定的退款在這裡確認成功或失敗。
 	 * 任何 \Throwable 一律捕捉並記錄。
 	 *
 	 * @param \WC_Order $order 訂單
@@ -651,25 +1065,7 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 		}
 
 		try {
-			$meta_keys = new PaynowMetaKeys( $order );
-			$uuid      = (string) ( $meta_keys->get_refund_detail()['id'] ?? '' );
-
-			if ( '' === $uuid ) {
-				$order->add_order_note( '⚠️ PayNow 退款查詢失敗：訂單尚無退款 uuid（須先發起退款）' );
-				return;
-			}
-
-			$result = self::make_rest_client()->retrieve_refund( $uuid );
-
-			$meta_keys->update_refund_detail( $result );
-			$order->add_order_note(
-				\sprintf(
-					'PayNow 退款查詢結果：type=%s，amount=%s，uuid=%s',
-					(string) ( $result['type'] ?? '' ),
-					(string) ( $result['amount'] ?? '' ),
-					$uuid
-				)
-			);
+			( new RefundManager( $order, self::make_rest_client( 15 ) ) )->query();
 		} catch ( \Throwable $e ) {
 			$order->add_order_note( "❌ PayNow 退款查詢失敗：{$e->getMessage()}" );
 			Plugin::logger(
@@ -677,6 +1073,25 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 				'error',
 				[ 'error' => $e->getMessage() ]
 			);
+		}
+	}
+
+	/**
+	 * 後台「已確認 PayNow 退款，允許再次退款」：只略過商家被擋下時看到的退款編號；當時查詢失敗的，只放行下一次送出
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @return void
+	 */
+	public static function handle_refund_release_action( \WC_Order $order ): void {
+		if ( $order->get_payment_method() !== self::ID ) {
+			return;
+		}
+
+		try {
+			RefundManager::release_legacy_block( $order );
+		} catch ( \Throwable $e ) {
+			$order->add_order_note( "❌ 沒有放行 PayNow 退款：{$e->getMessage()}" );
+			Plugin::logger( "PayNow 退款放行失敗 #{$order->get_id()}", 'error', [ 'error' => $e->getMessage() ] );
 		}
 	}
 
@@ -689,11 +1104,12 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 	 *
 	 * @return PaynowRestClient
 	 */
-	private static function make_rest_client(): PaynowRestClient {
+	private static function make_rest_client( int $timeout = 30 ): PaynowRestClient {
 		$settings = PaynowSettingsDTO::instance();
 		return new PaynowRestClient(
 			private_key: $settings->private_key,
 			is_sandbox: Mode::PROD->value !== $settings->mode,
+			timeout: $timeout,
 		);
 	}
 

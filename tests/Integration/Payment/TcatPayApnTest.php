@@ -16,6 +16,7 @@ declare( strict_types=1 );
 namespace Tests\Integration\Payment;
 
 use J7\PowerCheckout\Domains\Payment\TcatPay\Http\TcatPayApiClient;
+use J7\PowerCheckout\Domains\Payment\TcatPay\Services\TcatPayGateway;
 use J7\PowerCheckout\Domains\Payment\TcatPay\Shared\Helpers\TcatPayMetaKeys;
 use Tests\Integration\Payment\Doubles\TcatPayTestTrait;
 use Tests\Integration\TestCase;
@@ -293,7 +294,7 @@ final class TcatPayApnTest extends TestCase {
 	}
 
 	/**
-	 * Edge：pay_amount ≠ 訂單金額（疑似重複繳款）→ 不完成、note 金額不符
+	 * Edge：pay_amount ≠ 訂單金額（疑似重複繳款）→ 不完成、轉保留、note 金額不符
 	 *
 	 * @group edge
 	 */
@@ -308,7 +309,7 @@ final class TcatPayApnTest extends TestCase {
 		$response = $this->post_tcat_apn( $this->tcat_apn_payload( $trade_no, 'B', true, 1000, [ 'pay_amount' => '2000' ] ) );
 
 		$this->assert_ok_ack( $response );
-		$this->assertSame( 'pending', \wc_get_order( $order->get_id() )->get_status() );
+		$this->assertSame( 'on-hold', \wc_get_order( $order->get_id() )->get_status() );
 		$this->assertStringContainsString( '金額不符', \implode( "\n", $this->tcat_order_notes( $order ) ) );
 	}
 
@@ -346,7 +347,7 @@ final class TcatPayApnTest extends TestCase {
 	}
 
 	/**
-	 * Edge：找不到訂單 / 非黑貓PAY訂單 / 非 JSON → 回 OK、不打平台查詢
+	 * Edge：找不到訂單 / 非 JSON → 回 OK、不打平台查詢
 	 *
 	 * @group edge
 	 */
@@ -355,14 +356,30 @@ final class TcatPayApnTest extends TestCase {
 
 		$this->assert_ok_ack( $this->post_tcat_apn( $this->tcat_apn_payload( 'PCT999999-NOPE', 'B' ) ) );
 
-		// 交易編號存在但訂單已改用其他付款方式（bacs）→ 不認列
-		$bacs = $this->make_tcat_order( 1000.0, 'pending', 'credit', 'PCT1-BACS', 'bacs' );
-		$this->assert_ok_ack( $this->post_tcat_apn( $this->tcat_apn_payload( 'PCT1-BACS', 'B' ) ) );
-
 		$this->assert_ok_ack( $this->post_tcat_apn( 'not-json' ) );
 
 		$this->assertSame( [], $this->tcat_collect_requests() );
-		$this->assertSame( 'pending', \wc_get_order( $bacs->get_id() )->get_status() );
+	}
+
+	/**
+	 * Security：訂單已改選其他付款方式（還沒付款）→ 仍向平台查詢；查到已收款才入帳並改回黑貓PAY，否則請平台重送
+	 *
+	 * 顧客送出刷卡後才改選別家時，直接回 OK 會讓已收到的款項沒有人知道，顧客還會再付一次。
+	 *
+	 * @group security
+	 */
+	public function test_已改選其他付款方式_以平台查詢結果決定(): void {
+		$order = $this->make_tcat_order( 1000.0, 'pending', 'credit', 'PCT1-BACS', 'bacs' );
+		$this->fake_tcat_cmd( TcatPayApiClient::CMD_COCS_ORDER_QUERY, $this->tcat_fixture( 'cocs_order_query_unpaid', 'PCT1-BACS' ) );
+		$this->assertSame( 503, $this->post_tcat_apn( $this->tcat_apn_payload( 'PCT1-BACS', 'B' ) )->get_status() );
+		$this->assertSame( 'pending', \wc_get_order( $order->get_id() )->get_status() );
+
+		\delete_transient( TcatPayGateway::APN_THROTTLE_PREFIX . $order->get_id() );
+		$this->fake_tcat_cmd( TcatPayApiClient::CMD_COCS_ORDER_QUERY, $this->tcat_fixture( 'cocs_order_query_authorized', 'PCT1-BACS' ) );
+		$this->assert_ok_ack( $this->post_tcat_apn( $this->tcat_apn_payload( 'PCT1-BACS', 'B' ) ) );
+		$fresh = \wc_get_order( $order->get_id() );
+		$this->assertSame( 'processing', $fresh->get_status() );
+		$this->assertSame( TcatPayGateway::ID, $fresh->get_payment_method() );
 	}
 
 	/**

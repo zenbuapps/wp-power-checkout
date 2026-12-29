@@ -426,7 +426,7 @@ final class PaynowCallbackTest extends TestCase {
 	 * @group paynow
 	 * @group payment
 	 */
-	public function test_金額不符_訂單不更新且仍回200(): void {
+	public function test_金額不符_轉保留不入帳且仍回200(): void {
 		$intent_id = 'pp_callback_amount_mismatch_008';
 		$order     = $this->create_paynow_order( $intent_id, 1000 );
 
@@ -440,7 +440,7 @@ final class PaynowCallbackTest extends TestCase {
 		$this->assertSame( 200, $response->get_status() );
 
 		$order = \wc_get_order( $order->get_id() );
-		$this->assert_order_status( $order, 'pending' );
+		$this->assert_order_status( $order, 'on-hold' );
 	}
 
 	// =====================================================================
@@ -475,6 +475,29 @@ final class PaynowCallbackTest extends TestCase {
 		// 訂單仍 processing（不重複呼叫 payment_complete）
 		$order = \wc_get_order( $order->get_id() );
 		$this->assert_order_status( $order, 'processing' );
+	}
+
+	/**
+	 * 已付款後又收到另一筆付款意圖的成功通知 → 只留疑似重複付款備註，不改目前的付款意圖
+	 *
+	 * @test
+	 * @group edge
+	 * @group paynow
+	 * @group payment
+	 */
+	public function test_已付款又收到另一筆成功通知_留疑似重複付款備註(): void {
+		$order = $this->create_paynow_order( 'pp_callback_first_011', 1000 );
+		( new PaynowMetaKeys( $order ) )->switch_payment_intent_id( 'pp_callback_second_011' );
+		foreach ( [ 'pp_callback_second_011', 'pp_callback_first_011' ] as $intent_id ) {
+			$raw_body = $this->build_raw_json( $this->make_success_payload( $intent_id, 1000 ) );
+			$this->assertSame( 200, $this->dispatch_notify( $raw_body, $this->build_signature( $raw_body ) )->get_status() );
+		}
+
+		$order = \wc_get_order( $order->get_id() );
+		$this->assert_order_status( $order, 'processing' );
+		$this->assertSame( 'pp_callback_second_011', ( new PaynowMetaKeys( $order ) )->get_payment_intent_id() );
+		$notes = \implode( '', \wp_list_pluck( \wc_get_order_notes( [ 'order_id' => $order->get_id() ] ), 'content' ) );
+		$this->assertSame( 1, \substr_count( $notes, '疑似重複付款' ) );
 	}
 
 	// =====================================================================

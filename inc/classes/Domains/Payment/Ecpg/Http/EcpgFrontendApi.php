@@ -29,8 +29,13 @@ declare(strict_types=1);
 
 namespace J7\PowerCheckout\Domains\Payment\Ecpg\Http;
 
+use J7\PowerCheckout\Domains\Payment\Ecpg\Managers\OfflinePaymentManager;
+use J7\PowerCheckout\Domains\Payment\Ecpg\Managers\PendingManager;
 use J7\PowerCheckout\Domains\Payment\Ecpg\Services\EcpgGateway;
+use J7\PowerCheckout\Domains\Payment\Ecpg\Shared\Exceptions\EcpgRejectedException;
 use J7\PowerCheckout\Domains\Payment\EcpayAIO\Shared\Helpers\EcpayMetaKeys;
+use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentReconcileJob;
+use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentWindow;
 use J7\PowerCheckout\Plugin;
 use J7\WpUtils\Classes\ApiBase;
 use J7\WpUtils\Traits\SingletonTrait;
@@ -71,10 +76,11 @@ final class EcpgFrontendApi extends ApiBase {
 	 *  4. 訂單已付款（needs_payment=false）→ 400，不再建立付款（防重複扣款）。
 	 *     取本次付款嘗試的 MerchantTradeNo（GetTokenbyTrade 階段寫入，須與 CreatePayment 相同）。
 	 *  5. 呼叫 EcpgApiClient::create_payment( pay_token, merchant_trade_no )。
-	 *  6. 回 { code:'success', message, data:{ three_d_url, need_3ds } }。
+	 *  6. 回 { code:'success', message, data:{ three_d_url, need_3ds, code_url } }；code_url 非空代表已取號，前端回該頁看繳費資訊。
 	 *
-	 * 例外（含綠界傳輸層 / 業務層失敗）一律 catch，回 { code:'error' } + HTTP 400，
-	 * 不外洩內部細節（細節已由 EcpgApiClient 寫入 order note / log）。
+	 * 例外一律 catch，不外洩內部細節（細節已由 EcpgApiClient 寫入 order note / log）：
+	 *  - 綠界明確拒絕或根本沒送出 → { code:'error' } + HTTP 400（data.reload=true：這個編號已用過，要重新載入才能再付）
+	 *  - 送出後沒有明確結果（逾時、回應看不懂）→ { code:'pending' } + HTTP 202，可能已經扣款，不可說成失敗
 	 *
 	 * @param \WP_REST_Request $request 請求
 	 * @return \WP_REST_Response
@@ -107,6 +113,8 @@ final class EcpgFrontendApi extends ApiBase {
 			return self::error_response( '此訂單已付款，無需再次付款', 400 );
 		}
 
+		$merchant_trade_no = '';
+		$is_sent           = false;
 		try {
 			$merchant_trade_no = ( new EcpayMetaKeys( $order ) )->get_trade_no();
 			if ( '' === $merchant_trade_no ) {
@@ -114,15 +122,39 @@ final class EcpgFrontendApi extends ApiBase {
 				throw new \Exception( '訂單缺少 MerchantTradeNo，請重新結帳' );
 			}
 
-			$result = ( new EcpgApiClient( $order ) )->create_payment( $pay_token, $merchant_trade_no );
+			// 送出前先記錄；同一編號只能送一次（顧客已改用別家付款時，這個編號也不能再送）
+			if ( ! PendingPaymentWindow::open( $order, EcpgGateway::ID, $merchant_trade_no ) ) {
+				return self::error_response( '付款已送出過，或已改用其他付款方式。請重新載入本頁查看訂單狀態，請勿重複付款', 409, [ 'reload' => true ] );
+			}
+			// 記錄時已重讀訂單：等待期間可能已付款或改用別家
+			if ( ! self::is_payable( $order ) ) {
+				PendingPaymentWindow::close( $order, $merchant_trade_no );
+				return self::error_response( '訂單狀態已變更，請重新載入本頁。這次沒有送出付款', 409, [ 'reload' => true ] );
+			}
+
+			PendingPaymentReconcileJob::schedule( $order ); // 沒收到付款通知時，由背景查詢結果
+
+			$is_sent = true;
+			$result  = ( new EcpgApiClient( $order ) )->create_payment( $pay_token, $merchant_trade_no );
+
+			// ATM / 超商：回應直接帶號碼，回完成頁顯示繳費資訊
+			$is_code_issued = OfflinePaymentManager::handle_created( $order, $result['data'] );
+			if ( $is_code_issued ) {
+				PendingPaymentWindow::close( $order, $merchant_trade_no ); // 還沒繳費，可以改用別家付款
+			}
 
 			return new \WP_REST_Response(
 				[
 					'code'    => 'success',
-					'message' => $result['need_3ds'] ? '需完成 3D 驗證' : '付款建立成功',
+					'message' => match ( true ) {
+						$is_code_issued     => '取號成功',
+						$result['need_3ds'] => '需完成 3D 驗證',
+						default             => '付款建立成功',
+					},
 					'data'    => [
 						'three_d_url' => $result['three_d_url'],
 						'need_3ds'    => $result['need_3ds'],
+						'code_url'    => $is_code_issued ? $order->get_checkout_order_received_url() : '',
 					],
 				],
 				200
@@ -136,24 +168,54 @@ final class EcpgFrontendApi extends ApiBase {
 					'error'    => $e->getMessage(),
 				]
 			);
+			if ( $is_sent && ! $e instanceof EcpgRejectedException ) {
+				// 逾時等不確定的錯誤：維持等待，訂單完成頁也顯示同樣的說明
+				return new \WP_REST_Response(
+					[
+						'code'    => 'pending',
+						'message' => PendingManager::get_waiting_text(),
+						'data'    => [ 'waiting' => true ],
+					],
+					202
+				);
+			}
+
+			$is_rejected = $e instanceof EcpgRejectedException && $e->is_sent;
+			if ( $is_sent ) {
+				PendingPaymentWindow::close( $order, $merchant_trade_no );
+			}
+			if ( $is_rejected ) {
+				EcpgGateway::delete_ecpg_token( $order ); // 送過的編號不能再送，重新載入後顯示「前往付款」取得新編號
+			}
 			// 不外洩內部細節（細節已寫 order note / log）
-			return self::error_response( '建立付款失敗，請稍後再試或聯繫商家', 400 );
+			return self::error_response( '建立付款失敗，請稍後再試或聯繫商家', 400, $is_rejected ? [ 'reload' => true ] : null );
 		}
+	}
+
+	/**
+	 * 目前仍是綠界站內付的待付款訂單
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @return bool
+	 */
+	private static function is_payable( \WC_Order $order ): bool {
+		return EcpgGateway::ID === $order->get_payment_method() && $order->needs_payment();
 	}
 
 	/**
 	 * 統一錯誤回應（response format：{ code, message, data }）
 	 *
-	 * @param string $message 對前端的訊息（不含內部細節）
-	 * @param int    $status  HTTP 狀態碼
+	 * @param string                   $message 對前端的訊息（不含內部細節）
+	 * @param int                      $status  HTTP 狀態碼
+	 * @param array<string, bool>|null $data    reload=true：這個付款畫面不能再送出，前端提供「重新載入」
 	 * @return \WP_REST_Response
 	 */
-	private static function error_response( string $message, int $status ): \WP_REST_Response {
+	private static function error_response( string $message, int $status, ?array $data = null ): \WP_REST_Response {
 		return new \WP_REST_Response(
 			[
 				'code'    => 'error',
 				'message' => $message,
-				'data'    => null,
+				'data'    => $data,
 			],
 			$status
 		);

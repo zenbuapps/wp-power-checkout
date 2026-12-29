@@ -21,10 +21,14 @@ declare(strict_types=1);
 namespace J7\PowerCheckout\Domains\Payment\Ecpg\Http;
 
 use J7\PowerCheckout\Domains\Payment\Ecpg\DTOs\EcpgSettingsDTO;
+use J7\PowerCheckout\Domains\Payment\Ecpg\Managers\OfflinePaymentManager;
 use J7\PowerCheckout\Domains\Payment\Ecpg\Managers\StatusManager;
+use J7\PowerCheckout\Domains\Payment\Ecpg\Services\EcpgGateway;
 use J7\PowerCheckout\Domains\Payment\Ecpg\Shared\Helpers\AesCrypto;
+use J7\PowerCheckout\Domains\Payment\EcpayAIO\Managers\LatePaymentManager;
 use J7\PowerCheckout\Domains\Payment\EcpayAIO\Shared\Helpers\EcpayMetaKeys;
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\OrderStatus;
+use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentWindow;
 use J7\PowerCheckout\Plugin;
 use J7\WpUtils\Classes\ApiBase;
 use J7\WpUtils\Traits\SingletonTrait;
@@ -144,9 +148,34 @@ final class EcpgCallback extends ApiBase {
 			throw new \Exception( "找不到訂單，MerchantTradeNo: {$trade_no}" );
 		}
 
+		PendingPaymentWindow::settle( $order, static fn() => self::apply( $order, $decrypted, $trade_no ) );
+	}
+
+	/**
+	 * 鎖內依最新訂單內容處理付款結果（背景查詢查到已付款時也走這裡）
+	 *
+	 * @param \WC_Order            $order     訂單
+	 * @param array<string, mixed> $decrypted 解密後的 Data
+	 * @param string               $trade_no  MerchantTradeNo
+	 * @return void
+	 */
+	public static function apply( \WC_Order $order, array $decrypted, string $trade_no ): void {
+		LatePaymentManager::record_legacy_payment( $order );
+
 		// 冪等：已入帳則不重複處理（重送不重複入帳；另一編號的付款成功則加註重複付款）
 		if ( self::is_settled( $order ) ) {
 			self::note_duplicate_payment( $order, $decrypted, $trade_no );
+			return;
+		}
+
+		// 訂單已取消，或入帳後商家改了狀態：不改狀態，視需要留備註（取號通知不是付款結果，照舊處理）
+		if (
+			! OfflinePaymentManager::is_code_issued_notice( $decrypted )
+			&& LatePaymentManager::handle( $order, EcpgGateway::ID, \__( '綠界站內付', 'power_checkout' ), $trade_no, $decrypted, self::is_paid_notice( $decrypted ) )
+		) {
+			if ( ! PendingPaymentWindow::is_held( $order, $trade_no ) ) {
+				PendingPaymentWindow::close( $order, $trade_no );
+			}
 			return;
 		}
 
@@ -178,12 +207,29 @@ final class EcpgCallback extends ApiBase {
 	 * @return void
 	 */
 	private static function note_duplicate_payment( \WC_Order $order, array $decrypted, string $trade_no ): void {
+		if ( self::is_paid_notice( $decrypted ) && ! self::note_paid_twice( $order, $trade_no ) ) {
+			throw new \Exception( "訂單 #{$order->get_id()} 的重複付款備註沒有寫進資料庫" );
+		}
+		PendingPaymentWindow::close( $order, $trade_no );
+	}
+
+	/**
+	 * @param \WC_Order $order    訂單
+	 * @param string    $trade_no 通知的 MerchantTradeNo
+	 * @return bool false = 該留的備註沒有寫進資料庫
+	 */
+	private static function note_paid_twice( \WC_Order $order, string $trade_no ): bool {
+
 		$settled = ( new EcpayMetaKeys( $order ) )->get_trade_no();
-		if ( 1 !== (int) ( $decrypted['RtnCode'] ?? 0 ) || $trade_no === $settled ) {
-			return;
+		if ( EcpgGateway::ID !== $order->get_payment_method() ) {
+			// 訂單已用別家付款：沒有這一筆的收款紀錄才提醒（有的話是商家事後改了付款方式）
+			return self::is_recorded( $order, $trade_no ) || PendingPaymentWindow::note_extra_payment( $order, '綠界站內付', $trade_no );
+		}
+		if ( $trade_no === $settled || LatePaymentManager::is_handled( $order, $trade_no ) ) {
+			return true;
 		}
 
-		$order->add_order_note(
+		$note_id = $order->add_order_note(
 			\sprintf(
 				/* translators: 1: 本次通知的 MerchantTradeNo, 2: 訂單已記錄的付款編號 */
 				\__( '⚠️ 疑似重複付款：此訂單已入帳（付款編號 %2$s），又收到 MerchantTradeNo %1$s 的綠界站內付付款成功通知。訂單狀態與付款明細未變更，請至綠界廠商後台核對，必要時人工退款。', 'power_checkout' ),
@@ -191,6 +237,34 @@ final class EcpgCallback extends ApiBase {
 				'' !== $settled ? $settled : '-'
 			)
 		);
+		if ( ! $note_id ) {
+			return false;
+		}
+		( new EcpayMetaKeys( $order ) )->add_handled_trade_no( $trade_no );
+		return true;
+	}
+
+	/**
+	 * 是否為付款成功通知（取號通知不算）
+	 *
+	 * @param array<string, mixed> $decrypted ReturnURL 解密後的 Data
+	 * @return bool
+	 */
+	private static function is_paid_notice( array $decrypted ): bool {
+		return 1 === (int) ( $decrypted['RtnCode'] ?? 0 ) && ! OfflinePaymentManager::is_code_issued_notice( $decrypted );
+	}
+
+	/**
+	 * 訂單上是否已有這一筆的收款紀錄
+	 *
+	 * @param \WC_Order $order    訂單
+	 * @param string    $trade_no MerchantTradeNo
+	 * @return bool
+	 */
+	public static function is_recorded( \WC_Order $order, string $trade_no ): bool {
+		$detail   = ( new EcpayMetaKeys( $order ) )->get_payment_detail();
+		$recorded = \is_array( $detail['OrderInfo'] ?? null ) ? ( $detail['OrderInfo']['MerchantTradeNo'] ?? '' ) : '';
+		return 1 === (int) ( $detail['RtnCode'] ?? 0 ) && $trade_no === $recorded;
 	}
 
 	// endregion

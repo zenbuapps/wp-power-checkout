@@ -11,6 +11,9 @@
  *    亦無 create-payment 回應型別。付款結果一律以後端 Webhook（NotifyURL）為準。
  */
 
+import { IEmbeddedPaymentTexts } from '@/external/EmbeddedPayment/index'
+import { PaynowError } from '@/utils/embedded-payment'
+
 /**
  * order-received 頁專屬逐訂單 + 靜態 SDK 設定（power_checkout_paynow_data）
  *
@@ -37,6 +40,15 @@ export interface IPaynowData {
 
 	/** 訂單 order_key（WC 原生擁有權憑證，組 order-received URL 用） */
 	order_key: string
+
+	/** 按下付款時通知後端的網址：後端才會在沒收到付款通知時主動查詢 */
+	submitted_url?: string
+
+	/** 已送出付款、等待 PayNow 通知結果（'yes' 時付款元件不能再載入，只顯示「付款確認中」） */
+	awaiting_confirmation?: 'yes' | 'no'
+
+	/** 付款區文字（EmbeddedPaymentPanel::get_texts） */
+	panel: IEmbeddedPaymentTexts
 }
 
 /**
@@ -46,8 +58,8 @@ export interface IPaynowData {
  * 付款成功與否仍以後端 Webhook / GET payment-intents 為準（SDK checkout 成功只代表前端流程完成）。
  */
 export interface IPaynowCheckoutResponse {
-	/** 錯誤訊息（非空代表前端 checkout 失敗，不導頁） */
-	error?: string | { message?: string } | null
+	/** 錯誤（非空代表 checkout 沒有完成；不一定是付款失敗，見 isPaynowRejected） */
+	error?: PaynowError | null
 }
 
 /**

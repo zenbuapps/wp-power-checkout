@@ -181,7 +181,7 @@ final class EcpgCallbackTest extends TestCase {
 	 * @test
 	 * @group security
 	 */
-	public function test_RtnCode1但金額與訂單總額不符時維持pending(): void {
+	public function test_RtnCode1但金額與訂單總額不符時轉保留(): void {
 		// Given: pending 訂單（總額 1000），但回傳 TradeAmt=1（疑似竄改）
 		$trade_no = 'EG200AMTMISMATCH';
 		$order    = $this->create_ecpg_order( $trade_no );
@@ -206,8 +206,8 @@ final class EcpgCallbackTest extends TestCase {
 		// When
 		EcpgCallback::instance()->handle_return( $payload );
 
-		// Then: 維持 pending（不可自動轉處理中），order note 告警
-		$this->assert_order_status( $order, 'pending' );
+		// Then: 不可自動轉處理中；款項已收，轉保留並留 order note
+		$this->assert_order_status( $order, 'on-hold' );
 		$this->assert_order_note_contains( $order, '金額' );
 	}
 

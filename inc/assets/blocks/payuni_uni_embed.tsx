@@ -2,9 +2,11 @@ import { registerPaymentMethod } from '@woocommerce/blocks-registry'
 import { getSetting } from '@woocommerce/settings'
 import { decodeEntities } from '@wordpress/html-entities'
 
+import { isWithinLimits, type TCartTotals } from '@/utils/block-payment'
+
 const id = 'payuni_uni_embed'
 const settings = getSetting(`${id}_data`, {})
-const { name, order_button_text, supports: features } = settings
+const { name, order_button_text, supports: features, limits } = settings
 const label = decodeEntities(settings.title)
 
 const Content = () => {
@@ -28,7 +30,10 @@ const options = {
 	placeOrderButtonLabel: order_button_text,
 	content: <Content />,
 	edit: <Content />,
-	canMakePayment: () => true,
+
+	// 訂閱等需要額外能力的購物車由 WooCommerce 依 supports.features 排除
+	canMakePayment: ({ cartTotals }: { cartTotals: TCartTotals }) =>
+		isWithinLimits(cartTotals, limits),
 	paymentMethodId: id,
 	supports: {
 		features,

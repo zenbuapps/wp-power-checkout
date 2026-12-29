@@ -576,7 +576,7 @@ final class PaynowStatusManagerCycle3Test extends TestCase {
 		$manager->update_order_status();
 
 		$order = \wc_get_order( $order->get_id() );
-		$this->assert_order_status( $order, 'pending' );
+		$this->assert_order_status( $order, 'on-hold' );
 	}
 
 	/**
@@ -597,7 +597,7 @@ final class PaynowStatusManagerCycle3Test extends TestCase {
 		$manager->update_order_status();
 
 		$order = \wc_get_order( $order->get_id() );
-		$this->assert_order_status( $order, 'pending' );
+		$this->assert_order_status( $order, 'on-hold' );
 	}
 
 	/**
@@ -618,7 +618,7 @@ final class PaynowStatusManagerCycle3Test extends TestCase {
 		$manager->update_order_status();
 
 		$order = \wc_get_order( $order->get_id() );
-		$this->assert_order_status( $order, 'pending' );
+		$this->assert_order_status( $order, 'on-hold' );
 	}
 
 	/**
@@ -638,7 +638,7 @@ final class PaynowStatusManagerCycle3Test extends TestCase {
 		$manager->update_order_status();
 
 		$order = \wc_get_order( $order->get_id() );
-		$this->assert_order_status( $order, 'pending' );
+		$this->assert_order_status( $order, 'on-hold' );
 	}
 
 	/**
@@ -658,7 +658,7 @@ final class PaynowStatusManagerCycle3Test extends TestCase {
 		$manager->update_order_status();
 
 		$order = \wc_get_order( $order->get_id() );
-		$this->assert_order_status( $order, 'pending' );
+		$this->assert_order_status( $order, 'on-hold' );
 	}
 
 	// =====================================================================
@@ -685,7 +685,7 @@ final class PaynowStatusManagerCycle3Test extends TestCase {
 		$manager->update_order_status();
 
 		$order = \wc_get_order( $order->get_id() );
-		$this->assert_order_status( $order, 'pending' );
+		$this->assert_order_status( $order, 'on-hold' );
 	}
 
 	/**

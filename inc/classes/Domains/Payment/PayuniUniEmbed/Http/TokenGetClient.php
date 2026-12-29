@@ -57,8 +57,12 @@ final class TokenGetClient {
 	/** @var PayuniCrypto 加解密器（複用 UPP 同源 PayuniCrypto） */
 	private readonly PayuniCrypto $crypto;
 
-	/** Constructor */
-	public function __construct() {
+	/**
+	 * Constructor
+	 *
+	 * @param int $timeout HTTP 逾時秒數
+	 */
+	public function __construct( private readonly int $timeout = self::TIMEOUT ) {
 		$this->settings = PayuniUniEmbedSettingsDTO::instance();
 		$this->crypto   = new PayuniCrypto( $this->settings->hash_key, $this->settings->hash_iv );
 	}
@@ -129,7 +133,7 @@ final class TokenGetClient {
 			[
 				'body'     => $envelope,
 				'blocking' => true,
-				'timeout'  => self::TIMEOUT,
+				'timeout'  => $this->timeout,
 			]
 		);
 
