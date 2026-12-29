@@ -188,7 +188,7 @@ final class StatusManager {
 	/**
 	 * 入帳：等同 WC_Order::payment_complete() 後改成處理中，但確認狀態真的寫進資料庫才繼續
 	 *
-	 * payment_complete() 會吞掉寫入失敗，還可能照樣扣庫存、寄信。
+	 * WooCommerce 的 payment_complete() 會吞掉寫入失敗，還可能照樣扣庫存、寄信。
 	 *
 	 * @param string $intent_id      付款編號
 	 * @param string $transaction_no 交易編號（可能沒有提供）
