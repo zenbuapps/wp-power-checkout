@@ -11,7 +11,7 @@
  *  - 金額 / 狀態判定一律以「驗章後的 PAYUNi 回傳資料」為準，絕不信任前端。
  *  - 轉 processing 前比對內層 TradeAmt（int）與訂單應收（ceil 整數）；不符 → 維持 pending + 告警，絕不 payment_complete。
  *  - StatusManager 作為最後防線：外層 Status 非 SUCCESS、MerID 不符商店設定 → 一律不更新訂單（防跨商店污染 / 偽造）。
- *  - 已付款、終態或相同 TradeNo 不重複處理。
+ *  - 已付款、終態的訂單不改狀態；確實是新收到的款項才留備註（見 LatePaymentManager），同一筆只處理一次。
  *
  * @see .claude/skills/payuni-upp-v2/references/upp-response-params.md §內層通用欄位 / §虛擬帳號 / §超商代碼
  * @see specs/features/payment/payuni-upp-callback.feature
@@ -25,7 +25,14 @@ namespace J7\PowerCheckout\Domains\Payment\Payuni\Managers;
 use J7\PowerCheckout\Domains\Payment\Payuni\DTOs\PayuniSettingsDTO;
 use J7\PowerCheckout\Domains\Payment\Payuni\Shared\Enums\PayuniTradeStatus;
 use J7\PowerCheckout\Domains\Payment\Payuni\Shared\Helpers\PayuniMetaKeys;
+use J7\PowerCheckout\Domains\Payment\PayuniSubscription\Services\PayuniSubscriptionGateway;
+use J7\PowerCheckout\Domains\Payment\PayuniSubscription\Shared\Helpers\PayuniSubscriptionMetaKeys;
+use J7\PowerCheckout\Domains\Payment\Payuni\Services\PayuniUppGateway;
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\OrderStatus;
+use J7\PowerCheckout\Domains\Payment\Shared\Helpers\HandledPayments;
+use J7\PowerCheckout\Domains\Payment\Shared\Helpers\OrderStatusWriter;
+use J7\PowerCheckout\Domains\Payment\Shared\Services\LatePaymentManager;
+use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentWindow;
 use J7\WpUtils\Classes\WP;
 
 /**
@@ -54,15 +61,31 @@ final class StatusManager {
 	) {}
 
 	/**
-	 * 依內層 TradeStatus 更新訂單狀態
+	 * 依內層 TradeStatus 更新訂單狀態（付款通知、返回頁面與查詢可能同時到，一次只處理一個）
 	 *
 	 * @return void
+	 * @throws \RuntimeException 付款結果沒有寫進資料庫（不記成已處理，再收到同一筆時會補完）
 	 */
 	public function update_order_status(): void {
+		PendingPaymentWindow::settle( $this->order, fn() => $this->apply() );
+	}
+
+	/**
+	 * 鎖內依最新的訂單內容套用付款結果
+	 *
+	 * @return void
+	 * @throws \RuntimeException 付款結果沒有寫進資料庫
+	 */
+	private function apply(): void {
 		$trade_no = (string) ( $this->inner_payload['TradeNo'] ?? '' );
-		if ( $this->order->is_paid()
-			|| $this->order->has_status( [ OrderStatus::COMPLETED->value, OrderStatus::REFUNDED->value, OrderStatus::CANCELLED->value ] )
-			|| ( '' !== $trade_no && $trade_no === (string) $this->order->get_transaction_id() ) ) {
+		$handled  = new HandledPayments( $this->order );
+		if ( $handled->contains( $trade_no ) || ( ! $handled->has_record() && '' !== $trade_no && $trade_no === (string) $this->order->get_transaction_id() ) ) {
+			return;
+		}
+
+		// 已付款或終態的訂單：只有確實收到款項才需要處理，其餘通知不影響訂單
+		$is_closed = $this->order->is_paid() || $this->order->has_status( [ OrderStatus::COMPLETED->value, OrderStatus::REFUNDED->value, OrderStatus::CANCELLED->value ] );
+		if ( $is_closed && ! ( self::STATUS_SUCCESS === ( $this->inner_payload['Status'] ?? '' ) && $this->is_paid() && $this->is_merchant_matched() ) ) {
 			return;
 		}
 
@@ -87,7 +110,7 @@ final class StatusManager {
 		$trade_status = PayuniTradeStatus::tryFrom( (int) ( $this->inner_payload['TradeStatus'] ?? -1 ) );
 
 		// TradeStatus=1（已付款）→ 金額防竄改 → payment_complete
-		if ( null !== $trade_status && $trade_status->is_paid() ) {
+		if ( $this->is_paid() ) {
 			$this->handle_paid();
 			return;
 		}
@@ -102,15 +125,25 @@ final class StatusManager {
 		$this->handle_unpaid( $trade_status );
 	}
 
+	/** @return bool TradeStatus 是否為已付款 */
+	private function is_paid(): bool {
+		return PayuniTradeStatus::tryFrom( (int) ( $this->inner_payload['TradeStatus'] ?? -1 ) )?->is_paid() ?? false;
+	}
+
 	/**
 	 * 處理已付款（TradeStatus=1）
 	 *
-	 * 已付款、終態或相同 TradeNo 不重複處理。
-	 * 金額防竄改：TradeAmt 不符訂單應收 → 維持 pending + 告警，絕不 payment_complete。
+	 * 已取消、已入帳或已退款的訂單由 LatePaymentManager 留備註，不入帳；WooCommerce 逾時自動取消的例外，照舊入帳。
+	 * 金額防竄改：TradeAmt 不符訂單應收 → 維持 pending + 告警，絕不入帳。
 	 *
 	 * @return void
+	 * @throws \RuntimeException 沒有寫進資料庫
 	 */
 	private function handle_paid(): void {
+		if ( $this->get_late_payment()->handle() ) {
+			return;
+		}
+
 		// 金額防竄改（資安最關鍵）：TradeAmt 不符 → 維持 pending + 告警 note
 		if ( ! $this->is_amount_matched() ) {
 			$this->order->add_order_note(
@@ -123,21 +156,19 @@ final class StatusManager {
 			return;
 		}
 
-		$meta_keys = new PayuniMetaKeys( $this->order );
-
-		// 寫付款明細（整個內層通知，供後台顯示與退款分流）
-		$meta_keys->update_payment_detail( $this->inner_payload );
-
-		// 實際付款成功的 MerTradeNo 設為目前編號（查詢補單 / 請退款要對到付款成功的那筆，而非最後一次導轉）
-		$meta_keys->settle_trade_no( (string) ( $this->inner_payload['MerTradeNo'] ?? '' ) );
-
-		$this->order->add_order_note(
-			WP::array_to_html( self::mask_note_payload( $this->inner_payload ), [ 'title' => 'PAYUNi 付款成功通知' ] )
-		);
-
 		$trade_no = (string) ( $this->inner_payload['TradeNo'] ?? '' );
-		$this->order->payment_complete( $trade_no );
-		$this->order->update_status( OrderStatus::PROCESSING->value );
+		( new HandledPayments( $this->order ) )->begin();
+		$this->store_payment();
+		if ( ! LatePaymentManager::has_note( $this->order, 'PAYUNi 付款成功通知', $trade_no ) ) { // 上次入帳中斷時可能已經留過
+			$this->order->add_order_note(
+				WP::array_to_html( self::mask_note_payload( $this->inner_payload ), [ 'title' => 'PAYUNi 付款成功通知' ] )
+			);
+		}
+		if ( $this->order->has_status( OrderStatus::CANCELLED->value ) ) {
+			PendingPaymentWindow::restore_payment_method( $this->order, $this->get_gateway_id(), 'PAYUNi ' );
+		}
+
+		OrderStatusWriter::complete_payment( $this->order, $trade_no, fn() => ( new HandledPayments( $this->order ) )->add( $trade_no ) );
 
 		/**
 		 * PAYUNi 付款已確認入帳（金額 / MerID 防線都通過、payment_complete 之後）
@@ -148,6 +179,63 @@ final class StatusManager {
 		 * @param array<string, mixed> $inner_payload PAYUNi 已驗章解密的內層資料
 		 */
 		\do_action( 'power_checkout_payuni_payment_settled', $this->order, $this->inner_payload );
+	}
+
+	/**
+	 * 把這筆存成訂單的付款明細，查詢、請退款都會對到它
+	 *
+	 * @return void
+	 */
+	private function store_payment(): void {
+		$meta_keys = new PayuniMetaKeys( $this->order );
+		$meta_keys->update_payment_detail( $this->inner_payload );
+		// 實際付款成功的 MerTradeNo 設為目前編號，而非最後一次導轉的編號
+		$meta_keys->settle_trade_no( (string) ( $this->inner_payload['MerTradeNo'] ?? '' ) );
+	}
+
+	/** @return LatePaymentManager */
+	private function get_late_payment(): LatePaymentManager {
+		$type      = (int) ( $this->inner_payload['PaymentType'] ?? 0 );
+		$is_credit = 1 === $type;
+		$is_bind   = (float) $this->order->get_total() <= 0; // 0 元首期的綁卡授權：訂單沒有金額可退
+		$backend   = match ( true ) {
+			$is_bind   => \__( '這筆是綁定信用卡的授權，不能在訂單頁退款，請到 PAYUNi 後台取消授權。', 'power_checkout' ),
+			$is_credit => \__( '這筆不能在訂單頁退款，請到 PAYUNi 後台處理：還沒請款的取消授權，已請款的才是退款。', 'power_checkout' ),
+			default    => \__( '這筆不能在訂單頁退款，要退款時請到 PAYUNi 後台處理。', 'power_checkout' ),
+		};
+		return new LatePaymentManager(
+			order: $this->order,
+			gateway: $this->get_gateway_id(),
+			provider: 'PAYUNi ',
+			transaction_id: (string) ( $this->inner_payload['TradeNo'] ?? '' ),
+			ref: (string) ( $this->inner_payload['MerTradeNo'] ?? '' ),
+			amount: (string) ( $this->inner_payload['TradeAmt'] ?? '' ),
+			expected: $this->get_order_amount(),
+			is_matched: $this->is_amount_matched(),
+			is_refunded: \in_array( (string) ( $this->inner_payload['RefundStatus'] ?? '' ), [ '1', '2', '8' ], true ),
+			method: match ( $type ) {
+				1       => \__( '信用卡', 'power_checkout' ),
+				2       => \__( 'ATM 虛擬帳號', 'power_checkout' ),
+				3       => \__( '超商代碼', 'power_checkout' ),
+				6       => 'icash Pay',
+				9       => 'LINE Pay',
+				11      => \__( '街口支付', 'power_checkout' ),
+				default => \__( '（未提供）', 'power_checkout' ),
+			},
+			refund_hint: $is_credit && ! $is_bind ? \__( '要退款時可在訂單頁操作：還沒請款的會改成取消授權（只能全額），已請款的才是退款；不能操作時請到 PAYUNi 後台處理。', 'power_checkout' ) : '',
+			backend_hint: $backend,
+			store: fn() => $this->store_payment(),
+		);
+	}
+
+	/** @return string 實際收款的付款方式 ID：跳轉付款或定期定額（顧客後來改選別家時，看訂單有沒有綁卡中的紀錄） */
+	private function get_gateway_id(): string {
+		$method = $this->order->get_payment_method();
+		return match ( true ) {
+			\in_array( $method, [ PayuniUppGateway::ID, PayuniSubscriptionGateway::ID ], true ) => $method,
+			'yes' === $this->order->get_meta( PayuniSubscriptionMetaKeys::BIND_PENDING ) => PayuniSubscriptionGateway::ID,
+			default => PayuniUppGateway::ID,
+		};
 	}
 
 	/**

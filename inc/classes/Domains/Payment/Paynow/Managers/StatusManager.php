@@ -10,7 +10,7 @@
  *     store 預設幣別 USD，不守衛則 USD 訂單金額可能誤判相符）。
  *  1. Status=Success（即時付款 / 離線付款繳費完成）：
  *     冪等（已 processing skip）→ 金額防竄改（ctype_digit + ceil 比對）→ 寫 _pc_paynow_payment_detail
- *     → processing；確認寫進資料庫才記成已處理並結束等待（見 settle()）。
+ *     → processing；確認寫進資料庫才記成已處理並結束等待（見 OrderStatusWriter）。
  *  2. Status=Failed：維持 pending + order note（含 'Failed'）。
  *  3. 離線付款待繳（Status 非 Success/Failed 且 PaymentType=ATM/ConvenienceStore）：
  *     寫 _pc_paynow_payment_info（虛擬帳號 / 超商代碼待繳資訊）+ 維持 pending。
@@ -34,10 +34,10 @@ use J7\PowerCheckout\Domains\Payment\Paynow\Services\PaynowGateway;
 use J7\PowerCheckout\Domains\Payment\Paynow\Shared\Enums\PaynowPaymentMethod;
 use J7\PowerCheckout\Domains\Payment\Paynow\Shared\Helpers\PaynowMetaKeys;
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\OrderStatus;
-use J7\PowerCheckout\Domains\Payment\Shared\Helpers\OrderLock;
 use J7\PowerCheckout\Domains\Payment\Shared\Helpers\OrderStatusWriter;
 use J7\PowerCheckout\Domains\Payment\Shared\Helpers\PaymentInfoResolver;
 use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentWindow;
+use J7\PowerCheckout\Domains\Payment\Shared\Services\TimeoutCancelManager;
 use J7\WpUtils\Classes\WP;
 
 /** PayNow 訂單狀態管理 */
@@ -129,7 +129,7 @@ final class StatusManager {
 	 */
 	private function handle_success(): void {
 		// 處理中與終態（資安 F-1）：重送不可重複入帳，也不可把終態訂單「復活」；確實是新收到的款項才留備註
-		if ( $this->is_closed() ) {
+		if ( $this->is_closed() && ! $this->can_settle_timeout_cancelled() ) {
 			$this->note_payment_after_closed();
 			return;
 		}
@@ -181,58 +181,21 @@ final class StatusManager {
 			PendingPaymentWindow::hold( $this->order, PaynowGateway::ID, 'PayNow ', $intent_id, \is_scalar( $amount ) ? (string) $amount : '', $this->get_order_amount(), $transaction_no );
 			return;
 		}
-		$this->settle( $intent_id, $transaction_no );
+		OrderStatusWriter::complete_payment( $this->order, $transaction_no, fn() => ( new PaynowMetaKeys( $this->order ) )->add_handled_intent( $intent_id ) );
 		PendingPaymentWindow::close( $this->order, $intent_id );
 	}
 
 	/**
-	 * 入帳：等同 WC_Order::payment_complete() 後改成處理中，但確認狀態真的寫進資料庫才繼續
+	 * WooCommerce 庫存保留逾時自動取消的訂單，第一次收到款項且金額相符時照舊入帳
 	 *
-	 * WooCommerce 的 payment_complete() 會吞掉寫入失敗，還可能照樣扣庫存、寄信。
-	 *
-	 * @param string $intent_id      付款編號
-	 * @param string $transaction_no 交易編號（可能沒有提供）
-	 * @return void
-	 * @throws \RuntimeException 狀態沒有寫進資料庫（不記成已處理）
+	 * @return bool
 	 */
-	private function settle( string $intent_id, string $transaction_no ): void {
-		$order_id    = $this->order->get_id();
-		$mark        = fn() => ( new PaynowMetaKeys( $this->order ) )->add_handled_intent( $intent_id );
-		$statuses    = \apply_filters( 'woocommerce_valid_order_statuses_for_payment_complete', [ 'on-hold', 'pending', 'failed', 'cancelled' ], $this->order ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound
-		$is_eligible = \in_array( $this->order->get_status(), (array) $statuses, true );
-		$this->fire_payment_action( 'woocommerce_pre_payment_complete', $transaction_no );
-		\WC()->session?->set( 'order_awaiting_payment', false );
-
-		if ( $is_eligible ) {
-			$props = '' !== $transaction_no ? [ 'transaction_id' => $transaction_no ] : [];
-			if ( null === $this->order->get_date_paid() ) {
-				$props['date_paid'] = (string) \time();
-			}
-			$status = \apply_filters( 'woocommerce_payment_complete_order_status', $this->order->needs_processing() ? OrderStatus::PROCESSING->value : OrderStatus::COMPLETED->value, $order_id, $this->order ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound
-			OrderStatusWriter::write( $this->order, \is_string( $status ) && '' !== $status ? $status : OrderStatus::PROCESSING->value, $mark, $props );
-			$this->fire_payment_action( 'woocommerce_payment_complete', $transaction_no );
-		} else {
-			$this->fire_payment_action( "woocommerce_payment_complete_order_status_{$this->order->get_status()}", $transaction_no );
-		}
-		if ( ! $this->order->has_status( OrderStatus::PROCESSING->value ) ) {
-			OrderStatusWriter::write( $this->order, OrderStatus::PROCESSING->value, $mark );
-		}
-	}
-
-	/**
-	 * 觸發 WooCommerce 付款完成的 hook；其他外掛出錯時和 payment_complete() 一樣只留備註，不影響入帳
-	 *
-	 * @param non-empty-string $hook           Hook 名稱
-	 * @param string           $transaction_no 交易編號
-	 * @return void
-	 */
-	private function fire_payment_action( string $hook, string $transaction_no ): void {
-		try {
-			\do_action( $hook, $this->order->get_id(), $transaction_no ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.DynamicHooknameFound
-		} catch ( \Exception $e ) {
-			$this->order->add_order_note( \__( 'Payment complete event failed.', 'woocommerce' ) . ' ' . $e->getMessage() ); // phpcs:ignore WordPress.WP.I18n.TextDomainMismatch
-		}
-		OrderLock::reload( $this->order ); // hook 可能改過訂單
+	public function can_settle_timeout_cancelled(): bool {
+		$meta_keys = new PaynowMetaKeys( $this->order );
+		$paid_id   = $meta_keys->get_payment_detail()['PaymentIntentId'] ?? '';
+		return self::STATUS_SUCCESS === ( $this->payload['Status'] ?? '' ) && $this->is_currency_twd() && $this->is_amount_matched()
+		&& [] === $meta_keys->get_handled_intents() && \in_array( $paid_id, [ '', $this->get_intent_id() ], true )
+		&& TimeoutCancelManager::can_settle( $this->order, (string) ( $this->payload['TransactionNo'] ?? '' ), $meta_keys->has_handled_record() );
 	}
 
 	/**
@@ -296,11 +259,12 @@ final class StatusManager {
 		}
 		$this->note(
 			$text . \sprintf(
-				/* translators: 1: 金額 2: 交易編號 3: 付款編號 */
-				\__( 'PayNow 收到顧客付款 %1$s 元（交易編號 %2$s，付款編號 %3$s）。訂單狀態沒有變更；訂單頁不能退款時，請到 PayNow 後台處理。', 'power_checkout' ),
+				/* translators: 1: 金額 2: 交易編號 3: 付款編號 4: 付款方式 */
+				\__( 'PayNow 收到顧客付款 %1$s 元（交易編號 %2$s，付款編號 %3$s，付款方式：%4$s）。訂單狀態沒有變更；訂單頁不能退款時，請到 PayNow 後台處理。', 'power_checkout' ),
 				$this->get_paid_amount(),
 				$transaction_no,
-				$intent_id
+				$intent_id,
+				$this->get_method_label()
 			)
 		);
 		$this->assert_noted( $this->has_note( $intent_id, '收到付款，請確認' ) );
@@ -335,6 +299,13 @@ final class StatusManager {
 	private function get_paid_amount(): string {
 		$amount = $this->payload['Amount'] ?? '';
 		return \is_scalar( $amount ) && '' !== (string) $amount ? (string) $amount : \__( '（未提供）', 'power_checkout' );
+	}
+
+	/** @return string 付款方式名稱（不認得的照原文） */
+	private function get_method_label(): string {
+		$type = $this->payload['PaymentType'] ?? '';
+		$type = \is_scalar( $type ) ? (string) $type : '';
+		return PaynowPaymentMethod::tryFrom( $type )?->label() ?? ( '' !== $type ? $type : \__( '（未提供）', 'power_checkout' ) );
 	}
 
 	/** @return string 交易編號（沒有提供時用付款編號） */

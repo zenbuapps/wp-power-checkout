@@ -29,6 +29,8 @@ declare(strict_types=1);
 
 namespace J7\PowerCheckout\Domains\Payment\Paynow\Shared\Helpers;
 
+use J7\PowerCheckout\Domains\Payment\Shared\Helpers\OrderLock;
+
 /** PayNow Order Meta Key 存取 Helper */
 final class PaynowMetaKeys {
 
@@ -218,10 +220,15 @@ final class PaynowMetaKeys {
 	 * 開始入帳前呼叫：之後付款明細已存但這裡沒記到，就知道是入帳中斷
 	 *
 	 * @return void
+	 * @throws \RuntimeException 沒有寫進資料庫（之後會把入帳中斷誤認成舊版已入帳，所以不可繼續）
 	 */
 	public function begin_handling(): void {
-		if ( ! $this->has_handled_record() ) {
-			$this->save_handled_intents( $this->get_legacy_handled() );
+		if ( $this->has_handled_record() ) {
+			return;
+		}
+		$this->save_handled_intents( $this->get_legacy_handled() );
+		if ( ! ( new self( OrderLock::fresh( $this->order ) ) )->has_handled_record() ) {
+			throw new \RuntimeException( "訂單 #{$this->order->get_id()} 的付款紀錄沒有寫進資料庫" );
 		}
 	}
 

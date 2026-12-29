@@ -6,6 +6,7 @@ declare(strict_types=1);
 namespace J7\PowerCheckout\Domains\Payment\ShoplinePayment\Managers;
 
 use J7\PowerCheckout\Domains\Payment\Shared\Helpers\MetaKeys;
+use J7\PowerCheckout\Domains\Payment\Shared\Services\TimeoutCancelManager;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\DTOs\Trade\Payment\PaymentDTO;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Http\ApiClient;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Services\EmbeddedGateway;
@@ -62,7 +63,7 @@ final class SlpReconcileJob {
 	}
 
 	/**
-	 * 執行一輪查詢。已付款、已取消、交易已過期或識別碼已換新時停止。
+	 * 執行一輪查詢。已付款、已取消（庫存保留逾時自動取消的除外）、交易已過期或識別碼已換新時停止。
 	 *
 	 * @param int    $order_id 訂單 ID。
 	 * @param string $identity 排程時儲存的 session 或交易 ID。
@@ -161,7 +162,7 @@ final class SlpReconcileJob {
 	/** @param \WC_Order $order 待查詢訂單。 */
 	public static function can_query( \WC_Order $order ): bool {
 		return \in_array( $order->get_payment_method(), [ RedirectGateway::ID, EmbeddedGateway::ID ], true )
-		&& $order->has_status( [ 'pending', 'failed' ] ) && !$order->is_paid();
+		&& ( $order->has_status( [ 'pending', 'failed' ] ) || TimeoutCancelManager::is_timeout_cancelled( $order ) ) && !$order->is_paid();
 	}
 
 	/** @param \WC_Order $order 待查詢訂單。 */

@@ -11,6 +11,7 @@ use J7\PowerCheckout\Domains\Payment\Shared\Enums\OrderStatus;
 use J7\PowerCheckout\Domains\Payment\Shared\Helpers\OrderLock;
 use J7\PowerCheckout\Domains\Payment\Shared\Helpers\OrderStatusWriter;
 use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentWindow;
+use J7\PowerCheckout\Domains\Payment\Shared\Services\TimeoutCancelManager;
 use J7\WpUtils\Classes\WP;
 
 /**
@@ -129,7 +130,7 @@ final class LatePaymentManager {
 	 */
 	public static function can_settle_timeout_cancelled( \WC_Order $order, string $trade_no, array $data ): bool {
 		$meta_keys = new EcpayMetaKeys( $order );
-		if ( ! $order->has_status( 'cancelled' ) || ! $meta_keys->is_timeout_cancelled() || ! self::is_amount_matched( $order, $data ) ) {
+		if ( ! TimeoutCancelManager::is_timeout_cancelled( $order ) || ! self::is_amount_matched( $order, $data ) ) {
 			return false;
 		}
 		if ( (float) $order->get_total_refunded() > 0 || (int) EcpayPaymentType::extract( $data, 'RefundAmount' ) > 0 ) {

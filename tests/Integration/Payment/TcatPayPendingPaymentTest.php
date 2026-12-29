@@ -79,13 +79,15 @@ final class TcatPayPendingPaymentTest extends TestCase {
 		return (string) \wp_date( 'Y-m-d H:i:s', \time() - $seconds, new \DateTimeZone( $timezone ) );
 	}
 
-	/** 其他外掛在入帳途中丟例外 */
+	/** 其他外掛讓訂單存不進資料庫 */
 	private function break_payment_complete( \Throwable $error ): callable {
-		$callback = static function () use ( $error ): void {
-			throw $error;
+		$callback = static function ( \WC_Order $order ) use ( $error ): void {
+			if ( 'processing' === ( $order->get_changes()['status'] ?? '' ) ) {
+				throw $error;
+			}
 		};
-		\add_action( 'woocommerce_pre_payment_complete', $callback );
-		return static fn(): bool => \remove_action( 'woocommerce_pre_payment_complete', $callback );
+		\add_action( 'woocommerce_before_order_object_save', $callback );
+		return static fn(): bool => \remove_action( 'woocommerce_before_order_object_save', $callback );
 	}
 
 	private function next_run( \WC_Order $order ): int|bool {
@@ -555,5 +557,25 @@ final class TcatPayPendingPaymentTest extends TestCase {
 		$this->assertTrue( ( new StatusManager( $order ) )->settle_paid( $query, self::TRADE_NO, 'a', null, '通知' ) );
 		$this->assertFalse( ( new StatusManager( $stale ) )->settle_paid( $query, self::TRADE_NO, 'b', null, '自動補單' ) );
 		$this->assertSame( 1, $count );
+	}
+
+	/**
+	 * 其他外掛只在付款完成的 hook 出錯：款項已確認，照樣入帳並留備註，不可一直重試
+	 *
+	 * @group error
+	 */
+	public function test_其他外掛在付款完成的hook出錯_照樣入帳(): void {
+		$order = $this->create_order();
+		$this->set_code( 15 );
+		$break = static function (): void {
+			throw new \Exception( '其他外掛出錯' );
+		};
+		\add_action( 'woocommerce_pre_payment_complete', $break );
+		\do_action( TcatPayReconcileJob::HOOK, $order->get_id() );
+		\remove_action( 'woocommerce_pre_payment_complete', $break );
+		$fresh = $this->reload( $order );
+		$this->assertTrue( $fresh->is_paid() );
+		$this->assertSame( self::TRADE_NO, $fresh->get_transaction_id() );
+		$this->assertSame( 1, $this->count_notes( $order, '其他外掛出錯' ) );
 	}
 }

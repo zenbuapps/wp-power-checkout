@@ -24,6 +24,7 @@ namespace J7\PowerCheckout\Domains\Payment\ShoplinePayment\Managers;
 use J7\PowerCheckout\Domains\Payment\Shared\Abstracts\AbstractPaymentGateway;
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\OrderStatus;
 use J7\PowerCheckout\Domains\Payment\Shared\Helpers\MetaKeys;
+use J7\PowerCheckout\Domains\Payment\Shared\Services\TimeoutCancelManager;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\DTOs\Trade\Payment\PaymentDTO;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Http\ApiClient;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Shared\Enums\ResponseStatus;
@@ -71,7 +72,7 @@ final class EmbeddedSyncManager {
 			return ReturnSyncResult::SKIPPED_NO_TRADE_ID;
 		}
 
-		if ( ! $this->order->has_status( [ OrderStatus::PENDING->value, OrderStatus::FAILED->value ] ) ) {
+		if ( ! $this->order->has_status( [ OrderStatus::PENDING->value, OrderStatus::FAILED->value ] ) && ! TimeoutCancelManager::is_timeout_cancelled( $this->order ) ) {
 			return ReturnSyncResult::SKIPPED_NOT_PENDING;
 		}
 

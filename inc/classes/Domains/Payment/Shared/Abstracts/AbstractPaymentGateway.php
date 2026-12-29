@@ -13,6 +13,7 @@ use J7\PowerCheckout\Domains\Payment\Shared\Enums\ProcessResult;
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\WebhookOutcome;
 use J7\PowerCheckout\Domains\Payment\Shared\Helpers\MetaKeys;
 use J7\PowerCheckout\Domains\Payment\Shared\Interfaces\IPaymentProvider;
+use J7\PowerCheckout\Domains\Payment\Shared\Services\TimeoutCancelManager;
 use J7\PowerCheckout\Domains\Payment\Shared\Services\WebhookPipeline;
 use J7\PowerCheckout\Shared\Errors\ErrorCode;
 use J7\PowerCheckout\Shared\Errors\NormalizedError;
@@ -483,8 +484,13 @@ abstract class AbstractPaymentGateway extends \WC_Payment_Gateway implements IPa
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- 訂單 key 用於此付款頁存取驗證。
 		$order_key = $_GET['key'] ?? '';
 		if ( ! \is_string( $order_key ) || '' === $order_key
-			|| ! \hash_equals( $order->get_order_key(), \wp_unslash( $order_key ) )
-			|| ! $order->needs_payment() ) {
+			|| ! \hash_equals( $order->get_order_key(), \wp_unslash( $order_key ) ) ) {
+			return;
+		}
+		if ( ! $order->needs_payment() ) {
+			if ( $this->id === $order->get_payment_method() && TimeoutCancelManager::is_timeout_cancelled( $order ) ) {
+				$this->before_cancelled_order_received( $order );
+			}
 			return;
 		}
 
@@ -505,6 +511,15 @@ abstract class AbstractPaymentGateway extends \WC_Payment_Gateway implements IPa
 	 * @param \WC_Order $order 訂單
 	 */
 	protected function before_order_received( \WC_Order $order ): void {}
+
+	/**
+	 * 顧客付款期間訂單被 WooCommerce 逾時自動取消，付完款回到訂單完成頁時（order_key 已驗證）
+	 *
+	 * 只可確認這次付款的結果，不可再發起付款。
+	 *
+	 * @param \WC_Order $order 訂單
+	 */
+	protected function before_cancelled_order_received( \WC_Order $order ): void {}
 
 	/**
 	 * 不同的 gateway 會有不同的自訂 request params

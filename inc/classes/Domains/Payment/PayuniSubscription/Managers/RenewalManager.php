@@ -13,6 +13,7 @@ use J7\PowerCheckout\Domains\Payment\PayuniSubscription\Http\CreditApiClient;
 use J7\PowerCheckout\Domains\Payment\PayuniSubscription\Services\PayuniSubscriptionGateway;
 use J7\PowerCheckout\Domains\Payment\PayuniSubscription\Shared\Enums\ChargeOutcome;
 use J7\PowerCheckout\Domains\Payment\PayuniSubscription\Shared\Helpers\PayuniSubscriptionMetaKeys;
+use J7\PowerCheckout\Domains\Payment\Shared\Helpers\OrderLock;
 use J7\PowerCheckout\Plugin;
 
 /**
@@ -157,18 +158,28 @@ final class RenewalManager {
 				$data['TradeStatus'] = $data['TradeStatus'] ?? '1';
 				$data['TradeAmt']    = $data['TradeAmt'] ?? $amount;
 
-				( new StatusManager( $data, $order ) )->update_order_status();
-
-				$fresh = \wc_get_order( $order->get_id() );
-				if ( $fresh instanceof \WC_Order && $fresh->is_paid() ) {
-					self::release_lock( $fresh );
-					return ChargeOutcome::SUCCESS;
+				try {
+					( new StatusManager( $data, $order ) )->update_order_status();
+				} catch ( \Throwable $e ) {
+					// 已扣款但入帳沒有寫進資料庫：當成結果未知，由對帳補完，期間不可重扣
+					Plugin::logger( "PAYUNi 定期定額續扣入帳失敗 #{$order->get_id()}", 'error', [ 'error' => $e->getMessage() ] );
+					$outcome           = ChargeOutcome::UNKNOWN;
+					$result['message'] = '已扣款，但訂單狀態沒有寫入成功';
 				}
 
-				// StatusManager 擋下（金額 / MerID 不符）：已留言，轉人工確認，不重扣
-				$order->add_order_note( 'PAYUNi 定期定額續扣回應未通過金額 / 商店代號檢查，請人工到 PAYUNi 後台確認' );
-				$order->update_status( 'on-hold' );
-				return ChargeOutcome::FAILED;
+				if ( ChargeOutcome::SUCCESS === $outcome ) {
+					$fresh = \wc_get_order( $order->get_id() );
+					// 扣款期間訂單被取消或退款：StatusManager 已留備註請商家退款，不可再改狀態
+					if ( $fresh instanceof \WC_Order && ( $fresh->is_paid() || $fresh->has_status( [ 'cancelled', 'refunded' ] ) ) ) {
+						self::release_lock( $fresh );
+						return ChargeOutcome::SUCCESS;
+					}
+
+					// StatusManager 擋下（金額 / MerID 不符）：已留言，轉人工確認，不重扣
+					$order->add_order_note( 'PAYUNi 定期定額續扣回應未通過金額 / 商店代號檢查，請人工到 PAYUNi 後台確認' );
+					$order->update_status( 'on-hold' );
+					return ChargeOutcome::FAILED;
+				}
 			}
 		}
 
@@ -213,14 +224,17 @@ final class RenewalManager {
 	}
 
 	/**
-	 * 訂單轉失敗（留言與狀態分開：已是 failed 時 WC 不會寫入狀態變更留言）
+	 * 訂單轉失敗；期間已付款、已取消或已退款的只留言（留言與狀態分開：已是 failed 時 WC 不會寫入狀態變更留言）
 	 *
 	 * @param \WC_Order $order 訂單
 	 * @param string    $note  留言
 	 * @return void
 	 */
 	public static function mark_failed( \WC_Order $order, string $note ): void {
+		OrderLock::reload( $order );
 		$order->add_order_note( $note );
-		$order->update_status( 'failed' );
+		if ( ! $order->is_paid() && ! $order->has_status( [ 'cancelled', 'refunded' ] ) ) {
+			$order->update_status( 'failed' );
+		}
 	}
 }

@@ -247,6 +247,12 @@ final class PaynowCallback extends ApiBase {
 			return;
 		}
 
+		// 庫存保留逾時自動取消的訂單：顧客並沒有取消，第一次收到款項照舊入帳
+		if ( $manager->can_settle_timeout_cancelled() ) {
+			$manager->update_order_status();
+			return;
+		}
+
 		// 7-1. 終態守衛（資安 F-1）：訂單已為終態（refunded / cancelled / completed）→ 一律不改狀態，
 		// 避免合法 Webhook 重放讓終態訂單復活為 processing。確實收到新款項時留備註，請商家確認並退款。
 		if ( $order->has_status(

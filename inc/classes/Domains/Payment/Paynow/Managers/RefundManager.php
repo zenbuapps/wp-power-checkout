@@ -166,7 +166,12 @@ final class RefundManager {
 			// 已經開始送出：只有 PayNow 明確拒絕、或確定沒送到才算失敗。
 			// PayNow 已回應但寫入時出錯、別的外掛在連線途中丟出錯誤，都可能已經退款
 			if ( null !== $response || null === $api_error || $api_error->uncertain || $is_odd ) {
-				$this->leave_unsettled( $refund, self::UNKNOWN, $is_other ? '' : $rejected->uuid, null !== $api_error ? $e->getMessage() : '' );
+				try {
+					$this->leave_unsettled( $refund, self::UNKNOWN, $is_other ? '' : $rejected->uuid, null !== $api_error ? $e->getMessage() : '' );
+				} catch ( \Throwable $error ) {
+					// 例外傳到 wc_create_refund() 會刪掉這筆退款紀錄，商家就能再退一次；紀錄維持「送出中」，一樣擋下新的退款
+					Plugin::logger( "PayNow 退款結果未定，紀錄無法更新 #{$this->order->get_id()}", 'error', [ 'error' => $error->getMessage() ] );
+				}
 			} else {
 				$this->fail( $refund, $e->getMessage(), $api_error->raw_code, $api_error->error_code, $api_error->never_sent ? null : $rejected->uuid );
 			}
@@ -286,6 +291,20 @@ final class RefundManager {
 	}
 
 	/**
+	 * 寫下退款結果的備註；退款狀態已經先存好，其他外掛在寫備註時出錯不可影響退款紀錄
+	 *
+	 * @param string $note 備註
+	 * @return void
+	 */
+	private function add_result_note( string $note ): void {
+		try {
+			$this->order->add_order_note( $note );
+		} catch ( \Throwable $e ) {
+			Plugin::logger( "PayNow 退款結果的備註無法寫入 #{$this->order->get_id()}", 'error', [ 'error' => $e->getMessage() ] );
+		}
+	}
+
+	/**
 	 * 退款結果的備註寫好後，刪除「退款送出中」備註，避免兩則說法不同
 	 *
 	 * @param int $note_id 備註 ID；0 = 沒有
@@ -323,7 +342,7 @@ final class RefundManager {
 		}
 
 		$this->save_state( $refund, self::SUCCESS, $result->uuid );
-		$this->order->add_order_note(
+		$this->add_result_note(
 			\sprintf(
 				'✅ PayNow 退款成功，金額 %1$d 元，退款原因：%2$s%3$s',
 				(int) \ceil( (float) $refund->get_amount() ),
@@ -352,13 +371,17 @@ final class RefundManager {
 		if ( '' !== $reason ) {
 			$message .= "。PayNow 訊息：{$reason}";
 		}
-		$this->order->add_order_note( "⚠️ {$message}" );
+		$this->add_result_note( "⚠️ {$message}" );
 		$this->delete_sending_note( (int) $this->meta( $refund, self::SENDING_NOTE ) );
 
 		if ( $this->order->has_status( OrderStatus::REFUNDED->value ) ) {
 			$refund->update_meta_data( self::PREVIOUS_STATUS, PaynowGateway::get_status_before_refund( $this->order->get_id() ) );
 			$refund->save_meta_data();
-			$this->order->update_status( OrderStatus::ON_HOLD->value, 'PayNow 退款結果確認前，訂單先保留' );
+			try {
+				$this->order->update_status( OrderStatus::ON_HOLD->value, 'PayNow 退款結果確認前，訂單先保留' );
+			} catch ( \Throwable $e ) {
+				Plugin::logger( "PayNow 退款結果未定，訂單改為保留時出錯 #{$this->order->get_id()}", 'error', [ 'error' => $e->getMessage() ] );
+			}
 		}
 
 		PaynowGateway::report_refund_message( $this->order, $message, ErrorCode::UNKNOWN );
@@ -412,7 +435,7 @@ final class RefundManager {
 		$note_id = (int) $this->meta( $refund, self::SENDING_NOTE );
 		// 其他退款已經涵蓋整張訂單（兩個人同時按退款）：只移除這筆，訂單維持已退款
 		if ( $this->get_refunded_amount( $refund->get_id() ) >= (float) $this->order->get_total() ) {
-			$this->order->add_order_note( "❌ PayNow 退款失敗：{$message}" );
+			$this->add_result_note( "❌ PayNow 退款失敗：{$message}" );
 			$this->delete_sending_note( $note_id );
 			$refund->delete( true );
 			\wc_delete_shop_order_transients( $this->order );

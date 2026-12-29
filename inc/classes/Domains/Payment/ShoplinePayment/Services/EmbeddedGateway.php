@@ -190,6 +190,16 @@ final class EmbeddedGateway extends PaymentGateway implements IGateway, IEmbedde
 	}
 
 	/**
+	 * 顧客付款期間訂單被逾時自動取消：回到訂單完成頁時仍要確認付款結果
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @return void
+	 */
+	protected function before_cancelled_order_received( \WC_Order $order ): void {
+		$this->before_order_received( $order ); // 查詢後訂單仍不需付款，不會顯示付款表單
+	}
+
+	/**
 	 * 兩段式 dispatch（由 PaymentDispatchApiService 呼叫；REST 層已驗 order_key / gateway / needs_payment）
 	 *
 	 * @param \WC_Order            $order   訂單

@@ -593,20 +593,16 @@ final class PaynowRefundResultTest extends TestCase {
 		};
 		// 停在等待回應時：拿掉收尾，等同行程消失
 		\add_filter( 'pre_http_request', $kill, 5, 2 );
-		$stop = static function ( array $data ): array {
-			if ( \str_contains( (string) $data['comment_content'], '退款結果未定' ) ) {
+		$stop = static function ( string $sql ): string {
+			if ( \str_contains( $sql, "'" . RefundManager::UNKNOWN . "'" ) ) {
 				throw new \Error( 'killed' );
 			}
-			return $data;
+			return $sql;
 		};
-		\add_filter( 'woocommerce_new_order_note_data', $stop );
-		try {
-			$this->refund( $order, 1000.0 );
-		} catch ( \Error $e ) {
-			$this->assertSame( 'killed', $e->getMessage() );
-		}
+		\add_filter( 'query', $stop );
+		$this->refund( $order, 1000.0 );
 		\remove_filter( 'pre_http_request', $kill, 5 );
-		\remove_filter( 'woocommerce_new_order_note_data', $stop );
+		\remove_filter( 'query', $stop );
 
 		$refund = $this->only_refund( $order );
 		$refund->update_meta_data( RefundManager::STATE, RefundManager::SENDING );
@@ -1349,5 +1345,45 @@ final class PaynowRefundResultTest extends TestCase {
 		$this->refund( $order, 300 );
 
 		$this->assertSame( [ 1, 1 ], $deleted );
+	}
+
+	/** @return array<string, array{string, string}> PayNow 的回應、寫不進去的備註 */
+	public static function provide_broken_notes(): array {
+		return [
+			'退款成功' => [ 'success', '✅ PayNow 退款成功' ],
+			'結果未定' => [ 'timeout-done', '退款' ],
+			'退款失敗' => [ 'rejected', '❌ PayNow 退款失敗' ],
+		];
+	}
+
+	/**
+	 * 其他外掛在寫退款結果備註時出錯：退款紀錄不可被刪掉，也不可再送一次
+	 *
+	 * PayNow 明確拒絕時也保留紀錄，由「退款查詢」移除，不會沒有備註就消失。
+	 *
+	 * @group security
+	 * @dataProvider provide_broken_notes
+	 */
+	public function test_寫退款結果備註時其他外掛出錯_不影響退款紀錄( string $response, string $text ): void {
+		$order      = $this->create_order();
+		$this->next = [ $response ];
+		$break      = static function ( array $data ) use ( $text ): array {
+			if ( \str_contains( (string) $data['comment_content'], $text ) && ! \str_contains( (string) $data['comment_content'], '退款送出中' ) ) {
+				throw new \Exception( '其他外掛出錯' );
+			}
+			return $data;
+		};
+		\add_filter( 'woocommerce_new_order_note_data', $break );
+		try {
+			$this->refund( $order, 1000.0 );
+		} finally {
+			\remove_filter( 'woocommerce_new_order_note_data', $break );
+		}
+		$fresh = \wc_get_order( $order->get_id() );
+		\assert( $fresh instanceof \WC_Order );
+		$this->assertSame( 1000.0, (float) $fresh->get_total_refunded(), '退款紀錄還在' );
+		$this->assertCount( 1, $this->sent );
+		$this->refund( $fresh, 1000.0 );
+		$this->assertCount( 1, $this->sent, '不可再退一次' );
 	}
 }

@@ -53,9 +53,6 @@ final class EcpayMetaKeys {
 	/** @var string 訂單取消或保留後，已留過「付款失敗」備註的付款編號（陣列）；只用來避免重複備註，不影響之後付款成功 */
 	private const NOTED_FAILURES_KEY = '_pc_ecpay_noted_failures';
 
-	/** @var string 'yes' = 訂單目前的「已取消」是 WooCommerce 庫存保留逾時自動取消的（見 TimeoutCancelManager） */
-	private const TIMEOUT_CANCELLED_KEY = '_pc_ecpay_timeout_cancelled';
-
 	/** Constructor */
 	public function __construct(
 		private readonly \WC_Order $_order,
@@ -243,25 +240,6 @@ final class EcpayMetaKeys {
 		$trade_nos = \array_filter( (array) $this->_order->get_meta( self::NOTED_FAILURES_KEY ) );
 		$this->_order->update_meta_data( self::NOTED_FAILURES_KEY, [ ...\array_values( $trade_nos ), $trade_no ] );
 		$this->_order->save_meta_data();
-	}
-
-	/** @return bool 訂單目前的「已取消」是否為庫存保留逾時自動取消 */
-	public function is_timeout_cancelled(): bool {
-		return 'yes' === $this->_order->get_meta( self::TIMEOUT_CANCELLED_KEY );
-	}
-
-	/**
-	 * 設定或清除「逾時自動取消」標記（不 save，由呼叫端存檔）
-	 *
-	 * @param bool $is_timeout 是否為逾時自動取消
-	 * @return void
-	 */
-	public function set_timeout_cancelled( bool $is_timeout ): void {
-		if ( $is_timeout ) {
-			$this->_order->update_meta_data( self::TIMEOUT_CANCELLED_KEY, 'yes' );
-		} elseif ( $this->_order->meta_exists( self::TIMEOUT_CANCELLED_KEY ) ) {
-			$this->_order->delete_meta_data( self::TIMEOUT_CANCELLED_KEY );
-		}
 	}
 
 	/** @return array<string, mixed> 取得取號繳費資訊 */

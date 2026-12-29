@@ -44,6 +44,8 @@ final class PayuniSubscriptionMetaKeys {
 		'_pc_payuni_payment_detail',
 		'_pc_payuni_payment_info',
 		'_pc_payuni_capture_status',
+		'_pc_handled_payments',
+		'_pc_timeout_cancelled',
 		self::BIND_PENDING,
 		self::BIND_AMOUNT,
 		self::CHARGE_STARTED_AT,

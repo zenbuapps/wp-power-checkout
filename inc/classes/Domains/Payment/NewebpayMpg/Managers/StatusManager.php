@@ -7,7 +7,12 @@ namespace J7\PowerCheckout\Domains\Payment\NewebpayMpg\Managers;
 use J7\PowerCheckout\Domains\Payment\NewebpayMpg\Shared\Enums\MpgPaymentMethod;
 use J7\PowerCheckout\Domains\Payment\NewebpayMpg\Shared\Enums\MpgStatus;
 use J7\PowerCheckout\Domains\Payment\NewebpayMpg\Shared\Helpers\MpgMetaKeys;
+use J7\PowerCheckout\Domains\Payment\NewebpayMpg\Services\MpgRedirectGateway;
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\OrderStatus;
+use J7\PowerCheckout\Domains\Payment\Shared\Helpers\HandledPayments;
+use J7\PowerCheckout\Domains\Payment\Shared\Helpers\OrderStatusWriter;
+use J7\PowerCheckout\Domains\Payment\Shared\Services\LatePaymentManager;
+use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentWindow;
 use J7\WpUtils\Classes\WP;
 
 /**
@@ -16,6 +21,7 @@ use J7\WpUtils\Classes\WP;
  * 依解密後的通知（含 Status + Result）轉換訂單狀態：
  *  - Status='SUCCESS' 且 Result.RespondCode='00'（付款成功）→ 處理中（先做金額防竄改比對）。
  *  - Status='SUCCESS' 但為 offline 取號（VACC/CVS/BARCODE，無 RespondCode='00'）→ 寫繳費資訊，不改狀態。
+ *    訂單已取消、已入帳或已退款時不改狀態，只留備註（見 LatePaymentManager）；WooCommerce 逾時自動取消的例外，照舊入帳。
  *  - 其他（付款失敗）→ 維持等待付款，記錄 Status / Message / RespondCode。
  *    但訂單已付款或已取號時只加 note，不覆寫付款明細 / 取號資訊、不改狀態（例：MPG03008 重送被拒）。
  *
@@ -46,11 +52,22 @@ final class StatusManager {
 	}
 
 	/**
-	 * 依 Status + RespondCode 更新訂單狀態
+	 * 依 Status + RespondCode 更新訂單狀態（付款通知、返回頁面與查詢可能同時到，一次只處理一個）
 	 *
 	 * @return void
+	 * @throws \RuntimeException 付款結果沒有寫進資料庫（不記成已處理，再收到同一筆時會補完）
 	 */
 	public function update_order_status(): void {
+		PendingPaymentWindow::settle( $this->order, fn() => $this->apply() );
+	}
+
+	/**
+	 * 鎖內依最新的訂單內容套用付款結果
+	 *
+	 * @return void
+	 * @throws \RuntimeException 付款結果沒有寫進資料庫
+	 */
+	private function apply(): void {
 		$status       = (string) ( $this->_decoded['Status'] ?? '' );
 		$message      = (string) ( $this->_decoded['Message'] ?? '' );
 		$respond_code = (string) ( $this->result['RespondCode'] ?? '' );
@@ -73,19 +90,28 @@ final class StatusManager {
 			return;
 		}
 
-		// 寫入付款明細（整個 Result，供後台顯示與退款分流）
-		$meta_keys->update_payment_detail( $this->result );
-
-		// 寫入藍新 TradeNo（退款 / 請款 / 取消授權用）
-		$trade_no = (string) ( $this->result['TradeNo'] ?? '' );
-		if ( '' !== $trade_no ) {
-			$meta_keys->update_trade_no( $trade_no );
+		$handled = new HandledPayments( $this->order );
+		if ( $this->is_paid() ) {
+			if ( $this->get_late_payment()->handle() ) {
+				return;
+			}
+			if ( $this->is_amount_matched() ) {
+				$handled->begin();
+			}
+		} elseif ( $this->is_offline_get_code() && ( $this->order->is_paid() || ( [] !== $handled->get_all() && ! $this->order->needs_payment() ) ) ) {
+			return; // 已收過款，取號通知不可蓋掉收款明細
 		}
 
-		// order note 記錄通知明細
-		$this->order->add_order_note(
-			WP::array_to_html( $this->result, [ 'title' => '藍新金流付款結果通知' ] )
-		);
+		// 寫入付款明細（整個 Result，供後台顯示與退款分流）與藍新 TradeNo（退款 / 請款 / 取消授權用）
+		$trade_no = (string) ( $this->result['TradeNo'] ?? '' );
+		$this->store_detail();
+
+		// order note 記錄通知明細；上次入帳中斷時可能已經留過（取號通知沒有 PayTime，不會認錯）
+		if ( ! $this->is_paid() || ! $this->is_amount_matched() || ! LatePaymentManager::has_note( $this->order, 'PayTime', $trade_no ) ) {
+			$this->order->add_order_note(
+				WP::array_to_html( $this->result, [ 'title' => '藍新金流付款結果通知' ] )
+			);
+		}
 
 		// offline 取號（Status=SUCCESS 但非付款成功）→ 寫繳費資訊，不改狀態
 		if ( $this->is_offline_get_code() ) {
@@ -111,8 +137,11 @@ final class StatusManager {
 			// 目前編號改寫為實際付款的 MerchantOrderNo（重試付款後可能是舊編號的 ATM 繳費），QueryTradeInfo 才查得到
 			$meta_keys->settle_order_no( (string) ( $this->result['MerchantOrderNo'] ?? '' ) );
 
-			$this->order->payment_complete( $trade_no );
-			$this->order->update_status( OrderStatus::PROCESSING->value );
+			if ( $this->order->has_status( OrderStatus::CANCELLED->value ) ) {
+				PendingPaymentWindow::restore_payment_method( $this->order, MpgRedirectGateway::ID, '藍新金流' );
+			}
+			$id = $this->get_transaction_id();
+			OrderStatusWriter::complete_payment( $this->order, $id, static fn() => $handled->add( $id ) );
 			return;
 		}
 
@@ -128,6 +157,54 @@ final class StatusManager {
 			)
 		);
 		$this->order->update_status( OrderStatus::PENDING->value );
+	}
+
+	/** @return void 寫入付款明細與藍新 TradeNo */
+	private function store_detail(): void {
+		$meta_keys = new MpgMetaKeys( $this->order );
+		$meta_keys->update_payment_detail( $this->result );
+		$trade_no = (string) ( $this->result['TradeNo'] ?? '' );
+		if ( '' !== $trade_no ) {
+			$meta_keys->update_trade_no( $trade_no );
+		}
+	}
+
+	/** @return string 藍新 TradeNo；沒有提供時用 MerchantOrderNo */
+	private function get_transaction_id(): string {
+		$trade_no = (string) ( $this->result['TradeNo'] ?? '' );
+		return '' !== $trade_no ? $trade_no : (string) ( $this->result['MerchantOrderNo'] ?? '' );
+	}
+
+	/** @return LatePaymentManager */
+	private function get_late_payment(): LatePaymentManager {
+		$type      = (string) ( $this->result['PaymentType'] ?? '' );
+		$method    = MpgPaymentMethod::tryFrom( $type );
+		$is_credit = MpgPaymentMethod::CREDIT === $method;
+		$order_no  = (string) ( $this->result['MerchantOrderNo'] ?? '' );
+		return new LatePaymentManager(
+			order: $this->order,
+			gateway: MpgRedirectGateway::ID,
+			provider: '藍新金流',
+			transaction_id: $this->get_transaction_id(),
+			ref: $order_no,
+			amount: (string) ( $this->result['Amt'] ?? '' ),
+			expected: $this->get_order_amount(),
+			is_matched: $this->is_amount_matched(),
+			is_refunded: \in_array( (string) ( $this->result['BackStatus'] ?? '' ), [ '1', '2', '3' ], true ),
+			method: $method?->label() ?? ( '' !== $type ? $type : \__( '（未提供）', 'power_checkout' ) ),
+			refund_hint: match ( true ) {
+				$is_credit                    => \__( '要退款時可在訂單頁操作：剛授權還沒請款的會改成取消授權（只能整筆），已請款的才是退款；不能操作時請到藍新後台處理。', 'power_checkout' ),
+				$method?->is_ewallet() ?? false => \__( '要退款時可在訂單頁操作，不能操作時請到藍新後台處理。', 'power_checkout' ),
+				default                       => '',
+			},
+			backend_hint: $is_credit
+				? \__( '這筆不能在訂單頁退款，請到藍新後台處理：剛授權還沒請款的取消授權，已請款的才是退款。', 'power_checkout' )
+				: \__( '這筆不能在訂單頁退款，要退款時請到藍新後台處理。', 'power_checkout' ),
+			store: function () use ( $order_no ): void {
+				$this->store_detail();
+				( new MpgMetaKeys( $this->order ) )->settle_order_no( $order_no );
+			},
+		);
 	}
 
 	/**
