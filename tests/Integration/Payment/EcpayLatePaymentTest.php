@@ -5,6 +5,7 @@ declare( strict_types=1 );
 namespace Tests\Integration\Payment;
 
 use J7\PowerCheckout\Domains\Payment\EcpayAIO\Http\AioCallback;
+use J7\PowerCheckout\Domains\Payment\EcpayAIO\Managers\CreditRefundRouter;
 use J7\PowerCheckout\Domains\Payment\EcpayAIO\Services\AioRedirectGateway;
 use J7\PowerCheckout\Domains\Payment\EcpayAIO\Shared\Helpers\CheckMacValueService;
 use J7\PowerCheckout\Domains\Payment\EcpayAIO\Shared\Helpers\EcpayMetaKeys;
@@ -32,7 +33,7 @@ final class EcpayLatePaymentTest extends TestCase {
 
 	private const HASH_IV = 'EkRm7iFT261dpevs';
 
-	/** @var int 每張訂單用不同的付款編號：退款流程會提交資料庫交易，前一個測試的訂單可能還在 */
+	/** @var int 每張訂單用不同的付款編號 */
 	private static int $sequence = 1000;
 
 	private string $first = '';
@@ -41,7 +42,15 @@ final class EcpayLatePaymentTest extends TestCase {
 
 	private const HANDLED_META = '_pc_ecpay_handled_trade_nos';
 
+	/** @var string|false 原本的 API_MODE */
+	private string|false $original_api_mode = false;
+
 	protected function configure_dependencies(): void {
+		\add_filter( 'query', [ __CLASS__, 'keep_test_transaction' ] );
+		// 其他測試會把 API_MODE 改掉或清掉，這裡固定用模擬模式，才不會真的送出退款
+		$this->original_api_mode = \getenv( 'API_MODE' );
+		\putenv( 'API_MODE=mock' ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.runtime_configuration_putenv
+		CreditRefundRouter::forget();
 		foreach ( [ AioRedirectGateway::ID, EcpgGateway::ID ] as $id ) {
 			ProviderUtils::update_option(
 				$id,
@@ -57,8 +66,21 @@ final class EcpayLatePaymentTest extends TestCase {
 		EcpgSettingsDTO::reset();
 	}
 
+	/** 退款流程會開始／提交資料庫交易，訂單與退款會留到下一輪測試；改用還原點，測試結束後照樣還原 */
+	public static function keep_test_transaction( string $query ): string {
+		return match ( $query ) {
+			'START TRANSACTION' => 'SAVEPOINT pc_late_payment',
+			'COMMIT'            => 'RELEASE SAVEPOINT pc_late_payment',
+			'ROLLBACK'          => 'ROLLBACK TO SAVEPOINT pc_late_payment',
+			default             => $query,
+		};
+	}
+
 	public function tear_down(): void {
+		\remove_filter( 'query', [ __CLASS__, 'keep_test_transaction' ] );
 		\remove_all_filters( 'pre_http_request' );
+		\putenv( false === $this->original_api_mode ? 'API_MODE' : "API_MODE={$this->original_api_mode}" ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.runtime_configuration_putenv
+		CreditRefundRouter::forget();
 		foreach ( [ AioRedirectGateway::ID, EcpgGateway::ID ] as $id ) {
 			\delete_option( ProviderUtils::get_option_name( $id ) );
 		}
