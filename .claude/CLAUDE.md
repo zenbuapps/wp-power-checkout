@@ -383,9 +383,9 @@ Frontend access: always use `utils/env.ts`, never read `window` directly.
 | `power-checkout/v1` | POST | `/logistics/{order_id}/kerrytj/detail` | Nonce — Kerry TJ detail PDF (same condition) |
 | `power-checkout/v1` | POST | `/pay/{order_id}/dispatch` | `__return_true`; body `order_key` `hash_equals` (anti-IDOR) — embedded provider two-phase dispatch |
 | `power-checkout/slp` | POST | `/webhook` | HMAC-SHA256 (signature mismatch → 401; everything else → 200, never 500) |
-| `power-checkout/ecpay` | POST | `/aio/return` | CheckMacValue SHA256 |
+| `power-checkout/ecpay` | POST | `/aio/return` | CheckMacValue SHA256; `1\|OK`, or `0\|order not saved` when a received payment could not be saved (ECPay resends) |
 | `power-checkout/ecpay` | POST | `/aio/payment-info` | CheckMacValue SHA256 |
-| `power-checkout/ecpay` | POST | `/ecpg/return` | AES-128-CBC (TransCode + RtnCode) |
+| `power-checkout/ecpay` | POST | `/ecpg/return` | AES-128-CBC (TransCode + RtnCode); same answers as `/aio/return` |
 | `power-checkout/ecpay` | POST | `/ecpg/create-payment` | order_key (in body) |
 | `power-checkout/ecpay` | POST | `/logistics/status-callback` | MerchantID verified inside |
 | `power-checkout/ecpay` | POST | `/logistics/selection-callback` | open (ClientReplyURL) |
@@ -500,7 +500,7 @@ ECPay callbacks use `permission_callback: __return_true`; auth is verified insid
 
 ### Late / repeated ECPay notices (AIO + ECPG, `EcpayAIO/Managers/LatePaymentManager`)
 
-Runs after the "already paid / refunded" check and before `StatusManager`, inside `OrderLock::PAYMENT` (AIO notices use the lock too). The ack is always `1|OK`. AIO only ever settles through ReturnURL (no order-received settle, background query or manual query); ECPG through ReturnURL, `PendingManager` (order-received, changing gateway, background query).
+Runs after the "already paid / refunded" check and before `StatusManager`, inside `OrderLock::PAYMENT` (AIO notices use the lock too). The ack is `1|OK` except when a received payment could not be saved, see「Asking ECPay to resend」. AIO only ever settles through ReturnURL (no order-received settle, background query or manual query); ECPG through ReturnURL, `PendingManager` (order-received, changing gateway, background query).
 
 - **Same payment again** (`_pc_ecpay_handled_trade_nos`, written after it was settled or noted) → the order is not touched whatever its status is now. Orders settled by older versions have no such meta: payment detail of the same number + `date_paid` (virtual downloadable orders have no `date_paid` in `processing`, so any non-payable status counts); `record_legacy_payment()` stores that number before any notice is processed, otherwise a second payment would create the meta without it and a resend of the first would look like an interrupted settle. `begin_handling()` creates the meta before the payment detail is stored, so an interrupted settle is recognised and finished by the resend
 - **First payment** of an order on hold / pending / failed settles as before
@@ -508,7 +508,11 @@ Runs after the "already paid / refunded" check and before `StatusManager`, insid
 - **Cancelled order** → stays cancelled, one note per number (amount, TradeNo, MerchantTradeNo, method, where to refund). The first such payment is stored as payment detail + transaction ID, so a credit card can be refunded from the order (full refund → `refunded`); ATM / CVS / barcode and a second payment → ECPay back office. A failure notice never reopens it to pending
 - **Exception: cancelled by WooCommerce "Hold stock"** (`Payment/Shared/Services/TimeoutCancelManager`, see「Payments received after the order was cancelled」) → settles as before (processing, stock / mails / status hook once) on all three paths (`LatePaymentManager::can_settle_timeout_cancelled()`). Not when the amount or currency differs, anything was refunded, or the order already collected another payment → cancelled rules above. The mark is written in the same save that sets `cancelled`, only when it is the order object WooCommerce's own loop just asked `woocommerce_cancel_unpaid_order` about (so another plugin answering "do not cancel" leaves nothing), and removed as soon as the order leaves `cancelled`. Orders cancelled before this version have no mark → stay cancelled
 - **Failure notice** on a cancelled / on-hold order → one note per number (`_pc_ecpay_noted_failures`, separate from the handled numbers, so a later success of the same number is still processed)
-- **Nothing is recorded as done before the database has it**: `Payment/Shared/Helpers/OrderStatusWriter` writes through a freshly read order, reads the order again and compares the status, then records the number, and only then fires WooCommerce's status hooks (stock, mails). WooCommerce itself swallows save errors, so `update_status()` returning `true` proves nothing. Not written → `\RuntimeException`, number not recorded, the next notice / background query finishes it. Notes and `PendingPaymentWindow::hold()` follow the same rule. The ack stays `1|OK` even then, so AIO depends on a resend from the ECPay back office; ECPG is also picked up by the background query
+- **Nothing is recorded as done before the database has it**: `Payment/Shared/Helpers/OrderStatusWriter` writes through a freshly read order, reads the order again and compares the status, then records the number, and only then fires WooCommerce's status hooks (stock, mails). WooCommerce itself swallows save errors, so `update_status()` returning `true` proves nothing. Not written → `\RuntimeException`, number not recorded, the next notice / background query finishes it. Notes and `PendingPaymentWindow::hold()` follow the same rule. The ack then asks ECPay to resend; ECPG is also picked up by the background query
+
+#### Asking ECPay to resend (AIO + ECPG ReturnURL)
+
+ECPay docs 2878 (AIO) / 9058 (ECPG): anything other than `1|OK` is resent every 5–15 minutes, four times that day; no failure format is documented. We answer HTTP 200 + plain text `0|order not saved` **only** on `Payment/Shared/Exceptions/OrderNotSavedException`: signature and order are valid, ECPay says paid, and the settlement, hold or required note is confirmed missing from our database (`OrderStatusWriter`, `EcpayMetaKeys::begin_handling()`, `LatePaymentManager`, `PendingPaymentWindow::hold()`, the duplicate-payment note). Throw it only before the number is recorded as handled, so a resend always converges. Everything else stays `1|OK`: bad signature, unknown order, failed payment, repeated notice, note-only cases, amount mismatch, another plugin failing in a hook. PaymentInfoURL (code issued) always answers `1|OK`
 
 ### Payments received after the order was cancelled (every gateway)
 

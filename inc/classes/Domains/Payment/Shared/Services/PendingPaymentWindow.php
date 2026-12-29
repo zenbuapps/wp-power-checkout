@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace J7\PowerCheckout\Domains\Payment\Shared\Services;
 
+use J7\PowerCheckout\Domains\Payment\Shared\Exceptions\OrderNotSavedException;
 use J7\PowerCheckout\Domains\Payment\Shared\Helpers\OrderLock;
 use J7\PowerCheckout\Domains\Payment\Shared\Helpers\OrderStatusWriter;
 
@@ -180,7 +181,7 @@ final class PendingPaymentWindow {
 	 * @param int       $expected       訂單應收金額
 	 * @param string    $transaction_id 交易編號（空字串 = 用付款編號）
 	 * @return void
-	 * @throws \RuntimeException 狀態或備註沒有寫進資料庫（不標記，再收到同一筆時會接著處理）
+	 * @throws OrderNotSavedException 狀態或備註沒有寫進資料庫（不標記，再收到同一筆時會接著處理）
 	 */
 	public static function hold( \WC_Order $order, string $gateway, string $provider, string $ref, string $paid, int $expected, string $transaction_id = '' ): void {
 		if ( self::is_held( $order, $ref ) ) {
@@ -204,7 +205,7 @@ final class PendingPaymentWindow {
 			)
 		);
 		if ( ! $note_id ) {
-			throw new \RuntimeException( "訂單 #{$order->get_id()} 的備註沒有寫進資料庫" );
+			throw new OrderNotSavedException( "訂單 #{$order->get_id()} 的備註沒有寫進資料庫" );
 		}
 
 		// 最後才標記：中途被中斷時，平台重送會再處理一次

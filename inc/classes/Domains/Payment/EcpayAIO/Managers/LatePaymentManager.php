@@ -8,6 +8,7 @@ use J7\PowerCheckout\Domains\Payment\EcpayAIO\Shared\Enums\EcpayPaymentMethod;
 use J7\PowerCheckout\Domains\Payment\EcpayAIO\Shared\Helpers\EcpayMetaKeys;
 use J7\PowerCheckout\Domains\Payment\EcpayAIO\Shared\Helpers\EcpayPaymentType;
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\OrderStatus;
+use J7\PowerCheckout\Domains\Payment\Shared\Exceptions\OrderNotSavedException;
 use J7\PowerCheckout\Domains\Payment\Shared\Helpers\OrderLock;
 use J7\PowerCheckout\Domains\Payment\Shared\Helpers\OrderStatusWriter;
 use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentWindow;
@@ -79,7 +80,7 @@ final class LatePaymentManager {
 	 * @param \WC_Order $order    訂單（其他變更請先儲存）
 	 * @param string    $trade_no MerchantTradeNo
 	 * @return void
-	 * @throws \RuntimeException 沒有寫進資料庫（不記錄，之後重送或背景查詢會再入帳）
+	 * @throws OrderNotSavedException 沒有寫進資料庫（不記錄，之後重送或背景查詢會再入帳）
 	 */
 	public static function settle( \WC_Order $order, string $trade_no ): void {
 		OrderStatusWriter::write( $order, OrderStatus::PROCESSING->value, static fn() => ( new EcpayMetaKeys( $order ) )->add_handled_trade_no( $trade_no ) );
@@ -163,7 +164,7 @@ final class LatePaymentManager {
 	 * @param string    $ref   付款編號
 	 * @return bool
 	 */
-	private static function has_note( \WC_Order $order, string $text, string $ref ): bool {
+	public static function has_note( \WC_Order $order, string $text, string $ref ): bool {
 		foreach ( \wc_get_order_notes( [ 'order_id' => $order->get_id() ] ) as $note ) {
 			if ( \str_contains( (string) $note->content, $text ) && \str_contains( (string) $note->content, $ref ) ) {
 				return true;
@@ -175,10 +176,10 @@ final class LatePaymentManager {
 	/**
 	 * @param \WC_Order $order 訂單
 	 * @return never
-	 * @throws \RuntimeException 一律丟出，呼叫端才不會當成已處理
+	 * @throws OrderNotSavedException 一律丟出，呼叫端才不會當成已處理
 	 */
 	private static function throw_not_saved( \WC_Order $order ): never {
-		throw new \RuntimeException( "綠界付款結果沒有完整寫入訂單 #{$order->get_id()}，再收到同一筆時會接著處理" );
+		throw new OrderNotSavedException( "綠界付款結果沒有完整寫入訂單 #{$order->get_id()}，再收到同一筆時會接著處理" );
 	}
 
 	/**

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace J7\PowerCheckout\Domains\Payment\Shared\Helpers;
 
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\OrderStatus;
+use J7\PowerCheckout\Domains\Payment\Shared\Exceptions\OrderNotSavedException;
 
 /**
  * 更改訂單狀態，並確認真的寫進資料庫
@@ -23,7 +24,7 @@ final class OrderStatusWriter {
 	 * @param (callable(): void)|null $on_saved 確認寫入後、觸發狀態變更 hook 前要做的事（例：記錄這筆付款已處理）
 	 * @param array<string, string>   $props    和狀態一起寫入的欄位（例：transaction_id）
 	 * @return void
-	 * @throws \RuntimeException 狀態沒有寫進資料庫
+	 * @throws OrderNotSavedException 狀態沒有寫進資料庫
 	 */
 	public static function write( \WC_Order $order, string $status, ?callable $on_saved = null, array $props = [] ): void {
 		// 用另一個物件寫入：失敗時才不會在呼叫端的物件上留下沒存進資料庫的狀態
@@ -36,7 +37,7 @@ final class OrderStatusWriter {
 
 			// 和要寫入的狀態比對，而不是 $status：其他外掛可能在存檔前改成自訂狀態
 			if ( OrderLock::fresh( $order )->get_status( 'edit' ) !== $writer->get_status( 'edit' ) ) {
-				throw new \RuntimeException( "訂單 #{$order->get_id()} 的狀態沒有寫進資料庫" );
+				throw new OrderNotSavedException( "訂單 #{$order->get_id()} 的狀態沒有寫進資料庫" );
 			}
 			if ( null !== $on_saved ) {
 				OrderLock::reload( $order );
@@ -58,7 +59,7 @@ final class OrderStatusWriter {
 	 * @param callable(): void $on_saved       確認寫入後、觸發狀態變更 hook 前要做的事
 	 * @param bool             $is_processing  最後一律改成「處理中」（虛擬可下載商品的訂單，WooCommerce 預設改成已完成）
 	 * @return void
-	 * @throws \RuntimeException 狀態沒有寫進資料庫
+	 * @throws OrderNotSavedException 狀態沒有寫進資料庫
 	 */
 	public static function complete_payment( \WC_Order $order, string $transaction_id, callable $on_saved, bool $is_processing = true ): void {
 		$statuses    = \apply_filters( 'woocommerce_valid_order_statuses_for_payment_complete', [ 'on-hold', 'pending', 'failed', 'cancelled' ], $order ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound

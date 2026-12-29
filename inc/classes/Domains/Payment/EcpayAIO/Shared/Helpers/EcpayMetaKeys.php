@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace J7\PowerCheckout\Domains\Payment\EcpayAIO\Shared\Helpers;
 
+use J7\PowerCheckout\Domains\Payment\Shared\Exceptions\OrderNotSavedException;
+use J7\PowerCheckout\Domains\Payment\Shared\Helpers\OrderLock;
+
 /**
  * 綠界 AIO / ECPG 共用 Order Meta Key 存取
  *
@@ -199,10 +202,21 @@ final class EcpayMetaKeys {
 		return $this->_order->meta_exists( self::HANDLED_TRADE_NOS_KEY );
 	}
 
-	/** 開始入帳前呼叫：之後付款明細已存但編號沒記到，就知道是入帳中斷 @return void */
+	/**
+	 * 開始入帳前呼叫：之後付款明細已存但編號沒記到，就知道是入帳中斷
+	 *
+	 * @return void
+	 * @throws OrderNotSavedException 沒有寫進資料庫（之後會把入帳中斷誤認成舊版已入帳，所以不可繼續）
+	 */
 	public function begin_handling(): void {
-		$this->_order->update_meta_data( self::HANDLED_TRADE_NOS_KEY, $this->get_handled_trade_nos() );
+		if ( $this->has_handled_record() ) {
+			return;
+		}
+		$this->_order->update_meta_data( self::HANDLED_TRADE_NOS_KEY, [] );
 		$this->_order->save_meta_data();
+		if ( ! ( new self( OrderLock::fresh( $this->_order ) ) )->has_handled_record() ) {
+			throw new OrderNotSavedException( "訂單 #{$this->_order->get_id()} 的付款紀錄沒有寫進資料庫" );
+		}
 	}
 
 	/**
