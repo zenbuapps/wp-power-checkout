@@ -101,7 +101,18 @@ final class PaynowErrorMessage {
 			}
 		}
 
-		return self::sanitize( $reason, $private_key );
+		return self::sanitize( self::strip_prefix( $reason ), $private_key );
+	}
+
+	/**
+	 * 去掉開頭的「退款失敗」：PayNow 實際會重複兩次，而訂單備註的開頭已經寫了
+	 *
+	 * @param string $reason 原因
+	 * @return string
+	 */
+	private static function strip_prefix( string $reason ): string {
+		$text = \trim( (string) \preg_replace( '/^(?:\s*退款失敗\s*[：:])+/u', '', $reason ) );
+		return '' === $text ? $reason : $text;
 	}
 
 	/**

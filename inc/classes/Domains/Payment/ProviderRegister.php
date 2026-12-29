@@ -72,6 +72,8 @@ final class ProviderRegister {
 		Paynow\Http\PaynowSubmittedApi::register_hooks();
 		// 上一筆 PayNow 付款結果未定時，擋下改用別家付款
 		Shared\Services\PendingPaymentWindow::register_hooks();
+		// 退款存檔時先記下「經由 PayNow 退款」，送出前就中斷時才說得清楚
+		\add_action( 'woocommerce_create_refund', [ Paynow\Managers\RefundManager::class, 'mark_requested' ], 10, 2 );
 		\add_filter( Shared\Services\PendingPaymentGuard::FILTER, [ Paynow\Services\PaynowGateway::class, 'get_pending_message' ], 10, 3 );
 		// woocommerce_blocks_loaded 已觸發（如測試 bootstrap 已載入 WC Blocks）則立即註冊，
 		// 否則 defer 至該 action（production 正常路徑：register_hooks 早於 blocks_loaded）。
