@@ -337,6 +337,16 @@ final class TcatPayGateway extends AbstractPaymentGateway implements IGateway {
 	}
 
 	/**
+	 * 顧客付款期間訂單被逾時自動取消：回到訂單完成頁時仍要確認付款結果
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @return void
+	 */
+	protected function before_cancelled_order_received( \WC_Order $order ): void {
+		$this->before_order_received( $order ); // 這裡只查詢，不會再發起付款
+	}
+
+	/**
 	 * COCS 導轉回報：驗 chk → 編號屬於本訂單 → 平台查詢確認 → StatusManager（never-throw）
 	 *
 	 * @param \WC_Order            $order 訂單

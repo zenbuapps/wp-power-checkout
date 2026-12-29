@@ -80,7 +80,8 @@ final class RenewalReconcileJob {
 			return;
 		}
 
-		if ( $order->is_paid() || ! $order->needs_payment() ) {
+		// 已取消的仍要查：扣款可能已經成功，查到就由 StatusManager 留備註請商家退款
+		if ( ! $order->needs_payment() && ! $order->has_status( 'cancelled' ) ) {
 			RenewalManager::release_lock( $order );
 			return;
 		}
@@ -90,10 +91,15 @@ final class RenewalReconcileJob {
 		$order->save_meta_data();
 
 		try {
-			$result = ( new QueryTradeClient( $order ) )->query();
+			$result      = ( new QueryTradeClient( $order ) )->query();
+			$is_paid     = QueryTradeClient::is_paid( \is_scalar( $result['TradeStatus'] ?? null ) ? (string) $result['TradeStatus'] : '' );
+			$is_complete = 'A' === (string) ( \is_scalar( $result['DataSource'] ?? null ) ? $result['DataSource'] : '' );
+			if ( $is_paid && $is_complete ) {
+				( new StatusManager( $result, $order ) )->update_order_status(); // 入帳沒有寫進資料庫時會丟例外，下一次再補
+			}
 		} catch ( \Throwable $e ) {
 			Plugin::logger(
-				'PAYUNi 定期定額續扣對帳查詢失敗',
+				'PAYUNi 定期定額續扣對帳失敗',
 				'warning',
 				[
 					'order_id' => $order->get_id(),
@@ -106,19 +112,17 @@ final class RenewalReconcileJob {
 			}
 			RenewalManager::release_lock( $order );
 			$order->add_order_note( "⚠️ PAYUNi 定期定額續扣結果查詢 {$round} 次都失敗（{$e->getMessage()}），請到 PAYUNi 後台確認這筆交易是否扣款成功" );
-			$order->update_status( 'on-hold' );
+			if ( $order->needs_payment() ) {
+				$order->update_status( 'on-hold' );
+			}
 			return;
 		}
 
-		$is_paid     = QueryTradeClient::is_paid( \is_scalar( $result['TradeStatus'] ?? null ) ? (string) $result['TradeStatus'] : '' );
-		$is_complete = 'A' === (string) ( \is_scalar( $result['DataSource'] ?? null ) ? $result['DataSource'] : '' );
-
 		if ( $is_paid && $is_complete ) {
-			( new StatusManager( $result, $order ) )->update_order_status();
 			$fresh = \wc_get_order( $order->get_id() );
 			if ( $fresh instanceof \WC_Order ) {
 				RenewalManager::release_lock( $fresh );
-				if ( ! $fresh->is_paid() ) {
+				if ( $fresh->needs_payment() ) {
 					$fresh->add_order_note( '⚠️ PAYUNi 查詢顯示已付款，但未通過金額 / 商店代號檢查，請人工確認' );
 					$fresh->update_status( 'on-hold' );
 				}

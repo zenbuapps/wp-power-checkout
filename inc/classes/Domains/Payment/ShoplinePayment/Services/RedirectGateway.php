@@ -175,6 +175,16 @@ final class RedirectGateway extends PaymentGateway implements IGateway {
 		}
 	}
 
+	/**
+	 * 顧客付款期間訂單被逾時自動取消：回到訂單完成頁時仍要確認付款結果
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @return void
+	 */
+	protected function before_cancelled_order_received( \WC_Order $order ): void {
+		$this->before_order_received( $order ); // 這裡只查詢，不會再發起付款
+	}
+
 	/** [Admin] 在後台 order detail 頁地址下方顯示資訊 */
 	public function render_after_billing_address( \WC_Order $order ): void {
 		if ( $order->get_payment_method() !== $this->id ) {

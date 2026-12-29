@@ -752,7 +752,7 @@ final class EcpayLatePaymentTest extends TestCase {
 	// ========== WooCommerce 庫存保留逾時自動取消 ==========
 
 	private function is_marked( \WC_Order $order ): bool {
-		return $this->reload( $order )->meta_exists( '_pc_ecpay_timeout_cancelled' );
+		return $this->reload( $order )->meta_exists( '_pc_timeout_cancelled' );
 	}
 
 	/**

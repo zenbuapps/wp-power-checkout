@@ -4,8 +4,11 @@ declare(strict_types=1);
 
 namespace J7\PowerCheckout\Domains\Payment\TcatPay\Managers;
 
+use J7\PowerCheckout\Domains\Payment\Shared\Helpers\HandledPayments;
 use J7\PowerCheckout\Domains\Payment\Shared\Helpers\OrderLock;
+use J7\PowerCheckout\Domains\Payment\Shared\Helpers\OrderStatusWriter;
 use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentWindow;
+use J7\PowerCheckout\Domains\Payment\Shared\Services\TimeoutCancelManager;
 use J7\PowerCheckout\Domains\Payment\TcatPay\Services\TcatPayGateway;
 use J7\PowerCheckout\Domains\Payment\TcatPay\Shared\Enums\TcatPayApnStatus;
 use J7\PowerCheckout\Domains\Payment\TcatPay\Shared\Enums\TcatPayMethod;
@@ -19,6 +22,7 @@ use J7\PowerCheckout\Domains\Payment\TcatPay\Shared\Helpers\TcatPayMetaKeys;
  *    CVS 4 已繳納 / 7 已預約撥款 / 8 已完成撥款；COCS 15 授權完成 / 20 / 21 / 22 請款流程。
  *  - 金額守衛：平台實收（CVS pay_amount、COCS order_amount）與通知金額（若有）都必須等於送單金額快照。
  *    平台實收不符 → 款項已收，訂單轉保留請商家處理；只有通知金額不符（通知可偽造）→ 只留 note，不改狀態。
+ *  - WooCommerce 逾時自動取消的訂單，金額相符且沒有收過款、沒有退過款時照舊入帳；其他已取消 / 已退款的只留 note。
  *  - 非收款狀態（COCS F 授權失敗、CVS D 逾期、M / Q 取消…）只留 note，不改訂單狀態
  *    （CVS 逾期不自動取消，避免誤取消已在途的繳款）。
  *  - 冪等：`_pc_tcat_pay_processed_status` 記 `"{cust_order_no}:{status}"`；只在「確實處理過」時寫入，
@@ -104,7 +108,15 @@ final class StatusManager {
 		$meta     = new TcatPayMetaKeys( $this->order );
 		$is_cvs ??= $meta->is_code_trade( $trade_no );
 
-		if ( $this->order->is_paid() || $this->order->has_status( [ 'refunded', 'cancelled' ] ) ) {
+		// 這筆已經入帳過：不論商家之後把訂單改成什麼狀態都不再處理
+		$handled = new HandledPayments( $this->order );
+		if ( $handled->contains( $trade_no ) ) {
+			$meta->add_processed_status( $processed_key );
+			PendingPaymentWindow::close( $this->order, $trade_no );
+			return false;
+		}
+
+		if ( $this->order->is_paid() || ( $this->order->has_status( [ 'refunded', 'cancelled' ] ) && ! $this->can_settle_timeout_cancelled( $query, $trade_no, $notified_amount, $is_cvs ) ) ) {
 			if ( self::is_paid_by_other( $this->order, $trade_no ) ) {
 				PendingPaymentWindow::note_extra_payment( $this->order, '黑貓PAY ', $trade_no );
 			} elseif ( ! $this->order->is_paid() && $trade_no !== (string) $this->order->get_transaction_id() ) {
@@ -156,14 +168,11 @@ final class StatusManager {
 			return false;
 		}
 
+		$handled->begin();
 		$this->record_payment( $meta, $query, $trade_no, $is_cvs );
-		if ( ! $this->order->payment_complete( $trade_no ) ) {
-			// 其他外掛在入帳途中丟例外時，WooCommerce 會吞掉並回 false；確定沒入帳就不能標記已處理
-			OrderLock::reload( $this->order );
-			if ( ! $this->order->is_paid() ) {
-				throw new \RuntimeException( "黑貓PAY 付款結果沒有寫入訂單 #{$this->order->get_id()}（交易編號 {$trade_no}），稍後重試" );
-			}
-		}
+		// 確定寫進資料庫才標記已處理，沒寫進去會丟例外，稍後重試
+		OrderStatusWriter::complete_payment( $this->order, $trade_no, static fn() => $handled->add( $trade_no ), false );
+		$handled->add( $trade_no );
 		$this->order->add_order_note(
 			\sprintf(
 				/* translators: 1: 來源 2: 交易編號 3: 金額 */
@@ -176,6 +185,23 @@ final class StatusManager {
 		$meta->add_processed_status( $processed_key );
 		PendingPaymentWindow::close( $this->order, $trade_no );
 		return true;
+	}
+
+	/**
+	 * WooCommerce 逾時自動取消的訂單可否用這筆入帳：金額必須和送出時、和訂單目前的金額都相同
+	 *
+	 * @param array<string, mixed> $query           平台查詢回應
+	 * @param string               $trade_no        交易編號
+	 * @param mixed                $notified_amount 通知帶來的金額
+	 * @param bool                 $is_cvs          這筆是否 ibon / ATM
+	 * @return bool
+	 */
+	private function can_settle_timeout_cancelled( array $query, string $trade_no, mixed $notified_amount, bool $is_cvs ): bool {
+		$expected = ( new TcatPayMetaKeys( $this->order ) )->get_charge_amount();
+		return self::platform_amount( $query, $is_cvs ) === $expected
+		&& (int) \round( (float) $this->order->get_total() ) === $expected
+		&& ( ! \is_numeric( $notified_amount ) || (int) \round( (float) $notified_amount ) === $expected )
+		&& TimeoutCancelManager::can_settle( $this->order, $trade_no );
 	}
 
 	/**
@@ -231,7 +257,7 @@ final class StatusManager {
 		$this->order->add_order_note(
 			\sprintf(
 				/* translators: 1: 訂單狀態 2: 付款方式 3: 金額 4: 交易編號 */
-				\__( '⚠️ 黑貓PAY 在訂單「%1$s」後收到款項：%2$s，金額 %3$s（交易編號 %4$s）。訂單狀態沒有變更，請確認是否需要退款給顧客。', 'power_checkout' ),
+				\__( '⚠️ 黑貓PAY 在訂單「%1$s」後收到款項：%2$s，金額 %3$s（交易編號 %4$s）。訂單狀態沒有變更，請確認是否需要退款給顧客；要退款時請到黑貓PAY 後台處理。', 'power_checkout' ),
 				\wc_get_order_status_name( $this->order->get_status() ),
 				TcatPayMethod::tryFrom( $method )?->label() ?? $method,
 				null === $amount ? \__( '不明，請到黑貓PAY 後台確認', 'power_checkout' ) : "{$amount} 元",

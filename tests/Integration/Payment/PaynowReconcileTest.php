@@ -4,6 +4,7 @@ declare( strict_types=1 );
 
 namespace Tests\Integration\Payment;
 
+use J7\PowerCheckout\Domains\Payment\Paynow\Managers\PendingManager;
 use J7\PowerCheckout\Domains\Payment\Paynow\DTOs\PaynowSettingsDTO;
 use J7\PowerCheckout\Domains\Payment\Paynow\Http\PaynowCallback;
 use J7\PowerCheckout\Domains\Payment\Paynow\Services\PaynowGateway;
@@ -1110,5 +1111,23 @@ final class PaynowReconcileTest extends TestCase {
 			'日期時間'     => [ '2026-12-29 10:30:00、2026/12/29、2026.12.29T10:30:00.123' ],
 			'錯誤代碼'     => [ 'A5012 / 4001 / 5002' ],
 		];
+	}
+
+	/**
+	 * 入帳前的紀錄沒寫進資料庫：不可繼續入帳，否則中斷後背景查詢會誤認成已入帳而不再補
+	 *
+	 * @group error
+	 */
+	public function test_開始入帳的紀錄沒寫進資料庫_之後由背景查詢補完(): void {
+		$order = $this->create_order( 'success' );
+		PendingManager::submit( $order );
+		$this->with_failing_save( 'always', '_pc_paynow_handled_intents', fn() => $this->notify_as_paynow() );
+		$fresh = $this->reload( $order );
+		$this->assertSame( 'pending', $fresh->get_status() );
+		$this->assertSame( [], ( new PaynowMetaKeys( $fresh ) )->get_payment_detail(), '紀錄沒寫入前不可先存付款明細' );
+		$this->assertNotSame( [], $this->get_jobs( $order ) );
+
+		$this->reconcile( $order );
+		$this->assertSame( 'processing', $this->reload( $order )->get_status() );
 	}
 }

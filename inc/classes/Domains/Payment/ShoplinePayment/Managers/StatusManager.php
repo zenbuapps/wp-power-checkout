@@ -19,8 +19,11 @@ declare (strict_types = 1);
 namespace J7\PowerCheckout\Domains\Payment\ShoplinePayment\Managers;
 
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\OrderStatus;
+use J7\PowerCheckout\Domains\Payment\Shared\Helpers\HandledPayments;
 use J7\PowerCheckout\Domains\Payment\Shared\Helpers\MetaKeys;
+use J7\PowerCheckout\Domains\Payment\Shared\Helpers\OrderStatusWriter;
 use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentWindow;
+use J7\PowerCheckout\Domains\Payment\Shared\Services\TimeoutCancelManager;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\DTOs\Trade\Payment\PaymentDTO;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Services\EmbeddedGateway;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Services\RedirectGateway;
@@ -177,6 +180,10 @@ final class StatusManager {
 			PendingPaymentWindow::restore_payment_method( $this->order, $this->get_paid_gateway(), 'SHOPLINE ' );
 		}
 
+		if ( ResponseStatus::SUCCEEDED === $status_enum ) {
+			( new HandledPayments( $this->order ) )->begin();
+		}
+
 		// ③ 狀態 hook 會讀取付款詳情，先儲存後再更新狀態。
 		$payment_detail_html = $this->get_payment_detail_html();
 		$meta_keys->update_payment_detail($this->_response_dto->to_array() );
@@ -194,11 +201,23 @@ final class StatusManager {
 			// 不改用 payment_complete()：對無 line item / 純虛擬商品訂單會先轉 completed 再被降級為
 			// processing，多觸發一輪 woocommerce_order_status_*（發票自動開立、通知信）。
 			// date_paid 由 WC 的 maybe_set_date_paid() 於 save() 時自動補上。
-			$this->order->set_transaction_id($this->_response_dto->tradeOrderId);
-
 			// 嵌入式可能有多次嘗試：identity 指回實際付款的那筆，供退款 / 主動查詢對到正確交易
-			$meta_keys->update_payment_identity($this->_response_dto->tradeOrderId);
-		} elseif ( RedirectGateway::ID === $this->order->get_payment_method() || '' === $meta_keys->get_payment_identity() ) {
+			$trade_no = $this->_response_dto->tradeOrderId;
+			$meta_keys->update_payment_identity( $trade_no );
+			OrderStatusWriter::write(
+				$this->order,
+				$order_status->value,
+				function () use ( $meta_keys, $processed_key, $trade_no ): void {
+					$meta_keys->push_processed_status( $processed_key );
+					( new HandledPayments( $this->order ) )->add( $trade_no );
+				},
+				[ 'transaction_id' => $trade_no ]
+			);
+			$this->order->add_order_note( "{$this->source->label()} {$payment_detail_html}" );
+			return;
+		}
+
+		if ( RedirectGateway::ID === $this->order->get_payment_method() || '' === $meta_keys->get_payment_identity() ) {
 			// 已驗證的通知、導回查詢原本即會回填，現在與狀態更新共用同一把鎖。
 			$meta_keys->update_payment_identity( $this->_response_dto->tradeOrderId );
 		}
@@ -242,7 +261,7 @@ final class StatusManager {
 	 * @return bool
 	 */
 	private function can_settle_previous_attempt( ?ResponseStatus $status_enum ): bool {
-		if (ResponseStatus::SUCCEEDED === $status_enum && $this->order->needs_payment()) {
+		if ( ResponseStatus::SUCCEEDED === $status_enum && ( $this->order->needs_payment() || TimeoutCancelManager::can_settle( $this->order, $this->_response_dto->tradeOrderId ) ) ) {
 			return true;
 		}
 
@@ -369,7 +388,8 @@ final class StatusManager {
 			OrderStatus::CANCELLED->value,
 			OrderStatus::COMPLETED->value,
 		];
-		if ($this->order->has_status($final_statuses)) {
+		// WooCommerce 逾時自動取消的訂單例外，照舊入帳（之後仍要核對幣別與金額）
+		if ( $this->order->has_status( $final_statuses ) && ! TimeoutCancelManager::can_settle( $this->order, $this->_response_dto->tradeOrderId ) ) {
 			// 不可靜默跳過：「客戶付了錢但商家已手動取消 / 已退款」這種情況必須讓客服看得到，
 			// 否則遲到的付款通知會無人察覺。
 			$this->order->add_order_note(
@@ -379,7 +399,7 @@ final class StatusManager {
 					$this->order->get_status(),
 					$this->_response_dto->tradeOrderId,
 					$this->_response_dto->status
-				)
+				) . $this->get_refund_hint()
 			);
 			return false;
 		}
@@ -434,6 +454,24 @@ final class StatusManager {
 		}
 
 		return true;
+	}
+
+
+	/** @return string 訂單已結束才收到款項時，備註後面補上的金額、付款方式與退款方法 */
+	private function get_refund_hint(): string {
+		$amount = $this->get_notified_amount();
+		$method = '';
+		try {
+			$method = $this->_response_dto->get_payment_method()->label();
+		} catch ( \Throwable ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement.DetectedCatch -- 通知內容不完整時照樣留備註
+		}
+		$unknown = \__( '不明，請到 SHOPLINE Payments 後台確認', 'power_checkout' );
+		return \sprintf(
+			/* translators: 1: 金額 2: 付款方式 */
+			\__( '。收到金額：%1$s；付款方式：%2$s。這筆沒有存成訂單的付款資料，不能在訂單頁退款，要退款時請到 SHOPLINE Payments 後台處理。', 'power_checkout' ),
+			null === $amount ? $unknown : \sprintf( '%s %s', \number_format_i18n( $amount['value'] / 100 ), $amount['currency'] ),
+			'' !== $method ? $method : $unknown
+		);
 	}
 
 

@@ -26,6 +26,7 @@ declare(strict_types=1);
 namespace J7\PowerCheckout\Domains\Payment\ShoplinePayment\Managers;
 
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\OrderStatus;
+use J7\PowerCheckout\Domains\Payment\Shared\Services\TimeoutCancelManager;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Http\ApiClient;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Services\RedirectGateway;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Shared\Enums\ReturnSyncResult;
@@ -88,7 +89,7 @@ final class ReturnSyncManager {
 		}
 
 		// ③ 狀態閘門：已認列過的訂單不重複查詢（冪等 + 省 API）
-		if (!$this->order->has_status( [ OrderStatus::PENDING->value, OrderStatus::FAILED->value ] )) {
+		if (!$this->order->has_status( [ OrderStatus::PENDING->value, OrderStatus::FAILED->value ] ) && !TimeoutCancelManager::is_timeout_cancelled( $this->order )) {
 			return ReturnSyncResult::SKIPPED_NOT_PENDING;
 		}
 

@@ -9,7 +9,6 @@ use J7\PowerCheckout\Domains\Payment\NewebpayMpg\Managers\StatusManager;
 use J7\PowerCheckout\Domains\Payment\NewebpayMpg\Shared\Enums\MpgStatus;
 use J7\PowerCheckout\Domains\Payment\NewebpayMpg\Shared\Helpers\MpgMetaKeys;
 use J7\PowerCheckout\Domains\Payment\NewebpayMpg\Shared\Helpers\TradeInfoCrypto;
-use J7\PowerCheckout\Domains\Payment\Shared\Enums\OrderStatus;
 use J7\PowerCheckout\Plugin;
 use J7\WpUtils\Classes\ApiBase;
 use J7\WpUtils\Traits\SingletonTrait;
@@ -122,8 +121,7 @@ final class MpgCallback extends ApiBase {
 	 *  3. 頂層 Status 非 SUCCESS → 交 StatusManager 記錄失敗（維持 pending）。
 	 *  4. CheckCode 驗交易結果 → 不符則 log warning 並 return（不更新）。
 	 *  5. 以 MerchantOrderNo 反查訂單 → 查無則 throw（呼叫端 catch 後仍回 200）。
-	 *  6. 冪等：已 processing 則 skip。
-	 *  7. StatusManager::update_order_status()。
+	 *  6. StatusManager::update_order_status()（含冪等）。
 	 *
 	 * @param array<string, mixed> $params NotifyURL/ReturnURL 通知參數（含 TradeInfo / TradeSha）
 	 * @return \WC_Order|null 解析出的訂單（ReturnURL 302 導向用）；驗章 / 解密失敗回 null
@@ -184,23 +182,7 @@ final class MpgCallback extends ApiBase {
 			return null;
 		}
 
-		// 6. 冪等：已 processing 則 skip；若是另一個編號的付款成功（例：重試前拿的 ATM 帳號也繳了）只加 note 提醒商家
-		if ( $order->has_status( OrderStatus::PROCESSING->value ) ) {
-			if ( ( new StatusManager( $decoded, $order ) )->is_paid()
-				&& $order_no !== ( new MpgMetaKeys( $order ) )->get_order_no() ) {
-				$order->add_order_note(
-					\sprintf(
-						'⚠️ 藍新疑似重複付款：訂單已付款，又收到另一筆付款成功通知（MerchantOrderNo：%s，TradeNo：%s，Amt：%s），請至藍新後台確認並退款',
-						$order_no,
-						(string) ( $result['TradeNo'] ?? '' ),
-						(string) ( $result['Amt'] ?? '' )
-					)
-				);
-			}
-			return $order;
-		}
-
-		// 7. 更新訂單狀態
+		// 6. 更新訂單狀態（重送、已取消或已入帳後又收到款項，都由 StatusManager 判斷）
 		( new StatusManager( $decoded, $order ) )->update_order_status();
 
 		return $order;

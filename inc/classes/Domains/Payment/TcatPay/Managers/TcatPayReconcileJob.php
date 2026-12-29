@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace J7\PowerCheckout\Domains\Payment\TcatPay\Managers;
 
 use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentWindow;
+use J7\PowerCheckout\Domains\Payment\Shared\Services\TimeoutCancelManager;
 use J7\PowerCheckout\Domains\Payment\TcatPay\DTOs\TcatPaySettingsDTO;
 use J7\PowerCheckout\Domains\Payment\TcatPay\Http\TcatPayApiClient;
 use J7\PowerCheckout\Domains\Payment\TcatPay\Services\TcatPayGateway;
@@ -197,7 +198,7 @@ final class TcatPayReconcileJob {
 	}
 
 	/**
-	 * 是否需要補單（黑貓PAY 訂單、仍待付款、已有交易編號）
+	 * 是否需要補單（黑貓PAY 訂單、仍待付款或逾時自動取消、已有交易編號）
 	 *
 	 * @param \WC_Order $order 訂單
 	 * @return bool
@@ -205,7 +206,7 @@ final class TcatPayReconcileJob {
 	public static function should_reconcile( \WC_Order $order ): bool {
 		return ( TcatPayGateway::ID === $order->get_payment_method() || [] !== PendingPaymentWindow::get_unresolved( $order, TcatPayGateway::ID ) )
 		&& ! $order->is_paid()
-		&& $order->has_status( [ 'pending', 'failed', 'on-hold' ] )
+		&& ( $order->has_status( [ 'pending', 'failed', 'on-hold' ] ) || TimeoutCancelManager::is_timeout_cancelled( $order ) )
 		&& '' !== ( new TcatPayMetaKeys( $order ) )->get_trade_no();
 	}
 
