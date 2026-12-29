@@ -213,6 +213,71 @@ final class EcpayLatePaymentTest extends TestCase {
 	}
 
 	/**
+	 * 舊版入帳的訂單收到第二筆付款後才開始有編號紀錄，第一筆重送仍要認得出來
+	 *
+	 * @group edge
+	 * @dataProvider provide_gateways
+	 */
+	public function test_舊版入帳的訂單_收到第二筆付款後_第一筆重送不改狀態( string $gateway, bool $hpos ): void {
+		foreach ( [ 'processing', 'on-hold', 'cancelled' ] as $status ) {
+			$order = $this->create_order( $gateway, $hpos );
+			$this->notify( $gateway );
+			$this->forget_handled( $order );
+			$this->set_status( $order, $status );
+			$this->notify( $gateway, $this->second );
+			$this->assertSame( $status, $this->status( $order ) );
+			$this->assertSame( 1, $this->count_notes( $order, '⚠️' ), "{$status}：第二筆留一次備註" );
+
+			$this->set_status( $order, 'on-hold' );
+			$notes = $this->count_notes( $order, '' );
+			$this->notify( $gateway );
+			$this->notify( $gateway, $this->second );
+			$this->assertSame( 'on-hold', $this->status( $order ), "{$status}：第一筆重送不可改回處理中" );
+			$this->assertSame( $notes, $this->count_notes( $order, '' ) );
+			$this->assertSame( $this->txn( $this->first ), EcpayPaymentType::get_trade_no( $this->reload( $order ) ), '收款明細仍是第一筆' );
+		}
+	}
+
+	/**
+	 * @group happy
+	 * @dataProvider provide_gateways
+	 */
+	public function test_舊版入帳的訂單_商家改回等待付款_重新付款照舊入帳( string $gateway, bool $hpos ): void {
+		$order = $this->create_order( $gateway, $hpos );
+		$this->notify( $gateway );
+		$this->forget_handled( $order );
+		$this->set_status( $order, 'pending' );
+		$this->notify( $gateway, $this->second );
+		$this->assertSame( 'processing', $this->status( $order ) );
+
+		$this->set_status( $order, 'on-hold' );
+		$notes = $this->count_notes( $order, '' );
+		$this->notify( $gateway );
+		$this->assertSame( 'on-hold', $this->status( $order ) );
+		$this->assertSame( $notes, $this->count_notes( $order, '' ) );
+	}
+
+	/**
+	 * 舊版只留下失敗的付款明細：不算收過款，重新付款照舊入帳
+	 *
+	 * @group happy
+	 * @dataProvider provide_gateways
+	 */
+	public function test_舊版付款失敗的訂單_重新付款照舊入帳( string $gateway, bool $hpos ): void {
+		foreach ( [ 'pending', 'on-hold' ] as $status ) {
+			foreach ( [ 'first', 'second' ] as $retry ) {
+				$order = $this->create_order( $gateway, $hpos );
+				$this->notify( $gateway, $this->first, 'Credit_CreditCard', 10100058 );
+				$this->forget_handled( $order );
+				$this->set_status( $order, $status );
+				$this->notify( $gateway, $this->{$retry} );
+				$this->assertSame( 'processing', $this->status( $order ), $status );
+				$this->assertSame( 0, $this->count_notes( $order, '⚠️' ) );
+			}
+		}
+	}
+
+	/**
 	 * WooCommerce 對只含虛擬可下載商品的訂單，在「處理中」不寫付款時間
 	 *
 	 * @group edge

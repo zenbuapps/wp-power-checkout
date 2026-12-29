@@ -207,6 +207,22 @@ final class LatePaymentManager {
 	}
 
 	/**
+	 * 舊版入帳的訂單補記已入帳的付款編號，處理任何付款結果前呼叫
+	 *
+	 * 之後收到別筆付款就會開始有編號紀錄；沒先補記，舊的那筆重送時會被當成入帳中斷而改回處理中。
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @return void
+	 */
+	public static function record_legacy_payment( \WC_Order $order ): void {
+		$meta_keys     = new EcpayMetaKeys( $order );
+		$paid_trade_no = $meta_keys->get_paid_trade_no();
+		if ( ! $meta_keys->has_handled_record() && self::is_handled( $order, $paid_trade_no ) ) {
+			$meta_keys->add_handled_trade_no( $paid_trade_no );
+		}
+	}
+
+	/**
 	 * 訂單是否已收過另一筆款項，而且不是在等顧客付款（商家改回等待付款時，顧客可以重新付款）
 	 *
 	 * @param \WC_Order $order    訂單
@@ -235,6 +251,7 @@ final class LatePaymentManager {
 	 * @return void
 	 */
 	public static function note_not_settled( \WC_Order $order, string $gateway, string $provider, string $trade_no, array $data ): void {
+		self::record_legacy_payment( $order );
 		if ( self::is_handled( $order, $trade_no ) ) {
 			return;
 		}

@@ -125,6 +125,7 @@ final class PendingManager {
 					$order,
 					static function () use ( $order, $data, $trade_no ): void {
 						if ( $order->needs_payment() ) { // 查詢期間付款通知可能已經入帳
+							LatePaymentManager::record_legacy_payment( $order );
 							( new StatusManager( $data, $order ) )->update_order_status();
 						} elseif ( $order->has_status( 'cancelled' ) ) { // 逾時自動取消的照舊入帳，其他只留備註
 							self::settle( $order, $trade_no, $data );
