@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import {
+	buildTestCredentialsNotice,
 	buildTestModeNotice,
 	followsOtherProvider,
 	type TTestMode,
@@ -62,4 +63,38 @@ test('共用其他供應商設定的快取要能辨識', () => {
 	assert.equal(followsOtherProvider({ data: { test_mode: mode() } }), false)
 	assert.equal(followsOtherProvider({ data: { test_mode: null } }), false)
 	assert.equal(followsOtherProvider(undefined), false)
+	assert.equal(
+		followsOtherProvider({ data: { test_credentials: { parent_id: 'a' } } }),
+		true
+	)
+	assert.equal(
+		followsOtherProvider({ data: { test_credentials: { parent_id: '' } } }),
+		false
+	)
+})
+
+test('正式模式填著測試金鑰：依分類說明後果與處理方法，沒有回報就不警告', () => {
+	const own = { parent_id: '' }
+	const title = (path: string, enabled = true) =>
+		buildTestCredentialsNotice(own, enabled, path)?.title
+
+	assert.equal(
+		title('/payments/ecpay_aio'),
+		'目前填的是測試金鑰，收不到客人的付款'
+	)
+	assert.equal(
+		title('/payments/ecpay_aio', false),
+		'目前填的是測試金鑰，啟用後收不到客人的付款'
+	)
+	assert.match(title('/logistics/x') ?? '', /無法正常出貨/)
+	assert.match(title('/invoices/x') ?? '', /不會開立正式發票/)
+	assert.match(title('/receipts/x') ?? '', /不會開立正式收據/)
+
+	const steps = (parent_id: string) =>
+		buildTestCredentialsNotice({ parent_id }, true, '/payments/x')?.steps ?? ''
+	assert.match(steps(''), /服務商後台取得正式金鑰.*重新填入.*儲存/)
+	assert.match(steps('payuni_upp'), /沿用另一個服務的金鑰.*該服務的設定頁/)
+
+	assert.equal(buildTestCredentialsNotice(null, true, '/payments/x'), null)
+	assert.equal(buildTestCredentialsNotice(undefined, true, '/payments/x'), null)
 })

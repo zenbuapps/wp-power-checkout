@@ -268,4 +268,186 @@ final class SettingApiTestModeTest extends TestCase {
 		$this->given( 'paynow_invoice', [ 'mode' => 'dev' ] + self::real_keys( 'paynow_invoice' ) );
 		$this->assertNotNull( $this->read( 'paynow_invoice' )['test_mode'] );
 	}
+
+	// ---- 正式模式卻存著外掛內建的測試金鑰 ----
+
+	/** @return array<string, array{string, array<string, string>}> 外掛曾經或目前帶入的測試金鑰（刻意寫死，與程式的比對來源互相驗證） */
+	public function built_in_credentials(): array {
+		$ecpay_payment = [ '3002607', 'pwFHCqoQZGmho4w6', 'EkRm7iFT261dpevs' ];
+		$ecpay_b2c     = [ '2000132', '5294y06JbISpM5x9', 'v77hoKGq4kWxNNIS' ];
+		$ecpay_invoice = [ '2000132', 'ejCk326UnaZWKisg', 'q9jcZX8Ib9LM8wYk' ];
+		$payuni        = [ '12345678901234567890123456789012', '1234567890123456' ];
+		$camel         = [ 'merchantId', 'hashKey', 'hashIv' ];
+		$snake         = [ 'merchant_id', 'hash_key', 'hash_iv' ];
+		return [
+			'SLP'       => [
+				'shopline_payment_redirect',
+				[
+					'merchantId' => '3252264968486264832',
+					'apiKey'     => 'sk_sandbox_fc8d1884a9064b6ba4b2cc16d124663c',
+					'clientKey'  => 'pk_sandbox_f03ae82192c946888fbf0901b8d2053a',
+				],
+			],
+			'綠界 AIO'    => [ 'ecpay_aio', \array_combine( $camel, $ecpay_payment ) ],
+			'綠界站內付'     => [ 'ecpay_ecpg', \array_combine( $camel, $ecpay_payment ) ],
+			'藍新'        => [ 'newebpay_mpg', \array_combine( $camel, [ 'MS154450763', 'Vh2Br0kFGSGHA9zXFDJuf9KIVgVxX1pn', 'IZGViXjMd2gWMtsR' ] ) ],
+			'PAYUNi'    => [ 'payuni_upp', \array_combine( [ 'hash_key', 'hash_iv' ], $payuni ) ],
+			'PAYUNi 內嵌' => [ 'payuni_uni_embed', \array_combine( [ 'hash_key', 'hash_iv' ], $payuni ) ],
+			'PAYUNi 物流' => [ 'payuni_logistics', \array_combine( [ 'mer_id', 'hash_key', 'hash_iv' ], [ 'S0000000000', ...$payuni ] ) ],
+			'綠界物流 B2C'  => [ 'ecpay_logistics', \array_combine( [ 'b2c_merchant_id', 'b2c_hash_key', 'b2c_hash_iv' ], $ecpay_b2c ) ],
+			'綠界物流 C2C'  => [
+				'ecpay_logistics',
+				[
+					'account_type'    => 'c2c',
+					'c2c_merchant_id' => '2000933',
+					'c2c_hash_key'    => 'XBERn1YOvpM9nfZc',
+					'c2c_hash_iv'     => 'h1ONHk4P4yqbl5LK',
+				],
+			],
+			'光貿'        => [
+				'amego',
+				[
+					'invoice' => '12345678',
+					'app_key' => 'sHeq7t8G1wiQvhAuIM27',
+				],
+			],
+			'綠界發票'      => [ 'ecpay', \array_combine( $snake, $ecpay_invoice ) ],
+			'ezPay'     => [ 'ezpay', \array_combine( $snake, [ 'MS12345678', 'abcdefghijklmnopqrstuvwxyzabcdef', '1234567891234567' ] ) ],
+			'收據 一般公益'   => [ 'ecpay_receipt', \array_combine( $snake, $ecpay_b2c ) ],
+			'收據 政治獻金'   => [ 'ecpay_receipt', \array_combine( $snake, $ecpay_payment ) ],
+			'收據 舊版'     => [ 'ecpay_receipt', \array_combine( $snake, $ecpay_invoice ) ],
+		];
+	}
+
+	/**
+	 * 正式模式＋內建測試金鑰：要警告；整組相同才算，任一欄不同或空白都不警告
+	 *
+	 * @group error
+	 * @dataProvider built_in_credentials
+	 * @param string                $id       provider id
+	 * @param array<string, string> $built_in 測試金鑰
+	 */
+	public function test_正式模式存著內建測試金鑰要警告( string $id, array $built_in ): void {
+		foreach ( [ true, false ] as $enabled ) {
+			$option = [ 'mode' => 'prod' ] + $built_in;
+			$this->given( $id, $option, $enabled );
+			$response = $this->read( $id );
+			$this->assertSame( [ 'parent_id' => '' ], $response['test_credentials'], $id );
+			$this->assertNull( $response['test_mode'], '兩種警告不同時出現' );
+			$this->assertEquals( [ 'enabled' => $enabled ? 'yes' : 'no' ] + $option, \get_option( "woocommerce_{$id}_settings" ), '只提示，不改設定' );
+		}
+
+		// 前後有空白仍視為相同（各 DTO 使用前也會去除）
+		$type = \array_intersect_key( $built_in, [ 'account_type' => 1 ] );
+		$this->given( $id, $type + [ 'mode' => 'prod' ] + \array_map( static fn( $value ) => " {$value} ", $built_in ) );
+		$this->assertNotNull( $this->read( $id )['test_credentials'], $id );
+
+		foreach ( \array_diff( \array_keys( $built_in ), [ 'account_type' ] ) as $key ) {
+			foreach ( [ 'REAL_VALUE', '' ] as $value ) {
+				$this->given( $id, [ $key => $value ] + [ 'mode' => 'prod' ] + $built_in );
+				$this->assertNull( $this->read( $id )['test_credentials'], "{$id} 只有部分欄位相同：{$key}" );
+			}
+		}
+	}
+
+	/**
+	 * 測試模式與本機環境：即使存著測試金鑰，也維持原本行為
+	 *
+	 * @group edge
+	 * @dataProvider built_in_credentials
+	 * @param string                $id       provider id
+	 * @param array<string, string> $built_in 測試金鑰
+	 */
+	public function test_測試模式與本機不出現測試金鑰警告( string $id, array $built_in ): void {
+		$this->given( $id, [ 'mode' => 'test' ] + $built_in );
+		$response = $this->read( $id );
+		$this->assertNotNull( $response['test_mode'] );
+		$this->assertArrayHasKey( 'test_credentials', $response );
+		$this->assertNull( $response['test_credentials'] );
+
+		Plugin::$env = 'local';
+		$this->given( $id, [ 'mode' => 'prod' ] + $built_in );
+		$this->assertNull( $this->read( $id )['test_credentials'] );
+	}
+
+	/**
+	 * 正式模式＋其他金鑰或空值：全部供應商都不警告
+	 *
+	 * @group happy
+	 */
+	public function test_其他金鑰與空值不出現測試金鑰警告(): void {
+		foreach ( \array_keys( self::providers() ) as $id ) {
+			$real = isset( TestModeGuard::CREDENTIAL_KEYS[ $id ] ) ? self::real_keys( $id ) : [];
+			foreach ( [ $real, \array_map( static fn() => '', $real ), [] ] as $keys ) {
+				foreach ( [ [ 'mode' => 'prod' ], [] ] as $mode ) {
+					$this->given( $id, $mode + $keys );
+					$response = $this->read( $id );
+					$this->assertArrayHasKey( 'test_credentials', $response );
+					$this->assertNull( $response['test_credentials'], $id );
+				}
+			}
+		}
+	}
+
+	/** 綠界物流只看目前選用的帳號類型：沒用到的那組是測試金鑰不誤報 */
+	public function test_綠界物流只比對選用的帳號類型(): void {
+		$sets = $this->built_in_credentials();
+		$c2c  = $sets['綠界物流 C2C'][1];
+		$this->given(
+			'ecpay_logistics',
+			[
+				'mode'         => 'prod',
+				'account_type' => 'b2c',
+			] + $c2c + self::real_keys( 'ecpay_logistics' )
+			);
+		$this->assertNull( $this->read( 'ecpay_logistics' )['test_credentials'] );
+
+		$this->given(
+			'ecpay_logistics',
+			[
+				'mode'         => 'prod',
+				'account_type' => 'c2c',
+			] + $sets['綠界物流 B2C'][1] + self::real_keys( 'ecpay_logistics' )
+			);
+		$this->assertNull( $this->read( 'ecpay_logistics' )['test_credentials'] );
+	}
+
+	/** 沿用其他供應商金鑰的：警告並指向來源 */
+	public function test_沿用其他供應商金鑰時指向來源(): void {
+		$sets = $this->built_in_credentials();
+		foreach ( [
+			'shopline_payment_embedded' => 'SLP',
+			'payuni_subscription'       => 'PAYUNi',
+		] as $id => $set ) {
+			[ $parent, $built_in ] = $sets[ $set ];
+			$this->given( $parent, [ 'mode' => 'prod' ] + $built_in );
+			$this->given( $id, [] );
+			$this->assertSame( [ 'parent_id' => $parent ], $this->read( $id )['test_credentials'] );
+		}
+	}
+
+	/** 回應不可多帶金鑰：test_credentials 只有來源 id */
+	public function test_測試金鑰警告不含金鑰內容(): void {
+		foreach ( $this->built_in_credentials() as [ $id, $built_in ] ) {
+			$this->given( $id, [ 'mode' => 'prod' ] + $built_in );
+			$response = $this->read( $id );
+			unset( $response['data'] );
+			$json = (string) \wp_json_encode( $response );
+			foreach ( \array_diff_key( $built_in, [ 'account_type' => 1 ] ) as $value ) {
+				$this->assertStringNotContainsString( $value, $json, $id );
+			}
+			$this->assertStringContainsString( 'test_credentials', $json );
+		}
+	}
+
+	/** 沒有內建測試金鑰的供應商，測試模式下金鑰欄位確實是空的（日後新增內建金鑰時要補進比對來源） */
+	public function test_有內建測試金鑰的供應商都在比對來源(): void {
+		$sources = ( new \ReflectionClassConstant( TestModeGuard::class, 'BUILT_IN_SOURCES' ) )->getValue();
+		foreach ( \array_keys( self::providers() ) as $id ) {
+			$this->given( $id, [ 'mode' => 'test' ] );
+			$settings = self::providers()[ $id ]::get_settings();
+			$filled   = \array_filter( \array_intersect_key( $settings, \array_flip( TestModeGuard::CREDENTIAL_KEYS[ $id ] ?? [] ) ) );
+			$this->assertSame( [] !== $filled, isset( $sources[ $id ] ), $id );
+		}
+	}
 }

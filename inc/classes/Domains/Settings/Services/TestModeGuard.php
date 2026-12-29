@@ -4,10 +4,24 @@ declare(strict_types=1);
 
 namespace J7\PowerCheckout\Domains\Settings\Services;
 
+use J7\PowerCheckout\Domains\Invoice\Amego\DTOs\AmegoSettingsDTO;
+use J7\PowerCheckout\Domains\Invoice\Ecpay\DTOs\EcpayInvoiceSettingsDTO;
+use J7\PowerCheckout\Domains\Invoice\Ezpay\DTOs\EzpaySettingsDTO;
+use J7\PowerCheckout\Domains\Logistics\Ecpay\DTOs\EcpayLogisticsSettingsDTO;
+use J7\PowerCheckout\Domains\Logistics\Payuni\DTOs\PayuniLogisticsSettingsDTO;
+use J7\PowerCheckout\Domains\Logistics\Shared\Enums\LogisticsAccountType;
+use J7\PowerCheckout\Domains\Payment\EcpayAIO\DTOs\AioSettingsDTO;
+use J7\PowerCheckout\Domains\Payment\Ecpg\DTOs\EcpgSettingsDTO;
+use J7\PowerCheckout\Domains\Payment\NewebpayMpg\DTOs\MpgSettingsDTO;
+use J7\PowerCheckout\Domains\Payment\Payuni\DTOs\PayuniSettingsDTO;
+use J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\DTOs\PayuniUniEmbedSettingsDTO;
+use J7\PowerCheckout\Domains\Payment\ShoplinePayment\DTOs\RedirectSettingsDTO;
+use J7\PowerCheckout\Domains\Receipt\Ecpay\DTOs\EcpayReceiptSettingsDTO;
 use J7\PowerCheckout\Plugin;
 use J7\PowerCheckout\Shared\Enums\Mode;
 use J7\PowerCheckout\Shared\Utils\ProviderUtils;
 use J7\PowerCheckout\Shared\Utils\StrHelper;
+use J7\WpUtils\Classes\DTO;
 
 /**
  * 正式站處於測試模式時，設定頁的保護與提示（issue #214）
@@ -15,6 +29,8 @@ use J7\PowerCheckout\Shared\Utils\StrHelper;
  * 測試模式下，各家設定 DTO 會用公開測試金鑰覆寫（SHOPLINE、光貿）或補滿空白（其他家）金鑰欄位，供收款 / 開立使用。
  * 正式站的設定頁看不到測試模式開關，且儲存時一律送出 mode=prod：若把 DTO 的值帶進表單，
  * 店家按一次「儲存」就會把測試金鑰寫進正式設定。
+ *
+ * 已經被蓋掉的站：正式模式下，若儲存的金鑰就是外掛內建的測試金鑰，另外提示店家重新填寫。
  *
  * 只影響設定頁讀取：不寫入 option、不改 DTO，實際收款用的測試模式邏輯不變。本機環境（local）完全不介入。
  */
@@ -68,6 +84,31 @@ final class TestModeGuard {
 	];
 
 	/**
+	 * @var array<string, list<array{class-string<DTO>, array<string, mixed>}>> 有內建測試金鑰的供應商 => 金鑰來源
+	 *      來源是設定 DTO 與取得該組金鑰要帶的設定；金鑰只由 DTO 提供，這裡不另存一份。
+	 *      PayNow 金流 / 物流 / 發票與 SWITCHABLE 各家沒有內建測試金鑰，不比對。
+	 */
+	private const BUILT_IN_SOURCES = [
+		'shopline_payment_redirect' => [ [ RedirectSettingsDTO::class, [] ] ],
+		'ecpay_aio'                 => [ [ AioSettingsDTO::class, [] ] ],
+		'ecpay_ecpg'                => [ [ EcpgSettingsDTO::class, [] ] ],
+		'newebpay_mpg'              => [ [ MpgSettingsDTO::class, [] ] ],
+		'payuni_upp'                => [ [ PayuniSettingsDTO::class, [] ] ],
+		'payuni_uni_embed'          => [ [ PayuniUniEmbedSettingsDTO::class, [] ] ],
+		'ecpay_logistics'           => [ [ EcpayLogisticsSettingsDTO::class, [] ] ],
+		'payuni_logistics'          => [ [ PayuniLogisticsSettingsDTO::class, [] ] ],
+		'amego'                     => [ [ AmegoSettingsDTO::class, [] ] ],
+		'ecpay'                     => [ [ EcpayInvoiceSettingsDTO::class, [] ] ],
+		'ezpay'                     => [ [ EzpaySettingsDTO::class, [] ] ],
+		'ecpay_receipt'             => [
+			[ EcpayReceiptSettingsDTO::class, [ 'default_receipt_type' => 1 ] ], // EReceiptType::GENERAL（公益同一組）
+			[ EcpayReceiptSettingsDTO::class, [ 'default_receipt_type' => 4 ] ], // EReceiptType::POLITICAL
+			// v1.6 以前收據內建的是綠界電子發票的測試金鑰
+			[ EcpayInvoiceSettingsDTO::class, [] ],
+		],
+	];
+
+	/**
 	 * 正式站處於測試模式時，金鑰欄位改回傳店家實際儲存的值（沒存過就是空字串）
 	 *
 	 * @param string               $provider_id provider id
@@ -109,6 +150,77 @@ final class TestModeGuard {
 			'recovery'    => '' !== $parent_id ? self::RECOVERY_PARENT : $recovery,
 			'parent_id'   => $parent_id,
 		];
+	}
+
+	/**
+	 * 正式模式卻存著外掛內建測試金鑰時，設定頁警告需要的資訊；其他情況回傳 null
+	 *
+	 * 與 get_notice() 不會同時有值；只回報是否相符，不含金鑰內容。
+	 *
+	 * @param string $provider_id provider id
+	 * @return array{parent_id: string}|null
+	 */
+	public static function get_test_credentials_notice( string $provider_id ): ?array {
+		if ( 'local' === Plugin::$env || self::is_test_on_live_site( $provider_id ) ) {
+			return null;
+		}
+
+		$parent_id = self::PARENTS[ $provider_id ] ?? '';
+		try {
+			return self::has_built_in_credentials( '' !== $parent_id ? $parent_id : $provider_id ) ? [ 'parent_id' => $parent_id ] : null;
+		} catch ( \Throwable $e ) {
+			// 只是提示，不可讓設定頁打不開
+			Plugin::logger( "檢查 {$provider_id} 是否使用內建測試金鑰失敗：{$e->getMessage()}", 'error' );
+			return null;
+		}
+	}
+
+	/**
+	 * 儲存的金鑰是否就是外掛內建的測試金鑰（整組都相同才算，只有部分欄位相同不算）
+	 *
+	 * @param string $provider_id provider id
+	 * @return bool
+	 */
+	private static function has_built_in_credentials( string $provider_id ): bool {
+		foreach ( self::BUILT_IN_SOURCES[ $provider_id ] ?? [] as [ $dto_class, $args ] ) {
+			// 測試模式會把內建測試金鑰填進空白欄位；沒有內建值的欄位維持空字串，不比對
+			$built_in = \array_filter(
+				\array_intersect_key(
+					( new $dto_class( $args + [ 'mode' => Mode::TEST->value ] ) )->to_array(),
+					\array_flip( self::get_active_credential_keys( $provider_id ) )
+				)
+			);
+			if ( !$built_in ) {
+				continue;
+			}
+
+			$stored = [];
+			foreach ( \array_keys( $built_in ) as $key ) {
+				$value          = ProviderUtils::get_option( $provider_id, $key );
+				$stored[ $key ] = \is_scalar( $value ) ? StrHelper::trim_invisible( (string) $value ) : '';
+			}
+			if ( $stored === $built_in ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * 實際會用到的金鑰欄位：綠界物流有 B2C / C2C 兩組，只看目前選用的那一組
+	 *
+	 * @param string $provider_id provider id
+	 * @return list<string>
+	 */
+	private static function get_active_credential_keys( string $provider_id ): array {
+		$keys = self::CREDENTIAL_KEYS[ $provider_id ] ?? [];
+		if ( 'ecpay_logistics' !== $provider_id ) {
+			return $keys;
+		}
+
+		$is_c2c = LogisticsAccountType::C2C->value === ProviderUtils::get_option( $provider_id, 'account_type' );
+		$prefix = $is_c2c ? 'c2c_' : 'b2c_';
+		return \array_values( \array_filter( $keys, static fn( string $key ): bool => \str_starts_with( $key, $prefix ) ) );
 	}
 
 	/**

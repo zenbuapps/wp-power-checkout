@@ -16,9 +16,18 @@ export type TTestMode = {
 	parent_id: string
 }
 
+/** GET /settings/{id} 的 test_credentials：正式模式卻存著外掛內建的測試金鑰（只回報相符，不含金鑰） */
+export type TTestCredentials = {
+	/** 沿用另一個供應商的金鑰時，來源供應商 id；否則為空字串 */
+	parent_id: string
+}
+
 /** GET /settings/{id} 的 axios 回應（只描述用得到的部分） */
 export type TSettingsDetailResponse = {
-	data?: { test_mode?: TTestMode | null }
+	data?: {
+		test_mode?: TTestMode | null
+		test_credentials?: TTestCredentials | null
+	}
 }
 
 /** 測試模式的後果，依設定頁分類 */
@@ -61,8 +70,40 @@ export function buildTestModeNotice(
 	}
 }
 
+/** 正式模式卻填著測試金鑰的後果，依設定頁分類 */
+const CREDENTIAL_CONSEQUENCES: Record<string, string> = {
+	payments: '收不到客人的付款',
+	logistics: '無法正常出貨',
+	invoices: '不會開立正式發票',
+	receipts: '不會開立正式收據',
+}
+
+/**
+ * 正式模式卻存著外掛內建測試金鑰的警告；不需要警告時回傳 null
+ *
+ * @param testCredentials 後端回報的 test_credentials
+ * @param enabled         供應商目前是否啟用
+ * @param path            設定頁路由（/payments/…、/invoices/…）
+ */
+export function buildTestCredentialsNotice(
+	testCredentials: TTestCredentials | null | undefined,
+	enabled: boolean,
+	path: string
+): { title: string; steps: string } | null {
+	const consequence = CREDENTIAL_CONSEQUENCES[path.split('/')[1] ?? '']
+	if (!testCredentials || !consequence) {
+		return null
+	}
+	return {
+		title: `目前填的是測試金鑰，${enabled ? '' : '啟用後'}${consequence}`,
+		steps: testCredentials.parent_id
+			? '這裡沿用另一個服務的金鑰。請到服務商後台取得正式金鑰，再到該服務的設定頁重新填入並按「儲存」。'
+			: '請到服務商後台取得正式金鑰，重新填入下方欄位，再按最下方的「儲存」。',
+	}
+}
+
 /** 狀態來自另一個供應商的設定快取：來源改了它不會跟著更新，離開頁面就要清掉 */
 export function followsOtherProvider(response: unknown): boolean {
-	return !!(response as TSettingsDetailResponse | undefined)?.data?.test_mode
-		?.parent_id
+	const data = (response as TSettingsDetailResponse | undefined)?.data
+	return !!(data?.test_mode?.parent_id || data?.test_credentials?.parent_id)
 }

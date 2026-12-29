@@ -6,12 +6,13 @@ import { useRoute, useRouter } from 'vue-router'
 import apiClient from '@/api'
 import { ROUTER_MAPPER } from '@/router'
 import {
+	buildTestCredentialsNotice,
 	buildTestModeNotice,
 	type TSettingsDetailResponse,
 } from '@/utils/test-mode'
 
 /**
- * TestModeNotice：正式站處於測試模式時的警告（issue #214），由 App.vue 統一放在設定頁標題下方
+ * TestModeNotice：正式站處於測試模式，或正式模式卻填著測試金鑰時的警告（issue #214），由 App.vue 統一放在設定頁標題下方
  */
 const props = defineProps<{
 	/** 供應商 id */
@@ -32,14 +33,21 @@ const { data } = useQuery<TSettingsDetailResponse>({
 })
 
 const testMode = computed(() => data.value?.data?.test_mode)
-const notice = computed(() =>
-	buildTestModeNotice(testMode.value, props.enabled, route.path)
+const testCredentials = computed(() => data.value?.data?.test_credentials)
+
+// 後端保證兩者不會同時有值
+const notice = computed(
+	() =>
+		buildTestModeNotice(testMode.value, props.enabled, route.path) ??
+		buildTestCredentialsNotice(testCredentials.value, props.enabled, route.path)
 )
 
-// 共用其他供應商的模式時，附上該設定頁的連結
+// 共用其他供應商的模式或金鑰時，附上該設定頁的連結
 const parentPath = computed(
 	() =>
-		(ROUTER_MAPPER as Record<string, string>)[testMode.value?.parent_id ?? '']
+		(ROUTER_MAPPER as Record<string, string>)[
+			(testMode.value ?? testCredentials.value)?.parent_id ?? ''
+		]
 )
 const parentTitle = computed(() =>
 	parentPath.value ? router.resolve(parentPath.value).meta.title : ''
