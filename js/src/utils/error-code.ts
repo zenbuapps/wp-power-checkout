@@ -70,6 +70,13 @@ const ERROR_CODE_MESSAGE: Partial<Record<TErrorCode, string>> = {
 }
 
 /**
+ * 後端 `message` 已經寫清楚原因的 raw_code：直接顯示 `message`，不套用對照表的泛用文字
+ *
+ * - no_remaining_amount：訂單已經沒有餘額可退（PaymentApiService::NOTHING_TO_REFUND）
+ */
+const SPECIFIC_RAW_CODES = ['no_remaining_amount']
+
+/**
  * 錯誤所屬領域
  *
  * 預設對照表的文案以金流 / 發票為主（例：「金流 / 發票憑證錯誤」）；物流 API 的錯誤
@@ -149,7 +156,7 @@ export interface INormalizedErrorResponse {
 /**
  * 將正規化 error_code 解析為友善繁中訊息
  *
- * 解析優先序：對照表命中 → 後端 `message` → 預設泛用訊息。
+ * 解析優先序：後端訊息已夠具體的 raw_code → 對照表命中 → 後端 `message` → 預設泛用訊息。
  * 「ElNotification 由 interceptor 處理」鐵律下，本函式只負責「算出要顯示的字串」，
  * 不觸發任何通知。
  *
@@ -161,6 +168,10 @@ export function resolveErrorMessage(
 	data?: INormalizedErrorResponse | null,
 	domain: TErrorDomain = ERROR_DOMAIN.DEFAULT
 ): string {
+	if (data?.message && SPECIFIC_RAW_CODES.includes(data.raw_code ?? '')) {
+		return data.message
+	}
+
 	const friendly = data?.error_code
 		? DOMAIN_ERROR_CODE_MESSAGE[domain][data.error_code as TErrorCode]
 		: undefined

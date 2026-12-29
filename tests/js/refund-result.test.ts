@@ -25,6 +25,7 @@ test('沒收到回應、主機或 CDN 的錯誤頁：結果不明', () => {
 test('後端明確回覆失敗：不是結果不明', () => {
 	assert.equal(isRefundUncertain('paynow', 502, 'PROVIDER'), false)
 	assert.equal(isRefundUncertain('paynow', 422, 'VALIDATION'), false)
+	assert.equal(isRefundUncertain('paynow', 409, 'CONFLICT'), false)
 	assert.equal(isRefundUncertain('paynow', 403), false)
 	assert.equal(isRefundUncertain('ecpay_aio', 500, 'UNKNOWN'), false)
 })
