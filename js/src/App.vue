@@ -6,6 +6,7 @@ import { useRoute } from 'vue-router'
 import apiClient from '@/api'
 import BreakableTitle from '@/components/BreakableTitle.vue'
 import ProviderStatusSwitch from '@/components/ProviderStatusSwitch.vue'
+import TestModeNotice from '@/components/TestModeNotice.vue'
 import { ROUTER_MAPPER } from '@/router'
 import {
 	findProvider,
@@ -13,6 +14,7 @@ import {
 	type TSettingsListResponse,
 } from '@/utils/provider-status'
 import { resolveStatusProviderId } from '@/utils/settings-route'
+import { followsOtherProvider } from '@/utils/test-mode'
 
 const route = useRoute()
 
@@ -45,7 +47,8 @@ watch(
 		queryClient.removeQueries({
 			type: 'inactive',
 			predicate: ({ queryKey, state }) =>
-				isProviderDetailKey(queryKey) && state.isInvalidated,
+				isProviderDetailKey(queryKey) &&
+				(state.isInvalidated || followsOtherProvider(state.data)),
 		}),
 	{ flush: 'post' }
 )
@@ -79,6 +82,13 @@ watch(
 				/>
 			</div>
 			<router-view />
+			<!-- 顯示在標題下方（flex order）；不可放在 router-view 前面，「← 回《…》」連結靠 :nth-child(2) 定位 -->
+			<TestModeNotice
+				v-if="statusProvider"
+				:id="statusProviderId"
+				:key="`test-mode-${statusProviderId}`"
+				:enabled="statusProvider.enabled === 'yes'"
+			/>
 		</div>
 	</div>
 </template>
@@ -188,6 +198,14 @@ watch(
 	display: flex;
 	align-items: flex-start;
 	gap: 1rem;
+	width: 100%;
+	max-width: 40rem;
+	margin: 0 0 1rem;
+}
+
+/* 測試模式警告（#214）：標題之後、表單之前；寬度與表單一致 */
+.pc-settings-page > .pc-settings-page__test-mode {
+	order: 1;
 	width: 100%;
 	max-width: 40rem;
 	margin: 0 0 1rem;
