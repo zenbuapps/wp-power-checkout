@@ -11,7 +11,8 @@
  *  - 以 MerchantTradeNo 反查訂單（含重試付款留下的歷史編號）；冪等：已入帳（已付款 / 已退款）則 skip，
  *    另一編號的付款成功只加註「疑似重複付款」。
  *  - AES 解密失敗 → 維持 pending，不更新明細，僅 log（仍回 1|OK 避免綠界重送風暴）。
- *  - 回應必須是純文字 `1|OK`，HTTP 200（非 JSON）。
+ *  - 回應是純文字 `1|OK`，HTTP 200（非 JSON）；只有收款結果沒寫進我們的資料庫時回其他內容，
+ *    綠界隔 5~15 分鐘重送，當天重送四次（背景查詢也會補，先到的先處理）。
  *
  * @see .claude/skills/ECPay-API-Skill/guides/02-payment-ecpg.md §步驟 3 處理回應
  */
@@ -28,6 +29,7 @@ use J7\PowerCheckout\Domains\Payment\Ecpg\Shared\Helpers\AesCrypto;
 use J7\PowerCheckout\Domains\Payment\EcpayAIO\Managers\LatePaymentManager;
 use J7\PowerCheckout\Domains\Payment\EcpayAIO\Shared\Helpers\EcpayMetaKeys;
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\OrderStatus;
+use J7\PowerCheckout\Domains\Payment\Shared\Exceptions\OrderNotSavedException;
 use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentWindow;
 use J7\PowerCheckout\Plugin;
 use J7\WpUtils\Classes\ApiBase;
@@ -39,6 +41,9 @@ final class EcpgCallback extends ApiBase {
 
 	/** @var string 純文字成功回應（綠界協定） */
 	private const RESPONSE_OK = '1|OK';
+
+	/** @var string 收款結果沒有寫進我們的資料庫，請綠界重送（綠界只認 1|OK，其他內容都會重送） */
+	private const RESPONSE_RETRY = '0|order not saved';
 
 	/** @var string Namespace power-checkout/ecpay */
 	protected $namespace = 'power-checkout/ecpay';
@@ -67,16 +72,19 @@ final class EcpgCallback extends ApiBase {
 	 * 付款結果通知（ReturnURL，JSON POST）
 	 *
 	 * @param \WP_REST_Request $request 請求
-	 * @return \WP_REST_Response 回應（純文字 1|OK）
+	 * @return \WP_REST_Response 回應（純文字 1|OK；收款結果沒寫進資料庫時不是，綠界才會重送）
 	 */
 	public function post_ecpg_return_callback( \WP_REST_Request $request ): \WP_REST_Response {
 		$params = $request->get_params();
 		try {
 			$this->handle_return( $params );
+		} catch ( OrderNotSavedException $e ) {
+			Plugin::logger( '綠界站內付 2.0 已收款但沒有寫進資料庫，請綠界重送', 'error', [ 'error' => $e->getMessage() ] );
+			return self::text_response( self::RESPONSE_RETRY );
 		} catch ( \Throwable $e ) {
 			Plugin::logger( '綠界站內付 2.0 ReturnURL 處理失敗', 'error', [ 'error' => $e->getMessage() ] );
 		}
-		return self::ok_response();
+		return self::text_response();
 	}
 
 	// endregion
@@ -208,7 +216,7 @@ final class EcpgCallback extends ApiBase {
 	 */
 	private static function note_duplicate_payment( \WC_Order $order, array $decrypted, string $trade_no ): void {
 		if ( self::is_paid_notice( $decrypted ) && ! self::note_paid_twice( $order, $trade_no ) ) {
-			throw new \Exception( "訂單 #{$order->get_id()} 的重複付款備註沒有寫進資料庫" );
+			throw new OrderNotSavedException( "訂單 #{$order->get_id()} 的重複付款備註沒有寫進資料庫" );
 		}
 		PendingPaymentWindow::close( $order, $trade_no );
 	}
@@ -229,7 +237,8 @@ final class EcpgCallback extends ApiBase {
 			return true;
 		}
 
-		$note_id = $order->add_order_note(
+		// 備註已寫入但沒記成已處理（例：其他外掛在寫完備註後出錯）時，重送不再重複留
+		$is_noted = LatePaymentManager::has_note( $order, '疑似重複付款', $trade_no ) || $order->add_order_note(
 			\sprintf(
 				/* translators: 1: 本次通知的 MerchantTradeNo, 2: 訂單已記錄的付款編號 */
 				\__( '⚠️ 疑似重複付款：此訂單已入帳（付款編號 %2$s），又收到 MerchantTradeNo %1$s 的綠界站內付付款成功通知。訂單狀態與付款明細未變更，請至綠界廠商後台核對，必要時人工退款。', 'power_checkout' ),
@@ -237,7 +246,7 @@ final class EcpgCallback extends ApiBase {
 				'' !== $settled ? $settled : '-'
 			)
 		);
-		if ( ! $note_id ) {
+		if ( ! $is_noted ) {
 			return false;
 		}
 		( new EcpayMetaKeys( $order ) )->add_handled_trade_no( $trade_no );
@@ -315,21 +324,22 @@ final class EcpgCallback extends ApiBase {
 	}
 
 	/**
-	 * 純文字 1|OK 回應（HTTP 200，非 JSON）
+	 * 純文字回應（HTTP 200，非 JSON）
 	 *
 	 * 透過 rest_pre_echo_response 過濾把 body 直接輸出為純文字，避免 WP 序列化為 JSON。
 	 *
+	 * @param string $text 回應內容
 	 * @return \WP_REST_Response
 	 */
-	private static function ok_response(): \WP_REST_Response {
-		$response = new \WP_REST_Response( self::RESPONSE_OK, 200 );
+	private static function text_response( string $text = self::RESPONSE_OK ): \WP_REST_Response {
+		$response = new \WP_REST_Response( $text, 200 );
 		$response->header( 'Content-Type', 'text/plain; charset=utf-8' );
 		\add_filter(
 			'rest_pre_echo_response',
-			static function ( $result, $server, $request ) {
+			static function ( $result, $server, $request ) use ( $text ) {
 				$route = $request->get_route();
 				if ( \is_string( $route ) && \str_contains( $route, 'power-checkout/ecpay/ecpg/' ) ) {
-					echo self::RESPONSE_OK; // phpcs:ignore
+					echo $text; // phpcs:ignore
 					return null;
 				}
 				return $result;

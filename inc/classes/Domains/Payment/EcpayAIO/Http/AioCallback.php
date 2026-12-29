@@ -12,6 +12,7 @@ use J7\PowerCheckout\Domains\Payment\EcpayAIO\Services\TokenService;
 use J7\PowerCheckout\Domains\Payment\EcpayAIO\Shared\Enums\RtnCode;
 use J7\PowerCheckout\Domains\Payment\EcpayAIO\Shared\Helpers\CheckMacValueService;
 use J7\PowerCheckout\Domains\Payment\EcpayAIO\Shared\Helpers\EcpayMetaKeys;
+use J7\PowerCheckout\Domains\Payment\Shared\Exceptions\OrderNotSavedException;
 use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentWindow;
 use J7\PowerCheckout\Plugin;
 use J7\WpUtils\Classes\ApiBase;
@@ -26,7 +27,8 @@ use J7\WpUtils\Traits\SingletonTrait;
  * 協定鐵律：
  *  - CheckMacValue 以 hash_equals() timing-safe 驗章；不符仍回 1|OK（避免綠界重送風暴）
  *  - 冪等：以 MerchantTradeNo 為 key，已處理過則 skip
- *  - 回應必須是純文字 `1|OK`，HTTP 200（非 JSON）
+ *  - 回應是純文字 `1|OK`，HTTP 200（非 JSON）；只有收款結果沒寫進我們的資料庫時回其他內容，
+ *    綠界隔 5~15 分鐘重送，當天重送四次
  *
  * @see https://developers.ecpay.com.tw/?p=2878
  */
@@ -35,6 +37,9 @@ final class AioCallback extends ApiBase {
 
 	/** @var string 純文字成功回應（綠界協定） */
 	private const RESPONSE_OK = '1|OK';
+
+	/** @var string 收款結果沒有寫進我們的資料庫，請綠界重送（綠界只認 1|OK，其他內容都會重送） */
+	private const RESPONSE_RETRY = '0|order not saved';
 
 	/** @var string Namespace power-checkout/ecpay */
 	protected $namespace = 'power-checkout/ecpay';
@@ -68,16 +73,19 @@ final class AioCallback extends ApiBase {
 	 * 付款結果通知（ReturnURL）
 	 *
 	 * @param \WP_REST_Request $request 請求
-	 * @return \WP_REST_Response 回應（純文字 1|OK）
+	 * @return \WP_REST_Response 回應（純文字 1|OK；收款結果沒寫進資料庫時不是，綠界才會重送）
 	 */
 	public function post_aio_return_callback( \WP_REST_Request $request ): \WP_REST_Response {
 		$params = $request->get_params();
 		try {
 			$this->handle_return( $params );
+		} catch ( OrderNotSavedException $e ) {
+			Plugin::logger( '綠界 AIO 已收款但沒有寫進資料庫，請綠界重送', 'error', [ 'error' => $e->getMessage() ] );
+			return self::text_response( self::RESPONSE_RETRY );
 		} catch ( \Throwable $e ) {
 			Plugin::logger( '綠界 AIO ReturnURL 處理失敗', 'error', [ 'error' => $e->getMessage() ] );
 		}
-		return self::ok_response();
+		return self::text_response();
 	}
 
 	/**
@@ -93,7 +101,7 @@ final class AioCallback extends ApiBase {
 		} catch ( \Throwable $e ) {
 			Plugin::logger( '綠界 AIO PaymentInfoURL 處理失敗', 'error', [ 'error' => $e->getMessage() ] );
 		}
-		return self::ok_response();
+		return self::text_response();
 	}
 
 	// endregion
@@ -180,6 +188,7 @@ final class AioCallback extends ApiBase {
 	 * @param array<string, mixed> $params   ReturnURL 通知參數（已驗章）
 	 * @param string               $trade_no 通知的 MerchantTradeNo
 	 * @return void
+	 * @throws OrderNotSavedException 備註沒有寫進資料庫
 	 */
 	private static function note_duplicate_payment( \WC_Order $order, array $params, string $trade_no ): void {
 		$rtn_code  = (string) ( $params['RtnCode'] ?? '' );
@@ -189,7 +198,8 @@ final class AioCallback extends ApiBase {
 			return;
 		}
 
-		$note_id = $order->add_order_note(
+		// 備註已寫入但沒記成已處理（例：其他外掛在寫完備註後出錯）時，重送不再重複留
+		$is_noted = LatePaymentManager::has_note( $order, '疑似重複付款', $trade_no ) || $order->add_order_note(
 			WP::array_to_html(
 				$params,
 				[
@@ -202,9 +212,10 @@ final class AioCallback extends ApiBase {
 				]
 			)
 		);
-		if ( $note_id ) {
-			$meta_keys->add_handled_trade_no( $trade_no );
+		if ( ! $is_noted ) {
+			throw new OrderNotSavedException( "訂單 #{$order->get_id()} 的重複付款備註沒有寫進資料庫" );
 		}
+		$meta_keys->add_handled_trade_no( $trade_no );
 	}
 
 	/**
@@ -308,21 +319,22 @@ final class AioCallback extends ApiBase {
 	// endregion
 
 	/**
-	 * 純文字 1|OK 回應（HTTP 200，非 JSON）
+	 * 純文字回應（HTTP 200，非 JSON）
 	 *
 	 * 透過 rest_pre_echo_response 過濾把 body 直接輸出為純文字，避免 WP 序列化為 JSON。
 	 *
+	 * @param string $text 回應內容
 	 * @return \WP_REST_Response
 	 */
-	private static function ok_response(): \WP_REST_Response {
-		$response = new \WP_REST_Response( self::RESPONSE_OK, 200 );
+	private static function text_response( string $text = self::RESPONSE_OK ): \WP_REST_Response {
+		$response = new \WP_REST_Response( $text, 200 );
 		$response->header( 'Content-Type', 'text/plain; charset=utf-8' );
 		\add_filter(
 			'rest_pre_echo_response',
-			static function ( $result, $server, $request ) {
+			static function ( $result, $server, $request ) use ( $text ) {
 				$route = $request->get_route();
 				if ( \is_string( $route ) && \str_contains( $route, 'power-checkout/ecpay/aio/' ) ) {
-					echo self::RESPONSE_OK; // phpcs:ignore
+					echo $text; // phpcs:ignore
 					return null;
 				}
 				return $result;

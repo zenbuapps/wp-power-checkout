@@ -116,8 +116,8 @@ final class EcpayLatePaymentTest extends TestCase {
 		return '26122900' . \substr( $trade_no, -4 );
 	}
 
-	/** 綠界送來付款結果，並確認回覆內容不變（否則綠界會一直重送） */
-	private function notify( string $gateway, string $trade_no = '', string $type = 'Credit_CreditCard', int $rtn_code = 1, int $amount = 1000 ): void {
+	/** 綠界送來付款結果，並確認回覆內容：只有收款結果沒寫進資料庫時才不是 1|OK，否則綠界會一直重送 */
+	private function notify( string $gateway, string $trade_no = '', string $type = 'Credit_CreditCard', int $rtn_code = 1, int $amount = 1000, bool $is_saved = true ): void {
 		$trade_no = '' !== $trade_no ? $trade_no : $this->first;
 		$info     = [
 			'MerchantTradeNo' => $trade_no,
@@ -158,7 +158,7 @@ final class EcpayLatePaymentTest extends TestCase {
 			$response = EcpgCallback::instance()->post_ecpg_return_callback( $request );
 		}
 		$this->assertSame( 200, $response->get_status() );
-		$this->assertSame( '1|OK', $response->get_data() );
+		$this->assertSame( $is_saved ? '1|OK' : '0|order not saved', $response->get_data() );
 	}
 
 	private function set_status( \WC_Order $order, string $status ): void {
@@ -615,7 +615,7 @@ final class EcpayLatePaymentTest extends TestCase {
 		$watched = $this->watch(
 			$order,
 			function () use ( $order, $gateway, $mode, $status ): void {
-				$this->with_failing_save( $mode, 'wc-processing', fn() => $this->notify( $gateway ) );
+				$this->with_failing_save( $mode, 'wc-processing', fn() => $this->notify( $gateway, is_saved: false ) );
 				$this->assertSame( $status, $this->status( $order ) );
 				$this->assertNotContains( $this->first, ( new EcpayMetaKeys( $this->reload( $order ) ) )->get_handled_trade_nos(), '沒入帳就不可記成已處理' );
 				$this->notify( $gateway );
@@ -644,8 +644,8 @@ final class EcpayLatePaymentTest extends TestCase {
 		foreach ( [ 'once', 'always' ] as $mode ) {
 			$order = $this->create_order( $gateway, $hpos );
 			$this->set_status( $order, 'cancelled' );
-			// HPOS 存在訂單資料表，訂單存在 posts 時是一筆 meta
-			$this->with_failing_save( $mode, $this->txn( $this->first ), fn() => $this->notify( $gateway ) );
+			// HPOS 存在訂單資料表，訂單存在 posts 時是一筆 meta；只失敗一次時，同一次通知裡後面的存檔會補上
+			$this->with_failing_save( $mode, $this->txn( $this->first ), fn() => $this->notify( $gateway, is_saved: 'once' === $mode ) );
 			$this->notify( $gateway );
 			$this->notify( $gateway );
 			$fresh = $this->reload( $order );
@@ -665,7 +665,7 @@ final class EcpayLatePaymentTest extends TestCase {
 	public function test_站內付金額不符_保留沒寫進資料庫_重送後補上( bool $hpos ): void {
 		foreach ( [ 'once', 'always', 'exception' ] as $mode ) {
 			$order = $this->create_order( EcpgGateway::ID, $hpos );
-			$this->with_failing_save( $mode, 'wc-on-hold', fn() => $this->notify( EcpgGateway::ID, '', 'Credit_CreditCard', 1, 900 ) );
+			$this->with_failing_save( $mode, 'wc-on-hold', fn() => $this->notify( EcpgGateway::ID, '', 'Credit_CreditCard', 1, 900, false ) );
 			$this->assertSame( 'pending', $this->status( $order ) );
 			$this->notify( EcpgGateway::ID, '', 'Credit_CreditCard', 1, 900 );
 			$this->notify( EcpgGateway::ID, '', 'Credit_CreditCard', 1, 900 );
@@ -687,13 +687,113 @@ final class EcpayLatePaymentTest extends TestCase {
 			}
 			$this->set_status( $order, $status );
 			\add_filter( 'woocommerce_new_order_note_data', $block );
-			$this->notify( $gateway, $this->second );
+			$this->notify( $gateway, $this->second, is_saved: false );
 			\remove_filter( 'woocommerce_new_order_note_data', $block );
 			$this->assertSame( 0, $this->count_notes( $order, '⚠️' ), '前提：備註沒寫進去' );
 			$this->notify( $gateway, $this->second );
 			$this->notify( $gateway, $this->second );
 			$this->assertSame( 1, $this->count_notes( $order, '⚠️' ), $status );
 		}
+	}
+
+	/**
+	 * 入帳前的紀錄沒寫進資料庫：不可繼續入帳，否則付款時間先寫入、狀態沒寫入時，重送會誤認成舊版已入帳
+	 *
+	 * @group error
+	 * @dataProvider provide_gateways
+	 */
+	public function test_開始入帳的紀錄沒寫進資料庫_重送後入帳一次( string $gateway, bool $hpos ): void {
+		$order   = $this->create_order( $gateway, $hpos );
+		$watched = $this->watch(
+			$order,
+			function () use ( $order, $gateway ): void {
+				$this->with_failing_save( 'always', self::HANDLED_META, fn() => $this->notify( $gateway, is_saved: false ) );
+				$this->assertSame( 'pending', $this->status( $order ) );
+				$this->assertSame( [], ( new EcpayMetaKeys( $this->reload( $order ) ) )->get_payment_detail() );
+				$this->notify( $gateway );
+				$this->notify( $gateway );
+			}
+		);
+		$this->assertSame( 'processing', $this->status( $order ) );
+		$this->assert_settled_once( $watched, 'pending' );
+	}
+
+	/**
+	 * 已入帳，其他外掛才在 hook 出錯：不可請綠界重送
+	 *
+	 * @group error
+	 * @dataProvider provide_gateways
+	 */
+	public function test_已入帳後其他外掛出錯_不請綠界重送( string $gateway, bool $hpos ): void {
+		foreach ( [ \Exception::class, \Error::class ] as $class ) {
+			$order = $this->create_order( $gateway, $hpos );
+			$break = static function () use ( $class ): void {
+				throw new $class( '其他外掛出錯' );
+			};
+			\add_action( 'woocommerce_order_status_processing', $break );
+			$this->notify( $gateway );
+			\remove_action( 'woocommerce_order_status_processing', $break );
+			$this->assertSame( 'processing', $this->status( $order ) );
+		}
+	}
+
+	/**
+	 * 其他外掛在寫完重複付款備註後出錯：不請綠界重送，之後重送也只有一則備註
+	 *
+	 * @group error
+	 * @dataProvider provide_gateways
+	 */
+	public function test_重複付款備註寫完後其他外掛出錯_只有一則備註( string $gateway, bool $hpos ): void {
+		$order = $this->create_order( $gateway, $hpos );
+		$this->notify( $gateway );
+		$break = static function (): void {
+			throw new \Exception( '其他外掛出錯' );
+		};
+		\add_action( 'woocommerce_order_note_added', $break );
+		$this->notify( $gateway, $this->second );
+		\remove_action( 'woocommerce_order_note_added', $break );
+		$this->notify( $gateway, $this->second );
+		$this->assertSame( 1, $this->count_notes( $order, '疑似重複付款' ) );
+	}
+
+	/**
+	 * 付款失敗、簽章不對、找不到訂單：資料庫寫不進去也照舊回 1|OK
+	 *
+	 * @group security
+	 * @dataProvider provide_gateways
+	 */
+	public function test_不是確定收到款項的通知_一律不請綠界重送( string $gateway, bool $hpos ): void {
+		$order = $this->create_order( $gateway, $hpos );
+		$this->with_failing_save( 'always', 'UPDATE', fn() => $this->notify( $gateway, '', 'Credit_CreditCard', 10100058 ) );
+		$this->notify( $gateway, 'ECNOTFOUND1' );
+
+		$id = ProviderUtils::get_option_name( $gateway );
+		\update_option( $id, [ 'hashKey' => \str_repeat( 'a', 16 ) ] + (array) \get_option( $id ) );
+		EcpgSettingsDTO::reset();
+		$this->notify( $gateway );
+		$this->assertSame( 'pending', $this->status( $order ) );
+	}
+
+	/**
+	 * 綠界實際收到的內容是純文字，不是 JSON
+	 *
+	 * @group happy
+	 * @dataProvider provide_gateways
+	 */
+	public function test_實際輸出是純文字( string $gateway, bool $hpos ): void {
+		$output = function ( bool $is_saved ) use ( $gateway ): string {
+			\remove_all_filters( 'rest_pre_echo_response' );
+			$this->notify( $gateway, is_saved: $is_saved );
+			$request = new \WP_REST_Request( 'POST', '/power-checkout/ecpay/' . ( AioRedirectGateway::ID === $gateway ? 'aio' : 'ecpg' ) . '/return' );
+			\ob_start();
+			$result = \apply_filters( 'rest_pre_echo_response', 'x', \rest_get_server(), $request );
+			$this->assertNull( $result );
+			return (string) \ob_get_clean();
+		};
+		$this->create_order( $gateway, $hpos );
+		$this->with_failing_save( 'once', 'wc-processing', fn() => $this->assertSame( '0|order not saved', $output( false ) ) );
+		$this->assertSame( '1|OK', $output( true ) );
+		\remove_all_filters( 'rest_pre_echo_response' );
 	}
 
 	// ========== 付款失敗通知重複送來 ==========
@@ -796,7 +896,7 @@ final class EcpayLatePaymentTest extends TestCase {
 			$watched = $this->watch(
 				$order,
 				function () use ( $order, $gateway, $mode ): void {
-					$this->with_failing_save( $mode, 'wc-processing', fn() => $this->notify( $gateway ) );
+					$this->with_failing_save( $mode, 'wc-processing', fn() => $this->notify( $gateway, is_saved: false ) );
 					$this->assertSame( 'cancelled', $this->status( $order ) );
 					$this->notify( $gateway );
 				}
