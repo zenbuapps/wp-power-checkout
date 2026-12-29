@@ -9,7 +9,7 @@
  *   2. 載入 PayNow SDK：https://js.paynow.com.tw/sdk/v2/index.js（env sandbox/production 切換，禁本機託管）
  *   3. PayNow.createPayment({ publicKey, secret, env }) → mount('#paynow-container')（顯示收單 iframe）
  *   4. 顧客填卡 → 點「確認付款」→ PayNow.checkout()
- *        - response.error → 顯示錯誤，不導頁（顧客可重填卡片）
+ *        - response.error → 顯示中文說明，不導頁（顧客可重填卡片）；原文回報給後端留在訂單備註
  *        - 成功 → 導向 order-received URL（**結果一律以後端 Webhook NotifyURL 為準**）
  *
  * 按下付款時會通知後端「已送出」（不等回應），後端沒收到付款通知時才知道要主動查詢。
@@ -35,8 +35,12 @@ import {
 	IPaynowCheckoutResponse,
 	IPaynowData,
 } from '@/external/PaynowPayment/types'
-import { isPaynowRejected } from '@/utils/embedded-payment'
+import { isPaynowRejected, type PaynowError } from '@/utils/embedded-payment'
 import { PAYNOW_DATA, SITE_URL } from '@/utils/env'
+import { getPaynowErrorMessage, getPaynowErrorRaw } from '@/utils/paynow-error'
+
+/** 付款失敗說明停留多久（含下一步，要有時間看完） */
+const ERROR_DURATION_MS = 10000
 
 /** 觸發付款的按鈕 id（本模組建立，附在容器下方） */
 const SUBMIT_BUTTON_ID = 'pc-paynow-submit'
@@ -58,24 +62,6 @@ const buildOrderReceivedUrl = (data: IPaynowData): string => {
 	return `${base}/checkout/order-received/${data.order_id}/?key=${data.order_key}`
 }
 
-/**
- * 解析 checkout 回應的錯誤訊息（error 可能為 string 或 { message }）
- *
- * @param error checkout response.error
- * @return 錯誤訊息字串（無錯誤回空字串）
- */
-const resolveCheckoutError = (
-	error: IPaynowCheckoutResponse['error']
-): string => {
-	if (!error) {
-		return ''
-	}
-	if (typeof error === 'string') {
-		return error
-	}
-	return error.message || '付款失敗，請確認卡片資訊後再試'
-}
-
 /** 前一次通知；依序送出，避免「失敗」比「已送出」先到 */
 let lastReport: Promise<unknown> = Promise.resolve()
 
@@ -84,10 +70,10 @@ let lastReport: Promise<unknown> = Promise.resolve()
  *
  * 不等待回應，也不影響付款：通知失敗時仍以付款通知為準。keepalive 讓換頁（3D 驗證）後仍會送達。
  *
- * @param data       PayNow order-received 資料
- * @param isRejected 是否為明確失敗
+ * @param data      PayNow order-received 資料
+ * @param rejection 明確失敗的錯誤；省略 = 剛送出
  */
-const reportSubmitted = (data: IPaynowData, isRejected: boolean): void => {
+const reportSubmitted = (data: IPaynowData, rejection?: PaynowError): void => {
 	const url = data.submitted_url
 	if (!url) {
 		return
@@ -99,13 +85,14 @@ const reportSubmitted = (data: IPaynowData, isRejected: boolean): void => {
 			body: new URLSearchParams({
 				order_id: data.order_id,
 				order_key: data.order_key,
-				rejected: isRejected ? 'yes' : 'no',
+				rejected: rejection ? 'yes' : 'no',
+				reason: rejection ? getPaynowErrorRaw(rejection) : '',
 			}),
 		}).catch(() => undefined)
 
 	// 「已送出」立即送，不等前一次；頁面可能馬上就離開
 	// 後端收到較晚的「已送出」時會重新開始等，不會被前一次的「失敗」蓋掉
-	lastReport = isRejected ? lastReport.then(send) : send()
+	lastReport = rejection ? lastReport.then(send) : send()
 }
 
 /**
@@ -152,22 +139,27 @@ const startPaynow = async (data: IPaynowData): Promise<void> => {
 	// 渲染成功後才提供「確認付款」按鈕
 	panel.showSubmit(SUBMIT_BUTTON_ID, () => {
 		panel.setLoading(true)
-		reportSubmitted(data, false)
+		reportSubmitted(data)
 
 		// ⚠️ 減一支：checkout() 直接與 PayNow 完成授權 + 3DS，無 POST create-payment 中間步驟
 		window
 			.PayNow!.checkout()
 			.then((response: IPaynowCheckoutResponse) => {
-				const errMessage = resolveCheckoutError(response?.error)
-				if (errMessage && !isPaynowRejected(response.error)) {
+				const error = response?.error
+				if (error && !isPaynowRejected(error)) {
 					// 網路中斷、5xx：PayNow 可能已收到付款，不可說成失敗
-					console.error('PayNow.checkout 沒有明確結果', response.error)
+					console.error('PayNow.checkout 沒有明確結果', error)
 					panel.showUnconfirmed(data.panel.unconfirmed, true)
 					return
 				}
-				if (errMessage) {
-					reportSubmitted(data, true)
-					ElMessage.error(errMessage)
+				if (error) {
+					reportSubmitted(data, error)
+					ElMessage({
+						type: 'error',
+						message: getPaynowErrorMessage(error),
+						duration: ERROR_DURATION_MS,
+						showClose: true,
+					})
 					panel.setLoading(false)
 					return
 				}

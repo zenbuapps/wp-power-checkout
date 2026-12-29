@@ -13,6 +13,7 @@
  *
  * 7 個 meta key（對齊 CLAUDE.md §Order Meta Keys）：
  *  - _pc_paynow_trade_no          交易單號 paymentNo（冪等鍵，PCN{order_id}）
+ *  - _pc_paynow_trade_no_history  送給 PayNow 過的所有 paymentNo（多筆；連線前就寫入）
  *  - _pc_paynow_payment_intent_id PaymentIntentId（pp_xxx，⚠️ Webhook 反查主鍵）
  *  - _pc_paynow_payment_intent_history 被取代的 PaymentIntentId（多筆；舊的繳費代碼仍可能付款，Webhook 要認得）
  *  - _pc_paynow_secret            PaymentIntent secret（pp_xxx_st_xxx，供前端 SDK）
@@ -33,6 +34,9 @@ final class PaynowMetaKeys {
 
 	/** @var string 交易單號 paymentNo（冪等鍵，PCN{order_id}） */
 	public const TRADE_NO = '_pc_paynow_trade_no';
+
+	/** @var string 送給 PayNow 過的所有 paymentNo（多筆 meta） */
+	public const TRADE_NO_HISTORY = '_pc_paynow_trade_no_history';
 
 	/** @var string PaymentIntentId（pp_xxx，⚠️ Webhook 反查主鍵） */
 	public const PAYMENT_INTENT_ID = '_pc_paynow_payment_intent_id';
@@ -82,6 +86,43 @@ final class PaynowMetaKeys {
 		$this->order->save_meta_data();
 	}
 
+	/**
+	 * 記下送給 PayNow 的 paymentNo（連線前呼叫：逾時也可能已經建立）
+	 *
+	 * @param string $value 交易單號
+	 * @return void
+	 */
+	public function remember_trade_no( string $value ): void {
+		if ( \in_array( $value, $this->get_multiple( self::TRADE_NO_HISTORY ), true ) ) {
+			return;
+		}
+		$this->order->add_meta_data( self::TRADE_NO_HISTORY, $value );
+		$this->order->save_meta_data();
+	}
+
+	/**
+	 * 這個 paymentNo 是否由這張訂單送出過
+	 *
+	 * @param string $value 交易單號
+	 * @return bool
+	 */
+	public function has_trade_no( string $value ): bool {
+		return \in_array( $value, [ $this->get_trade_no(), ...$this->get_multiple( self::TRADE_NO_HISTORY ) ], true );
+	}
+
+	/**
+	 * @param string $key Meta key（多筆）
+	 * @return array<int, string>
+	 */
+	private function get_multiple( string $key ): array {
+		$values = [];
+		foreach ( (array) $this->order->get_meta( $key, false ) as $meta ) {
+			$value    = $meta instanceof \WC_Meta_Data ? ( $meta->get_data()['value'] ?? '' ) : '';
+			$values[] = \is_scalar( $value ) ? (string) $value : '';
+		}
+		return $values;
+	}
+
 	/** @return string 取得 PaymentIntentId（未設定回空字串） */
 	public function get_payment_intent_id(): string {
 		return (string) ( $this->order->get_meta( self::PAYMENT_INTENT_ID ) ?: '' );
@@ -113,6 +154,17 @@ final class PaynowMetaKeys {
 			$this->order->add_meta_data( self::PAYMENT_INTENT_HISTORY, $current );
 		}
 		$this->update_payment_intent_id( $value );
+	}
+
+	/**
+	 * 確認屬於這張訂單、但沒有記錄到的付款意圖：補進歷史，付款通知才能對回訂單
+	 *
+	 * @param string $value PaymentIntentId（pp_xxx）
+	 * @return void
+	 */
+	public function add_payment_intent_history( string $value ): void {
+		$this->order->add_meta_data( self::PAYMENT_INTENT_HISTORY, $value );
+		$this->order->save_meta_data();
 	}
 
 	/** @return string 取得 PaymentIntent secret（未設定回空字串） */

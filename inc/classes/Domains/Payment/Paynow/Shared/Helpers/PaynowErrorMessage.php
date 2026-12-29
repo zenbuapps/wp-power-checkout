@@ -75,6 +75,16 @@ final class PaynowErrorMessage {
 	}
 
 	/**
+	 * PayNow 是否表示付款編號已經用過（沙盒實測：HTTP 400「PaymentNo already exists.」）
+	 *
+	 * @param string $message 訊息
+	 * @return bool
+	 */
+	public static function is_duplicate_no( string $message ): bool {
+		return 1 === \preg_match( '/\bpayment\s?no\s+already\s+exists\b/i', $message );
+	}
+
+	/**
 	 * 從回應取出原因；沒有提供時回空字串
 	 *
 	 * @param array<mixed> $data    PayNow 回應（外層或 result）

@@ -220,9 +220,18 @@ abstract class AbstractPaymentGateway extends \WC_Payment_Gateway implements IPa
 		} catch (\Throwable $e) {
 			$this->logger( "❌ {$this->title} 處理結帳時發生錯誤<br>{$e->getMessage()}", 'error', [], 5 );
 			// 避免將錯誤資訊 print 到前端
-			\wc_add_notice( "處理結帳時發生錯誤，請查閱 {$this->title} 的 log 紀錄了解詳情", 'error' );
+			\wc_add_notice( $this->get_checkout_error_message(), 'error' );
 			return ProcessResult::FAILED->to_array();
 		}
+	}
+
+	/**
+	 * 結帳失敗時給顧客看的說明（不可含內部錯誤）；各金流可覆寫
+	 *
+	 * @return string
+	 */
+	protected function get_checkout_error_message(): string {
+		return "處理結帳時發生錯誤，請查閱 {$this->title} 的 log 紀錄了解詳情";
 	}
 
 	/**

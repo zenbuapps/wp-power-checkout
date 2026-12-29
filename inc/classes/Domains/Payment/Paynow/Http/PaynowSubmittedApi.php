@@ -43,7 +43,7 @@ final class PaynowSubmittedApi extends ApiBase {
 	}
 
 	/**
-	 * { order_id, order_key, rejected }；rejected=yes 表示元件回報明確失敗，由後端向 PayNow 確認
+	 * { order_id, order_key, rejected, reason }；rejected=yes 表示元件回報明確失敗，由後端向 PayNow 確認；reason 為元件的原始訊息，只留給商家看
 	 *
 	 * 成功時回傳 data.confirming：這筆付款是否仍在確認中（不是付款結果）
 	 *
@@ -63,6 +63,10 @@ final class PaynowSubmittedApi extends ApiBase {
 
 		try {
 			if ( 'yes' === $request->get_param( 'rejected' ) ) {
+				$reason = $request->get_param( 'reason' );
+				if ( \is_string( $reason ) ) {
+					PendingManager::note_reason( $order, $reason );
+				}
 				PendingManager::check_rejected( $order );
 			} else {
 				PendingManager::submit( $order );

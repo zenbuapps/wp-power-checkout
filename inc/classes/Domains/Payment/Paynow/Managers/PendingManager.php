@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace J7\PowerCheckout\Domains\Payment\Paynow\Managers;
 
+use J7\PowerCheckout\Domains\Payment\Paynow\DTOs\PaynowSettingsDTO;
 use J7\PowerCheckout\Domains\Payment\Paynow\Http\PaynowCallback;
 use J7\PowerCheckout\Domains\Payment\Paynow\Services\PaynowGateway;
 use J7\PowerCheckout\Domains\Payment\Paynow\Shared\Enums\PaynowIntentStatus;
+use J7\PowerCheckout\Domains\Payment\Paynow\Shared\Helpers\PaynowErrorMessage;
 use J7\PowerCheckout\Domains\Payment\Paynow\Shared\Helpers\PaynowMetaKeys;
 use J7\PowerCheckout\Domains\Payment\Shared\Helpers\OrderLock;
 use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentReconcileJob;
@@ -30,6 +32,9 @@ final class PendingManager {
 
 	/** @var string 元件回報失敗後的查詢間隔（transient 前綴，後接訂單 ID） */
 	private const REJECTED_THROTTLE_PREFIX = 'pc_paynow_rejected_check_';
+
+	/** @var int 每張訂單最多留幾則元件回報的失敗原文 */
+	private const MAX_REASONS = 5;
 
 	/** @var int 同一張訂單的元件回報失敗，多久才向 PayNow 查一次（秒） */
 	private const REJECTED_THROTTLE_SEC = 10;
@@ -88,6 +93,40 @@ final class PendingManager {
 	}
 
 	/**
+	 * 把付款元件回報的失敗原文留在訂單備註，商家才查得到原因；客人只看到中文說明
+	 *
+	 * 內容來自顧客的瀏覽器，不能當成付款結果。相同內容只留一次，每張訂單最多 MAX_REASONS 則，之後只寫進 log。
+	 *
+	 * @param \WC_Order $order  訂單
+	 * @param string    $reason 原文
+	 * @return void
+	 */
+	public static function note_reason( \WC_Order $order, string $reason ): void {
+		$reason = PaynowErrorMessage::sanitize( \mb_substr( $reason, 0, 1000 ), PaynowSettingsDTO::instance()->private_key );
+		if ( '' === $reason ) {
+			return;
+		}
+		$prefix = \__( '顧客的瀏覽器回報 PayNow 沒有完成付款', 'power_checkout' );
+		OrderLock::run(
+			$order,
+			OrderLock::PAYMENT,
+			static function () use ( $order, $reason, $prefix ): void {
+				$notes = \array_filter(
+					\array_map( static fn( $note ): string => (string) $note->content, \wc_get_order_notes( [ 'order_id' => $order->get_id() ] ) ),
+					static fn( string $content ): bool => \str_starts_with( $content, $prefix )
+				);
+				/* translators: 1: 「顧客的瀏覽器回報 PayNow 沒有完成付款」 2: PayNow 原始訊息 */
+				$text = \sprintf( \__( '%1$s，原始訊息：%2$s', 'power_checkout' ), $prefix, $reason );
+				if ( \count( $notes ) >= self::MAX_REASONS ) {
+					Plugin::logger( "#{$order->get_id()} {$text}", 'info' );
+				} elseif ( ! \in_array( $text, $notes, true ) ) {
+					$order->add_order_note( $text );
+				}
+			}
+		);
+	}
+
+	/**
 	 * 完成頁查到還沒付款：付款失敗會變回這個狀態，不用再等
 	 *
 	 * @param \WC_Order $order     訂單
@@ -131,13 +170,11 @@ final class PendingManager {
 	private static function check( \WC_Order $order, string $intent_id ): bool {
 		$since  = PendingPaymentWindow::get_since( $order, $intent_id );
 		$intent = PaynowGateway::retrieve_intent( $intent_id );
-		if ( ( $intent['id'] ?? '' ) !== $intent_id ) {
-			throw new \Exception( '查詢結果不是這筆付款' );
-		}
+		self::assert_same_payment( $intent_id, $intent );
 
 		$status = PaynowIntentStatus::tryFrom( \is_string( $intent['status'] ?? null ) ? $intent['status'] : '' );
 		if ( PaynowIntentStatus::Success === $status ) {
-			OrderLock::run( $order, OrderLock::PAYMENT, static fn() => self::settle( $order, $intent_id, $intent ) );
+			self::settle_paid( $order, $intent_id, $intent );
 			return true;
 		}
 
@@ -151,6 +188,36 @@ final class PendingManager {
 			return true;
 		}
 		return false;
+	}
+
+	/**
+	 * 查到已付款：核對後入帳（背景查詢、完成頁共用）；同時收到付款通知時只會入帳一次
+	 *
+	 * @param \WC_Order            $order     訂單
+	 * @param string               $intent_id 付款意圖 ID
+	 * @param array<string, mixed> $intent    付款意圖查詢結果
+	 * @return void
+	 * @throws \Exception 不是這筆付款的結果，或等不到訂單鎖
+	 */
+	public static function settle_paid( \WC_Order $order, string $intent_id, array $intent ): void {
+		self::assert_same_payment( $intent_id, $intent );
+		self::open( $order );
+		OrderLock::run( $order, OrderLock::PAYMENT, static fn() => self::settle( $order, $intent_id, $intent ) );
+	}
+
+	/**
+	 * @param string               $intent_id 付款意圖 ID
+	 * @param array<string, mixed> $intent    付款意圖查詢結果
+	 * @return void
+	 * @throws \Exception 查詢結果的付款編號或幣別不符
+	 */
+	private static function assert_same_payment( string $intent_id, array $intent ): void {
+		if ( ( $intent['id'] ?? '' ) !== $intent_id ) {
+			throw new \Exception( '查詢結果不是這筆付款' );
+		}
+		if ( 'TWD' !== ( $intent['currency'] ?? 'TWD' ) ) {
+			throw new \Exception( '查詢結果的幣別不是新台幣' );
+		}
 	}
 
 	/**

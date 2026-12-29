@@ -36,6 +36,7 @@ namespace J7\PowerCheckout\Domains\Payment\Paynow\Http;
 use J7\PowerCheckout\Domains\Payment\Paynow\DTOs\PaynowSettingsDTO;
 use J7\PowerCheckout\Domains\Payment\Paynow\Managers\StatusManager;
 use J7\PowerCheckout\Domains\Payment\Paynow\Shared\Helpers\PaynowMetaKeys;
+use J7\PowerCheckout\Domains\Payment\Paynow\Shared\Helpers\PaynowTradeNo;
 use J7\PowerCheckout\Domains\Payment\Paynow\Shared\Helpers\WebhookVerifier;
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\OrderStatus;
 use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentWindow;
@@ -157,7 +158,8 @@ final class PaynowCallback extends ApiBase {
 		}
 
 		// 6. 以 PaymentIntentId 反查訂單
-		$order = PaynowMetaKeys::get_order_by_payment_intent_id( $payment_intent_id );
+		/** @var array<string, mixed> $payload */
+		$order = PaynowMetaKeys::get_order_by_payment_intent_id( $payment_intent_id ) ?? self::find_order_by_payment_no( $payload, $payment_intent_id );
 		if ( ! $order instanceof \WC_Order ) {
 			Plugin::logger(
 				'PayNow Webhook 查無訂單',
@@ -167,8 +169,48 @@ final class PaynowCallback extends ApiBase {
 			return;
 		}
 
-		/** @var array<string, mixed> $payload */
 		PendingPaymentWindow::settle( $order, static fn() => self::apply( $order, $payload, $payment_intent_id ) );
+	}
+
+	/**
+	 * 訂單沒有記錄到的付款意圖收到款項：用付款編號確認是不是這張訂單的
+	 *
+	 * 只有訂單 ID 的編號（PCN100），別的網站或重裝前的舊訂單也可能用過，不能當作依據；帶時間的編號由這張訂單產生並先記錄，
+	 * 金額也相符才認定是同一張。不能確定的只留備註請商家確認，不入帳。
+	 *
+	 * @param array<string, mixed> $payload           驗簽後的通知內容
+	 * @param string               $payment_intent_id 付款意圖 ID
+	 * @return \WC_Order|null 不能確定時為 null
+	 */
+	private static function find_order_by_payment_no( array $payload, string $payment_intent_id ): ?\WC_Order {
+		$trade_no = \is_string( $payload['PaymentNo'] ?? null ) ? $payload['PaymentNo'] : '';
+		$order_id = PaynowTradeNo::parse( $trade_no );
+		$order    = null !== $order_id && 'Success' === ( $payload['Status'] ?? '' ) ? \wc_get_order( $order_id ) : false;
+		if ( ! $order instanceof \WC_Order || ! ( new PaynowMetaKeys( $order ) )->has_trade_no( $trade_no ) ) {
+			return null;
+		}
+
+		$amount = \is_scalar( $payload['Amount'] ?? null ) ? (string) $payload['Amount'] : '';
+		if ( PaynowTradeNo::is_unique( $trade_no ) && (string) (int) \ceil( (float) $order->get_total() ) === $amount ) {
+			( new PaynowMetaKeys( $order ) )->add_payment_intent_history( $payment_intent_id );
+			return $order;
+		}
+
+		foreach ( \wc_get_order_notes( [ 'order_id' => $order->get_id() ] ) as $note ) {
+			if ( \str_contains( (string) $note->content, "{$payment_intent_id}）" ) ) {
+				return null;
+			}
+		}
+		$order->add_order_note(
+			\sprintf(
+				/* translators: 1: 金額 2: 付款編號 3: 付款意圖編號 */
+				\__( '⚠️ PayNow 通知收到一筆 %1$s 元的付款，付款編號和這張訂單相同（%2$s），但不能確定是這張訂單的付款，所以沒有入帳。請到 PayNow 後台確認（%3$s）。', 'power_checkout' ),
+				'' !== $amount ? $amount : \__( '（未提供）', 'power_checkout' ),
+				$trade_no,
+				$payment_intent_id
+			)
+		);
+		return null;
 	}
 
 	/**

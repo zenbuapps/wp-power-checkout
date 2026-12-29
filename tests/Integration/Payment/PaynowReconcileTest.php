@@ -491,4 +491,209 @@ final class PaynowReconcileTest extends TestCase {
 		$this->assertSame( 'yes', $this->page( $order )['awaiting_confirmation'] );
 		$this->assert_next_job( $order, 600 );
 	}
+
+	/** 完成頁經由 WooCommerce 的 wp hook 執行（會驗證訂單 key） */
+	private function visit( \WC_Order $order, ?string $key = null ): void {
+		global $wp;
+		$fresh = $this->reload( $order );
+		( new PaynowMetaKeys( $fresh ) )->update_secret( 'pp_pending_001_st_x' );
+		$wp->query_vars['order-received'] = (string) $order->get_id();
+		$_GET['key']                      = $key ?? $order->get_order_key();
+		\wp_deregister_script( \J7\PowerCheckout\Domains\Settings\Services\SettingTabService::$handle );
+		try {
+			( new PaynowGateway() )->before_page_render();
+		} finally {
+			unset( $wp->query_vars['order-received'], $_GET['key'] );
+		}
+	}
+
+	/**
+	 * @group happy
+	 * @dataProvider provide_storage
+	 */
+	public function test_完成頁_查到已付款就入帳一次( bool $hpos ): void {
+		$order   = $this->create_submitted_order( $hpos );
+		$product = \current( $order->get_items() )->get_product();
+		$product->set_manage_stock( true );
+		$product->set_stock_quantity( 10 );
+		$product->save();
+		$mails = [];
+		\WC_Emails::init_transactional_emails();
+		\WC()->mailer()->init();
+		$catch = static function ( mixed $pre, array $mail ) use ( &$mails ): bool {
+			$mails[] = \wp_json_encode( $mail['to'] ) . $mail['subject'];
+			return true;
+		};
+		\add_filter( 'pre_wp_mail', $catch, 10, 2 );
+		$this->set_paid();
+		$this->assertSame( [], $this->page( $order ), '已付款就不再顯示付款區' );
+		$this->visit( $order );
+		$this->notify();
+		$this->reconcile( $order );
+		\remove_filter( 'pre_wp_mail', $catch );
+
+		$fresh = $this->reload( $order );
+		$this->assert_stored( $fresh, $hpos );
+		$this->assertSame( 'processing', $fresh->get_status() );
+		$this->assertSame( 'TX1', $fresh->get_transaction_id() );
+		$this->assertSame( 1, $this->count_notes( $order, 'PayNow 付款成功通知' ) );
+		$this->assertSame( 0, $this->count_notes( $order, '⚠️' ) );
+		$this->assertSame( 9, (int) \wc_get_product( $product->get_id() )->get_stock_quantity() );
+		$this->assertNotSame( [], $mails );
+		$this->assertSame( \array_unique( $mails ), $mails, '信件不可重複寄' );
+	}
+
+	/** @group security */
+	public function test_完成頁_查詢期間通知先入帳_只入帳一次(): void {
+		$order       = $this->create_submitted_order();
+		$is_notified = false;
+		$this->set_paid();
+		\add_filter(
+			'paynow_mock_retrieve_payment_intent_response',
+			function ( $response ) use ( &$is_notified ) {
+				if ( ! $is_notified ) {
+					$is_notified = true;
+					$this->notify();
+				}
+				return $response;
+			},
+			20
+		);
+		$this->visit( $order );
+		$this->assertTrue( $is_notified );
+		$this->assertSame( 'processing', $this->reload( $order )->get_status() );
+		$this->assertSame( 1, $this->count_notes( $order, 'PayNow 付款成功通知' ) );
+		$this->assertSame( 0, $this->count_notes( $order, '⚠️' ) );
+	}
+
+	/** @group security */
+	public function test_完成頁_查詢期間訂單被取消_只留備註(): void {
+		$order = $this->create_submitted_order();
+		$this->set_paid();
+		\add_filter(
+			'paynow_mock_retrieve_payment_intent_response',
+			function ( $response ) use ( $order ) {
+				$this->set_status( $order, 'cancelled' );
+				return $response;
+			},
+			20
+		);
+		$this->visit( $order );
+		$this->visit( $order );
+		$this->assertSame( 'cancelled', $this->reload( $order )->get_status() );
+		$this->assertSame( 1, $this->count_notes( $order, '訂單已取消但收到付款' ) );
+	}
+
+	/**
+	 * @group security
+	 * @dataProvider provide_wrong_intent
+	 * @param array<string, mixed> $extra 查詢結果
+	 */
+	public function test_完成頁_查到的內容對不上_不入帳( array $extra, string $status ): void {
+		$order = $this->create_submitted_order();
+		$this->set_paid( $extra );
+		$page = $this->page( $order );
+		$this->visit( $order );
+		$fresh = $this->reload( $order );
+		$this->assertSame( $status, $fresh->get_status() );
+		$this->assertNull( $fresh->get_date_paid() );
+		if ( 'pending' === $status ) {
+			$this->assertSame( 'yes', $page['awaiting_confirmation'], '不可讓顧客再付一次' );
+		} else {
+			$this->assertSame( 1, $this->count_notes( $order, '金額不符' ) );
+		}
+	}
+
+	/** @return array<string, array{array<string, mixed>, string}> */
+	public static function provide_wrong_intent(): array {
+		return [
+			'別筆付款' => [ [ 'id' => 'pp_other' ], 'pending' ],
+			'幣別不同' => [ [ 'currency' => 'USD' ], 'pending' ],
+			'金額不同' => [ [ 'amount' => 900 ], 'on-hold' ],
+		];
+	}
+
+	/** @group security */
+	public function test_完成頁_沒有正確訂單金鑰_不查詢也不入帳(): void {
+		$order = $this->create_submitted_order();
+		$this->set_paid();
+		$count = $this->query_count;
+		$this->visit( $order, 'wc_order_wrong' );
+		$this->visit( $order, '' );
+		$this->assertSame( $count, $this->query_count );
+		$this->assertSame( 'pending', $this->reload( $order )->get_status() );
+	}
+
+	/** @group security */
+	public function test_完成頁_沒登入或沒驗證Email_不入帳_交給背景查詢(): void {
+		\WC()->session?->set( 'customer', [] ); // 前面的測試可能留下同一個 Email
+		$user  = self::factory()->user->create( [ 'role' => 'customer' ] );
+		$order = $this->create_submitted_order();
+		$this->set_paid();
+		$fresh = $this->reload( $order );
+		$fresh->set_customer_id( $user );
+		$fresh->save();
+		$this->visit( $order );
+		$this->assertSame( 'pending', $this->reload( $order )->get_status(), '會員訂單沒登入' );
+
+		$fresh = $this->reload( $order );
+		$fresh->set_customer_id( 0 );
+		$fresh->set_date_created( \time() - \HOUR_IN_SECONDS );
+		$fresh->save();
+		$this->visit( $order );
+		$this->assertSame( 'pending', $this->reload( $order )->get_status(), '訪客訂單需要驗證 Email' );
+		$this->reconcile( $order );
+		$this->assertSame( 'processing', $this->reload( $order )->get_status() );
+	}
+
+	/** @group happy */
+	public function test_完成頁_已取號後查到繳費就入帳_還沒繳費照常顯示代碼(): void {
+		$order = $this->create_order( null );
+		$code  = [
+			'atmInfo' => [
+				'bankCode'         => '009',
+				'virtualAccountNo' => '12345678901234',
+				'expiredAt'        => \gmdate( \DATE_ATOM, \time() + 3 * \DAY_IN_SECONDS ),
+			],
+		];
+		( new PaynowMetaKeys( $order ) )->update_payment_info( $code );
+		foreach ( [ null, 'pending_review', 'draft' ] as $status ) {
+			$this->set_intent( $status, [ 'meta' => $code ] );
+			$this->assertSame( [], $this->page( $order ) );
+			$this->assertSame( 'pending', $this->reload( $order )->get_status() );
+			$this->assertSame( [], $this->get_jobs( $order ), '等待繳費不算結果未定' );
+		}
+		$this->set_paid();
+		$this->visit( $order );
+		$this->assertSame( 'processing', $this->reload( $order )->get_status() );
+	}
+
+	/** @group error */
+	public function test_元件回報的原始訊息_遮罩後留在備註_有次數上限(): void {
+		$order  = $this->create_submitted_order();
+		$report = function ( string $reason ) use ( $order ): void {
+			$request = new \WP_REST_Request( 'POST', '/power-checkout/paynow/submitted' );
+			$request->set_body_params(
+				[
+					'order_id'  => (string) $order->get_id(),
+					'order_key' => $order->get_order_key(),
+					'rejected'  => 'yes',
+					'reason'    => $reason,
+				]
+			);
+			$this->assertSame( 200, \rest_ensure_response( \rest_do_request( $request ) )->get_status() );
+		};
+		$raw    = '發送銀行資訊失敗：A5012，卡號 4000-2211-1111-1111 <script>x</script> ' . self::PRIVATE_KEY;
+		$report( $raw );
+		$report( $raw );
+		$this->assertSame( 1, $this->count_notes( $order, 'A5012' ), '相同訊息只留一次' );
+		$this->assertSame( 1, $this->count_notes( $order, '顧客的瀏覽器回報' ) );
+		$this->assertSame( 0, $this->count_notes( $order, '4000-2211' ) + $this->count_notes( $order, self::PRIVATE_KEY ) + $this->count_notes( $order, '<script' ) );
+		for ( $i = 0; $i < 10; $i++ ) {
+			$report( "Bank error E{$i}" );
+		}
+		$this->assertSame( 5, $this->count_notes( $order, '顧客的瀏覽器回報' ), '不可被灌爆' );
+		$report( '' );
+		$this->assertSame( 5, $this->count_notes( $order, '顧客的瀏覽器回報' ) );
+	}
 }
