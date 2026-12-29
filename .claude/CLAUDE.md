@@ -534,7 +534,7 @@ Each step writes an order note with the sent amount; the query-result note is wr
 - Deadline = `PaymentInfoDTO::get_expire_timestamp()`: always Asia/Taipei (never the site timezone), date-only = 23:59:59, unknown format → `null` (never guess). **Not scheduled**: SHOPLINE virtual account (`dueDate` format not documented). Scheduling happens only when the code is written, so codes already stored before an upgrade get no reminder
 - `run()` re-reads the order: `needs_payment()`, current payment method still has a code, not expired, due (executed early → rescheduled); at most one mail per code — `_pc_payment_reminder_sent` is written **before** sending; disabled email → nothing sent, not marked
 - Default on/off: option `power_checkout_payment_reminder_default_enabled` resolved once on `init` p1 (must stay earlier than `TwoColumnLayoutService` p5, whose flag is one of the existing-site traces): existing site → `no`, new install → `yes`; missing → off. Admin-saved value always wins
-- Order link: member → My Account view-order; guest → order-received with key (WC empties the cart on order-received, so members are not sent there)
+- Order link: member → My Account view-order (`PaymentInfoView::render_view_order()` on `woocommerce_view_order` p8 lists the same「繳費資訊」there while the order needs payment, issue #206); guest → order-received with key (WC empties the cart on order-received, so members are not sent there)
 
 ## Unexpired ATM / CVS Codes vs WooCommerce "Hold stock"
 

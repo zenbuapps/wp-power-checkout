@@ -441,14 +441,25 @@ final class TcatPayGateway extends AbstractPaymentGateway implements IGateway {
 			return;
 		}
 
-		// 繳費金額可能含代收手續費，與訂單總額不同，須照平台回傳的金額列出
-		$bill_amount = ( new TcatPayMetaKeys( $order ) )->get_payment_info()['bill_amount'] ?? null;
 		echo PaymentInfoView::get_html( // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- 內容已逐欄 escape
 			$info,
 			'pc-tcat-pay-payment-info',
 			\__( '請於繳費期限內完成付款，付款完成後訂單會自動更新。', 'power_checkout' ),
-			\is_scalar( $bill_amount ) && '' !== (string) $bill_amount ? [ \__( '繳費金額', 'power_checkout' ) => (string) $bill_amount ] : []
+			self::get_payment_info_extra_rows( $order )
 		);
+	}
+
+	/**
+	 * 「繳費資訊」區塊的黑貓PAY 專屬欄位（完成頁與會員訂單頁共用）
+	 *
+	 * 繳費金額可能含代收手續費，與訂單總額不同，須照平台回傳的金額列出。
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @return array<string, string> 欄位名稱 => 值（未 escape）；平台沒回金額時為空陣列
+	 */
+	public static function get_payment_info_extra_rows( \WC_Order $order ): array {
+		$bill_amount = ( new TcatPayMetaKeys( $order ) )->get_payment_info()['bill_amount'] ?? null;
+		return \is_scalar( $bill_amount ) && '' !== (string) $bill_amount ? [ \__( '繳費金額', 'power_checkout' ) => (string) $bill_amount ] : [];
 	}
 
 	/**
