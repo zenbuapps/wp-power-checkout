@@ -21,6 +21,8 @@ Entry point `js/src/index.ts` creates four independent instances:
 
    - Auto-refund button follows `GET refund/state` (NewebPay / ECPay AIO / ECPG / PAYUNi UNi Embed credit: 取消授權 / 取消請款並取消授權 / 退款 / disabled with reason; ECPay「要關帳」= `cancel_close_or_refund`, shown as 退款 with partial allowed); `null` / `unknown` keeps「自動退款」
 
+   - Refund requests can take over a minute (PayNow waits up to 60 s): both this dialog and WooCommerce's own refund area (`RefundState`) show a waiting hint, and when the connection breaks they say「結果不明」and only offer to reload the order page, never「退款失敗」. Texts and the client timeout live in `utils/refund-result.ts` (`pnpm test:js`)
+
 2b. **RefundState** -- `MountRefundState()` from `external/RefundState/`
    - Plain TS on order detail pages: on the WC「退款」button click (capture-phase listener; WC returns false) fetches `refund/state` and relabels / disables `button.do-api-refund` (keeps WC's `.wc-order-refund-amount` span), checks `#refund_amount` (full-only modes / max) via `utils/refund-state.ts`
 

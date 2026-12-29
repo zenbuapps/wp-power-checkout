@@ -599,7 +599,7 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 			'amount' => (int) \ceil( $amount ),
 			'reason' => self::get_refund_reason( $order, $reason ),
 		];
-		( new RefundManager( $order, self::make_rest_client() ) )->send(
+		( new RefundManager( $order, self::make_rest_client( RefundManager::REQUEST_TIMEOUT ) ) )->send(
 			$refund,
 			$is_atm ? RefundParams::create_for_atm( $body + $bank_data ) : RefundParams::create( $body )
 		);

@@ -64,6 +64,12 @@ final class RefundManager {
 	/** @var string 送出前就中斷，之後也不會再送 */
 	public const ABANDONED = 'abandoned';
 
+	/** @var int 送出退款時最多等 PayNow 幾秒（銀行處理退款比其他請求慢） */
+	public const REQUEST_TIMEOUT = 60;
+
+	/** @var int 送出退款時 PHP 執行時間上限至少要幾秒（等 PayNow 加上收尾） */
+	private const TIME_LIMIT = 120;
+
 	/** @var int 「送出中」超過這個秒數，視為行程中斷 */
 	private const SENDING_TIMEOUT = 180;
 
@@ -140,6 +146,9 @@ final class RefundManager {
 			return;
 		}
 
+		self::extend_time_limit();
+		\register_shutdown_function( [ $this, 'finish_interrupted' ], $refund->get_id() );
+
 		$response = null;
 		try {
 			$response = $this->client->refund( $this->meta( $refund, self::INTENT_ID ), $params->to_array() );
@@ -159,6 +168,44 @@ final class RefundManager {
 				$this->fail( $refund, $e->getMessage(), $api_error->raw_code, $api_error->error_code, $api_error->never_sent ? null : $rejected->uuid );
 			}
 			Plugin::logger( "PayNow 退款未成功 #{$this->order->get_id()}", 'error', [ 'error' => $e->getMessage() ] );
+		}
+	}
+
+	/**
+	 * 退款最多等 PayNow REQUEST_TIMEOUT 秒，等待期間 PHP 不可先到達執行時間上限；瀏覽器斷線也要把結果記完
+	 *
+	 * @return void
+	 */
+	private static function extend_time_limit(): void {
+		\ignore_user_abort( true );
+		$limit = (int) \ini_get( 'max_execution_time' );
+		if ( $limit > 0 && $limit < self::TIME_LIMIT ) { // 0 = 沒有上限
+			\wc_set_time_limit( self::TIME_LIMIT );
+		}
+	}
+
+	/**
+	 * 請求結束時還停在「送出中」：等待回應或收尾時被中斷（執行時間上限、致命錯誤），改記為結果未定
+	 *
+	 * 主機直接終止行程時不會執行到這裡，紀錄會停在「送出中」，一樣擋下新的退款，SENDING_TIMEOUT 之後可用「退款查詢」確認。
+	 *
+	 * @internal 供 register_shutdown_function 使用
+	 * @param int $refund_id WC 退款 ID
+	 * @return void
+	 */
+	public function finish_interrupted( int $refund_id ): void {
+		try {
+			$refund = \wc_get_order( $refund_id );
+			if ( ! $refund instanceof \WC_Order_Refund ) {
+				return; // 退款失敗，已經刪除
+			}
+			$refund->read_meta_data( true );
+			if ( self::SENDING !== $this->meta( $refund, self::STATE ) ) {
+				return; // 正常結束
+			}
+			$this->locked( fn() => $this->leave_unsettled( $refund, self::UNKNOWN, '', '' ) );
+		} catch ( \Throwable $e ) {
+			Plugin::logger( "PayNow 退款中斷後無法更新紀錄 #{$this->order->get_id()}", 'error', [ 'error' => $e->getMessage() ] );
 		}
 	}
 
