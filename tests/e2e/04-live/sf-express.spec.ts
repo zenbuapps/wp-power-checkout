@@ -63,7 +63,7 @@ test('順豐：測試連線 + SIT 建單 / 列印 / 查詢 + 簽章推送更新�
     const ping = await clickPing(page)
     console.log(`[sf] 測試連線：${ping}`)
     expect(ping).toMatch(/^HTTP 200/)
-    await expect(page.locator('.el-alert--success', { hasText: '連線成功（沙箱）' })).toBeVisible({ timeout: 30_000 })
+    await expect(page.locator('.el-alert--success', { hasText: '連線成功（測試）' })).toBeVisible({ timeout: 30_000 })
     await page.waitForTimeout(3_000)
 
     // 2. SIT 建單
