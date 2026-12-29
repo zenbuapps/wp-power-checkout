@@ -15,9 +15,12 @@ declare(strict_types=1);
 namespace Tests\Integration\Payment;
 
 use J7\PowerCheckout\Domains\Payment\Paynow\DTOs\PaynowSettingsDTO;
+use J7\PowerCheckout\Domains\Payment\Paynow\Http\PaynowRestClient;
+use J7\PowerCheckout\Domains\Payment\Paynow\Managers\RefundManager;
 use J7\PowerCheckout\Domains\Payment\Paynow\Managers\StatusManager;
 use J7\PowerCheckout\Domains\Payment\Paynow\Services\PaynowGateway;
 use J7\PowerCheckout\Domains\Payment\Paynow\Shared\Helpers\PaynowMetaKeys;
+use J7\PowerCheckout\Domains\Payment\Shared\Services\PaymentApiService;
 use J7\PowerCheckout\Shared\Utils\ProviderUtils;
 use Tests\Integration\TestCase;
 
@@ -26,6 +29,9 @@ final class PaynowRefundResultTest extends TestCase {
 
 	private const PRIVATE_KEY = 'sk_test_paynow_refund_secret_key';
 	private const INTENT      = 'pp_refund_result_test';
+
+	/** @var string 「退款送出中」備註一定會有的字 */
+	private const SENDING_NOTE = '送出中。如果一直沒有出現退款結果';
 
 	/** @var array<int, array<string, mixed>> 模擬平台上的退款（新到舊） */
 	private array $platform = [];
@@ -415,6 +421,229 @@ final class PaynowRefundResultTest extends TestCase {
 				],
 			],
 		];
+	}
+
+	/** @return \WC_Order_Refund 訂單唯一的退款 */
+	private function only_refund( \WC_Order $order ): \WC_Order_Refund {
+		$fresh = \wc_get_order( $order->get_id() );
+		\assert( $fresh instanceof \WC_Order );
+		$refunds = $fresh->get_refunds();
+		$this->assertCount( 1, $refunds );
+		$refunds[0]->read_meta_data( true ); // get_refunds() 會沿用同一請求稍早的快取
+		return $refunds[0];
+	}
+
+	/** @group happy */
+	public function test_只有送出退款等60秒_其他請求時間不變(): void {
+		$timeouts = [];
+		$watch    = static function ( mixed $pre, array $args, string $url ) use ( &$timeouts ): mixed {
+			$timeouts[ $args['method'] . ' ' . \preg_replace( '#^.*/v1/([a-z-]+)(/.*)?$#', '$1', (string) \strtok( $url, '?' ) ) ] = $args['timeout'];
+			return $pre;
+		};
+		\add_filter( 'pre_http_request', $watch, 5, 3 );
+		$order = $this->create_order();
+		$this->refund( $order, 300.0 );
+		$this->query( $order );
+		( new PaynowGateway() )->query_trade( $order );
+		\remove_filter( 'pre_http_request', $watch, 5 );
+
+		$this->assertSame( 60, $timeouts['POST payment-intents'] );
+		$this->assertSame( 15, $timeouts['GET refunds'] );
+		$this->assertSame( 30, $timeouts['GET payment-intents'] );
+	}
+
+	/** @group security */
+	public function test_等待PayNow回應時_已記錄送出中_再退一次會被擋下(): void {
+		$order = $this->create_order();
+		$again = null;
+		$state = '';
+		$watch = function ( mixed $pre, array $args ) use ( $order, &$again, &$state ): mixed {
+			if ( 'POST' === $args['method'] && null === $again ) {
+				$state = (string) $this->only_refund( $order )->get_meta( RefundManager::STATE );
+				$again = $this->refund( $order, 300.0 );
+			}
+			return $pre;
+		};
+		\add_filter( 'pre_http_request', $watch, 5, 2 );
+		$this->refund( $order, 300.0 );
+		\remove_filter( 'pre_http_request', $watch, 5 );
+
+		$this->assertSame( RefundManager::SENDING, $state, '連線前就要先記錄' );
+		$this->assertInstanceOf( \WP_Error::class, $again );
+		$this->assertCount( 1, $this->sent );
+		$this->assert_order( $order, 'processing', 300.0 );
+	}
+
+	/**
+	 * 執行時間上限、致命錯誤（會執行 shutdown）與主機直接終止行程（不會執行）
+	 *
+	 * @group error
+	 * @testWith [true]
+	 *           [false]
+	 */
+	public function test_等待PayNow時被中斷_當成結果未定並擋下再退( bool $has_shutdown ): void {
+		$order = $this->create_order();
+		$this->refund( $order, 1000.0 );
+		$refund = $this->only_refund( $order );
+		$fresh  = \wc_get_order( $order->get_id() );
+		\assert( $fresh instanceof \WC_Order );
+
+		// 正常結束的退款，請求結束時不再處理
+		$manager = new RefundManager( $fresh, new PaynowRestClient( self::PRIVATE_KEY ) );
+		$manager->finish_interrupted( $refund->get_id() );
+		$this->assert_order( $order, 'refunded', 1000.0 );
+		$this->assertStringNotContainsString( '結果未定', $this->notes( $order ) );
+
+		// 回到等待回應時的樣子：PayNow 已經退款，我們沒收到回應
+		$refund->update_meta_data( RefundManager::STATE, RefundManager::SENDING );
+		$refund->delete_meta_data( RefundManager::UUID );
+		$refund->save_meta_data();
+		$fresh->read_meta_data( true );
+		$fresh->delete_meta_data( '_pc_paynow_refund_detail' );
+		$fresh->save_meta_data();
+		if ( $has_shutdown ) {
+			$manager->finish_interrupted( $refund->get_id() );
+			$manager->finish_interrupted( $refund->get_id() );
+			$this->assertSame( RefundManager::UNKNOWN, $this->only_refund( $order )->get_meta( RefundManager::STATE ) );
+			$this->assert_order( $order, 'on-hold', 1000.0 );
+			$this->assertSame( 1, \substr_count( $this->notes( $order ), 'PayNow 退款結果未定' ) );
+		}
+		$this->assertStringNotContainsString( '退款失敗', $this->notes( $order ) );
+		$this->assertInstanceOf( \WP_Error::class, ( new PaynowGateway() )->process_refund( $order->get_id(), 1000.0 ), '不可再退一次' );
+
+		$refund = $this->only_refund( $order );
+		$sent   = (int) $refund->get_meta( '_pc_paynow_refund_sent_at' );
+		$refund->update_meta_data( '_pc_paynow_refund_sent_at', (string) ( $sent - 200 ) );
+		$refund->save_meta_data();
+		$this->assertInstanceOf( \WP_Error::class, ( new PaynowGateway() )->process_refund( $order->get_id(), 1000.0 ), '過了等待時間也不可直接再退' );
+		$this->query( $order );
+		$this->assertSame( RefundManager::SUCCESS, $this->only_refund( $order )->get_meta( RefundManager::STATE ) );
+		$this->assert_order( $order, 'refunded', 1000.0 );
+		$this->assertCount( 1, $this->sent );
+	}
+
+	/** @group security */
+	public function test_連線前先留下送出中備註_全額退款時訂單不會只顯示已退款(): void {
+		$order = $this->create_order();
+		$seen  = '';
+		$watch = function ( mixed $pre, array $args ) use ( $order, &$seen ): mixed {
+			$seen = 'POST' === $args['method'] ? $this->notes( $order ) : $seen;
+			return $pre;
+		};
+		\add_filter( 'pre_http_request', $watch, 5, 2 );
+		$this->refund( $order, 1000.0 );
+		\remove_filter( 'pre_http_request', $watch, 5 );
+
+		$this->assertStringContainsString( self::SENDING_NOTE, $seen );
+		$this->assertStringContainsString( '1000 元', $seen );
+		$this->assertStringContainsString( '請不要再退一次', $seen );
+		$this->assertStringContainsString( '退款查詢', $seen );
+	}
+
+	/**
+	 * @group error
+	 * @testWith ["success", "✅ PayNow 退款成功"]
+	 *           ["rejected", "退款失敗"]
+	 *           ["processing", "退款處理中"]
+	 *           ["timeout-done", "退款結果未定"]
+	 *           ["timeout-lost", "退款結果未定"]
+	 */
+	public function test_有結果後不留送出中備註( string $next, string $expected ): void {
+		$order      = $this->create_order();
+		$this->next = [ $next ];
+		$this->refund( $order, 1000.0 );
+
+		$this->assertStringContainsString( $expected, $this->notes( $order ) );
+		$this->assertStringNotContainsString( self::SENDING_NOTE, $this->notes( $order ) );
+	}
+
+	/** @group error */
+	public function test_送出中備註寫不進去時照常退款(): void {
+		$order = $this->create_order();
+		$break = static function ( array $data ): array {
+			if ( \str_contains( (string) $data['comment_content'], self::SENDING_NOTE ) ) {
+				throw new \RuntimeException( '備註寫入失敗' );
+			}
+			return $data;
+		};
+		\add_filter( 'woocommerce_new_order_note_data', $break );
+		$this->refund( $order, 1000.0 );
+		\remove_filter( 'woocommerce_new_order_note_data', $break );
+
+		$this->assertCount( 1, $this->sent );
+		$this->assert_order( $order, 'refunded', 1000.0 );
+		$this->assertStringContainsString( '✅ PayNow 退款成功', $this->notes( $order ) );
+	}
+
+	/**
+	 * 主機直接終止行程（不會執行 shutdown）：備註留著提醒商家，查到結果後才移除
+	 *
+	 * @group error
+	 * @testWith ["success", "refunded", false]
+	 *           ["rejected", "processing", false]
+	 *           ["lost", "refunded", true]
+	 */
+	public function test_行程被終止後留下送出中備註_查到結果才移除( string $platform, string $status, bool $is_kept ): void {
+		$order = $this->create_order();
+		$kill  = static function ( mixed $pre, array $args ): mixed {
+			if ( 'POST' === $args['method'] ) {
+				throw new \Error( 'killed' );
+			}
+			return $pre;
+		};
+		// 停在等待回應時：拿掉收尾，等同行程消失
+		\add_filter( 'pre_http_request', $kill, 5, 2 );
+		$stop = static function ( array $data ): array {
+			if ( \str_contains( (string) $data['comment_content'], '退款結果未定' ) ) {
+				throw new \Error( 'killed' );
+			}
+			return $data;
+		};
+		\add_filter( 'woocommerce_new_order_note_data', $stop );
+		try {
+			$this->refund( $order, 1000.0 );
+		} catch ( \Error $e ) {
+			$this->assertSame( 'killed', $e->getMessage() );
+		}
+		\remove_filter( 'pre_http_request', $kill, 5 );
+		\remove_filter( 'woocommerce_new_order_note_data', $stop );
+
+		$refund = $this->only_refund( $order );
+		$refund->update_meta_data( RefundManager::STATE, RefundManager::SENDING );
+		$refund->update_meta_data( '_pc_paynow_refund_sent_at', (string) ( \time() - 200 ) );
+		$refund->save_meta_data();
+		$this->assert_order( $order, 'refunded', 1000.0 );
+		$this->assertStringContainsString( self::SENDING_NOTE, $this->notes( $order ) );
+
+		if ( 'lost' !== $platform ) {
+			\array_unshift( $this->platform, $this->refund_dto( 1000.0, $platform ) );
+		}
+		$this->query( $order );
+		$this->assert_order( $order, $status, 'processing' === $status ? 0.0 : 1000.0 );
+		$this->assertSame( $is_kept, \str_contains( $this->notes( $order ), self::SENDING_NOTE ) );
+		$this->assertStringContainsString( '退款查詢結果', $this->notes( $order ) );
+	}
+
+	/**
+	 * @group edge
+	 * @testWith [0]
+	 *           [2]
+	 */
+	public function test_沒有餘額可退時回傳錯誤碼_不會被當成結果不明( int $decimals ): void {
+		\update_option( 'woocommerce_price_num_decimals', (string) $decimals );
+		$order = $this->create_order();
+		$this->refund( $order, 1000.0 );
+
+		$request = new \WP_REST_Request( 'POST' );
+		$request->set_param( 'order_id', $order->get_id() );
+		$response = PaymentApiService::instance()->post_refund_callback( $request );
+		$data     = $response->get_data();
+
+		$this->assertSame( 409, $response->get_status() );
+		$this->assertSame( 'CONFLICT', $data['error_code'] );
+		$this->assertSame( 'no_remaining_amount', $data['raw_code'] );
+		$this->assertStringContainsString( '已經沒有餘額可退', $data['message'] );
+		$this->assertCount( 1, $this->sent );
 	}
 
 	/** @group edge */

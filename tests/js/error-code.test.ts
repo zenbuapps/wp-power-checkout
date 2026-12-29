@@ -70,3 +70,19 @@ test('金流 / 發票（預設領域）原文案不變', () => {
 		'資料驗證失敗，請檢查發票 / 退款欄位'
 	)
 })
+
+test('沒有餘額可退：顯示後端寫明的原因，不是「可能已開立 / 已作廢」', () => {
+	const message = '訂單 #1 已經沒有餘額可退'
+	assert.equal(
+		resolveErrorMessage({
+			error_code: 'CONFLICT',
+			raw_code: 'no_remaining_amount',
+			message,
+		}),
+		message
+	)
+	assert.equal(
+		resolveErrorMessage({ error_code: 'CONFLICT', raw_code: 'X', message }),
+		'狀態衝突（可能已開立 / 已作廢）'
+	)
+})
