@@ -61,6 +61,21 @@ final class OrderLock {
 	}
 
 	/**
+	 * 由資料庫讀出另一個訂單物件，不影響傳入的物件
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @return \WC_Order
+	 * @throws \RuntimeException 訂單沒有可用的 data store
+	 */
+	public static function fresh( \WC_Order $order ): \WC_Order {
+		$class = $order::class;
+		$fresh = new $class();
+		$fresh->set_id( $order->get_id() );
+		self::reload( $fresh );
+		return $fresh;
+	}
+
+	/**
 	 * 由資料庫重讀訂單（CPT 與 HPOS 皆適用），不沿用快取或等待鎖之前載入的內容
 	 *
 	 * @param \WC_Order $order 訂單

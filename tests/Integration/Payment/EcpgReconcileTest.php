@@ -201,6 +201,54 @@ final class EcpgReconcileTest extends TestCase {
 		$this->assertSame( 1, $this->count_requests( 'QueryTrade' ) );
 	}
 
+	/** @return array<string, array{string, string, bool}> 路徑 × 訂單狀態 × 訂單儲存方式 */
+	public static function provide_paths(): array {
+		$cases = [];
+		foreach ( [ '背景查詢', '返回頁面' ] as $path ) {
+			foreach ( [ 'pending', '逾時取消' ] as $status ) {
+				$cases[ "{$path} {$status} HPOS 開" ] = [ $path, $status, true ];
+				$cases[ "{$path} {$status} HPOS 關" ] = [ $path, $status, false ];
+			}
+		}
+		return $cases;
+	}
+
+	/**
+	 * @group error
+	 * @dataProvider provide_paths
+	 */
+	public function test_查到已付款但沒寫進資料庫_再查或通知送來時補入帳且只處理一次( string $path, string $status, bool $hpos ): void {
+		foreach ( [ 'once', 'always', 'exception' ] as $mode ) {
+			foreach ( [ '再查一次', '通知送來' ] as $retry ) {
+				$order = $this->create_undecided_order( $hpos );
+				if ( '逾時取消' === $status ) {
+					$this->cancel_by_timeout( $order );
+				}
+				$from          = $this->reload( $order )->get_status();
+				$this->queried = $this->trade( '1' );
+				$query         = function () use ( $path, $order ): void {
+					\delete_transient( 'pc_ecpg_pending_check_' . $order->get_id() );
+					'背景查詢' === $path ? $this->reconcile( $order ) : $this->page( $order );
+				};
+				$watched       = $this->watch(
+					$order,
+					function () use ( $order, $mode, $query, $retry, $from ): void {
+						$this->with_failing_save( $mode, 'wc-processing', $query );
+						$this->assertSame( $from, $this->reload( $order )->get_status() );
+						'再查一次' === $retry ? $query() : $this->notify( $this->trade( '1' ) );
+						$this->notify( $this->trade( '1' ) );
+						$query();
+					}
+				);
+				$this->assertSame( 'processing', $this->reload( $order )->get_status(), "{$mode} {$retry}" );
+				$this->assert_settled_once( $watched, $from );
+				$this->assertSame( 0, $this->count_notes( $order, '⚠️' ) );
+				$this->assertSame( 1, $this->count_notes( $order, '付款結果通知' ) );
+				$this->reload( $order )->delete( true );
+			}
+		}
+	}
+
 	/** @group security */
 	public function test_查詢期間通知先入帳_只入帳一次(): void {
 		$order         = $this->create_undecided_order();
@@ -336,6 +384,32 @@ final class EcpgReconcileTest extends TestCase {
 		$this->assertSame( 1, $this->count_notes( $order, '訂單已取消但收到付款' ) );
 		$this->assertSame( 1, $this->count_notes( $order, '1000 元（交易編號 2612270000001' ) );
 		$this->assertSame( [], $this->get_jobs( $order ) );
+	}
+
+	/** @group security */
+	public function test_訂單已取消_顧客返回完成頁查到付款_只留一次備註(): void {
+		$order = $this->create_undecided_order();
+		$this->set_status( $order, 'cancelled' );
+		$this->queried = $this->trade( '1' );
+		$this->assertSame( 'no', $this->page( $order ) );
+		$this->reconcile( $order );
+		$this->notify( $this->trade( '1' ) );
+
+		$this->assertSame( 'cancelled', $this->reload( $order )->get_status() );
+		$this->assertSame( '2612270000001', $this->reload( $order )->get_transaction_id() );
+		$this->assertSame( 1, $this->count_notes( $order, '訂單已取消但收到付款' ) );
+	}
+
+	/** @group security */
+	public function test_通知先入帳_商家改成保留_背景查詢不改狀態(): void {
+		$order = $this->create_undecided_order();
+		$this->notify( $this->trade( '1' ) );
+		$this->set_status( $order, 'on-hold' );
+		PendingPaymentWindow::open( $this->reload( $order ), EcpgGateway::ID, self::TRADE_NO );
+		$this->queried = $this->trade( '1' );
+		$this->reconcile( $order );
+		$this->assertSame( 'on-hold', $this->reload( $order )->get_status() );
+		$this->assertSame( 0, $this->count_notes( $order, '⚠️' ) );
 	}
 
 	/** @group security */

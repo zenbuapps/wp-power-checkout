@@ -18,11 +18,11 @@ declare(strict_types=1);
 
 namespace J7\PowerCheckout\Domains\Payment\Ecpg\Managers;
 
+use J7\PowerCheckout\Domains\Payment\EcpayAIO\Managers\LatePaymentManager;
 use J7\PowerCheckout\Domains\Payment\EcpayAIO\Shared\Helpers\EcpayMetaKeys;
 use J7\PowerCheckout\Domains\Payment\Ecpg\Services\EcpgGateway;
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\OrderStatus;
 use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentWindow;
-use J7\WpUtils\Classes\WP;
 
 /** 綠界站內付 2.0 StatusManager */
 final class StatusManager {
@@ -62,20 +62,17 @@ final class StatusManager {
 
 		// 顧客已改選別家付款，或訂單已因另一筆收款保留，先前的刷卡才失敗：只留備註，不動訂單目前的付款狀態
 		if ( 1 !== $rtn_code && ( EcpgGateway::ID !== $this->order->get_payment_method() || PendingPaymentWindow::is_held_by_other( $this->order, $trade_no ) ) ) {
-			$this->order->add_order_note( \sprintf( '綠界站內付先前的付款失敗，RtnCode：%d，RtnMsg：%s', $rtn_code, $rtn_msg ) );
+			LatePaymentManager::note_failure( $this->order, $trade_no, \sprintf( '綠界站內付先前的付款失敗，RtnCode：%d，RtnMsg：%s', $rtn_code, $rtn_msg ) );
 			PendingPaymentWindow::close( $this->order, $this->get_trade_no() );
 			return;
 		}
 
-		// 寫入付款明細（沿用 AIO 的 EcpayMetaKeys，key 為 _pc_ecpay_payment_detail）
-		( new EcpayMetaKeys( $this->order ) )->update_payment_detail( $this->_payload );
+		if ( 1 === $rtn_code ) {
+			( new EcpayMetaKeys( $this->order ) )->begin_handling();
+		}
 
-		// order note 記錄付款明細
-		$note = WP::array_to_html(
-			$this->_payload,
-			[ 'title' => '綠界站內付 2.0 付款結果通知' ]
-		);
-		$this->order->add_order_note( $note );
+		// 寫入付款明細與備註（沿用 AIO 的 EcpayMetaKeys，key 為 _pc_ecpay_payment_detail）
+		LatePaymentManager::record_payment_detail( $this->order, '綠界站內付 2.0 付款結果通知', $trade_no, $this->_payload );
 
 		$order_status = ( 1 === $rtn_code ) ? OrderStatus::PROCESSING : OrderStatus::PENDING;
 
@@ -107,9 +104,10 @@ final class StatusManager {
 				);
 				return;
 			}
+			LatePaymentManager::settle( $this->order, $trade_no );
+		} else {
+			$this->order->update_status( $order_status->value );
 		}
-
-		$this->order->update_status( $order_status->value );
 		PendingPaymentWindow::close( $this->order, $trade_no );
 	}
 
