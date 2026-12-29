@@ -43,8 +43,13 @@ final class StatusManager {
 		$rtn_code = (string) ( $this->_payload['RtnCode'] ?? '' );
 		$rtn_msg  = (string) ( $this->_payload['RtnMsg'] ?? '' );
 
+		$meta_keys = new EcpayMetaKeys( $this->order );
+		if ( RtnCode::is_paid_success( $rtn_code ) ) {
+			$meta_keys->begin_handling();
+		}
+
 		// 寫入付款明細
-		( new EcpayMetaKeys( $this->order ) )->update_payment_detail( $this->_payload );
+		$meta_keys->update_payment_detail( $this->_payload );
 
 		// order note 記錄付款明細
 		$note = WP::array_to_html(
@@ -83,7 +88,10 @@ final class StatusManager {
 			$this->record_paid_trade_no();
 		}
 
-		$this->order->update_status( $order_status->value );
+		$is_updated = $this->order->update_status( $order_status->value );
+		if ( OrderStatus::PROCESSING === $order_status && $is_updated ) {
+			$meta_keys->add_handled_trade_no( (string) ( $this->_payload['MerchantTradeNo'] ?? '' ) );
+		}
 	}
 
 	/**

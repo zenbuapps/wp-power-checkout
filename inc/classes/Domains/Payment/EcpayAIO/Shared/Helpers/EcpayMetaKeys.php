@@ -47,6 +47,9 @@ final class EcpayMetaKeys {
 	/** @var string 信用卡請款 / 授權狀態（''｜'captured' 已請款｜'voided' 已取消授權，DoAction C/N 寫入） */
 	private const CAPTURE_STATUS_KEY = '_pc_ecpay_capture_status';
 
+	/** @var string 已處理過的付款編號（入帳或留過備註，陣列）；重送時不再改訂單 */
+	private const HANDLED_TRADE_NOS_KEY = '_pc_ecpay_handled_trade_nos';
+
 	/** Constructor */
 	public function __construct(
 		private readonly \WC_Order $_order,
@@ -173,6 +176,44 @@ final class EcpayMetaKeys {
 	 */
 	public function update_payment_detail( array $value ): void {
 		$this->_order->update_meta_data( self::PAYMENT_DETAIL_KEY, $value );
+		$this->_order->save_meta_data();
+	}
+
+	/** @return string 付款明細記錄的「付款成功」MerchantTradeNo（跳轉付款為扁平，站內付為巢狀 OrderInfo）；沒有則空字串 */
+	public function get_paid_trade_no(): string {
+		$detail = $this->get_payment_detail();
+		return '1' === EcpayPaymentType::extract( $detail, 'RtnCode' ) ? EcpayPaymentType::extract( $detail, 'MerchantTradeNo' ) : '';
+	}
+
+	/** @return array<int, string> 已處理過的付款編號 */
+	public function get_handled_trade_nos(): array {
+		$value = $this->_order->get_meta( self::HANDLED_TRADE_NOS_KEY );
+		return \is_array( $value ) ? \array_values( \array_filter( $value, 'is_string' ) ) : [];
+	}
+
+	/** @return bool 是否已由記錄付款編號的版本處理過付款（false = 舊版入帳，或還沒收過款） */
+	public function has_handled_record(): bool {
+		return $this->_order->meta_exists( self::HANDLED_TRADE_NOS_KEY );
+	}
+
+	/** 開始入帳前呼叫：之後付款明細已存但編號沒記到，就知道是入帳中斷 @return void */
+	public function begin_handling(): void {
+		$this->_order->update_meta_data( self::HANDLED_TRADE_NOS_KEY, $this->get_handled_trade_nos() );
+		$this->_order->save_meta_data();
+	}
+
+	/**
+	 * 記錄這筆付款已處理完
+	 *
+	 * @param string $trade_no MerchantTradeNo
+	 * @return void
+	 */
+	public function add_handled_trade_no( string $trade_no ): void {
+		$trade_nos = $this->get_handled_trade_nos();
+		if ( '' === $trade_no || \in_array( $trade_no, $trade_nos, true ) ) {
+			return;
+		}
+		$this->_order->update_meta_data( self::HANDLED_TRADE_NOS_KEY, [ ...$trade_nos, $trade_no ] );
 		$this->_order->save_meta_data();
 	}
 

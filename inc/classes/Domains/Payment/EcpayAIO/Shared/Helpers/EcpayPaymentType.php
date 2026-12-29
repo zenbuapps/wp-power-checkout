@@ -54,7 +54,7 @@ final class EcpayPaymentType {
 	 * @param string               $key    欄位名（PaymentType / TradeNo）
 	 * @return string
 	 */
-	private static function extract( array $detail, string $key ): string {
+	public static function extract( array $detail, string $key ): string {
 		if ( isset( $detail[ $key ] ) && ( \is_string( $detail[ $key ] ) || \is_numeric( $detail[ $key ] ) ) ) {
 			return (string) $detail[ $key ];
 		}

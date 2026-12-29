@@ -25,6 +25,7 @@ use J7\PowerCheckout\Domains\Payment\Ecpg\Managers\OfflinePaymentManager;
 use J7\PowerCheckout\Domains\Payment\Ecpg\Managers\StatusManager;
 use J7\PowerCheckout\Domains\Payment\Ecpg\Services\EcpgGateway;
 use J7\PowerCheckout\Domains\Payment\Ecpg\Shared\Helpers\AesCrypto;
+use J7\PowerCheckout\Domains\Payment\EcpayAIO\Managers\LatePaymentManager;
 use J7\PowerCheckout\Domains\Payment\EcpayAIO\Shared\Helpers\EcpayMetaKeys;
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\OrderStatus;
 use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentWindow;
@@ -165,15 +166,14 @@ final class EcpgCallback extends ApiBase {
 			return;
 		}
 
-		// 訂單已取消，這筆款項也記錄過（背景查詢已留備註請商家退款）：通知晚到不可讓訂單復活
-		if ( $order->has_status( OrderStatus::CANCELLED->value ) && self::is_recorded( $order, $trade_no ) ) {
-			return;
-		}
-
-		// 訂單因另一筆付款保留中：後到的這筆不可入帳
-		if ( self::is_paid_notice( $decrypted ) && ! self::is_recorded( $order, $trade_no ) && PendingPaymentWindow::is_held_by_other( $order, $trade_no ) ) {
-			PendingPaymentWindow::close( $order, $trade_no );
-			PendingPaymentWindow::note_extra_payment( $order, '綠界站內付', $trade_no );
+		// 訂單已取消，或入帳後商家改了狀態：不改狀態，視需要留備註（取號通知不是付款結果，照舊處理）
+		if (
+			! OfflinePaymentManager::is_code_issued_notice( $decrypted )
+			&& LatePaymentManager::handle( $order, EcpgGateway::ID, \__( '綠界站內付', 'power_checkout' ), $trade_no, $decrypted, self::is_paid_notice( $decrypted ) )
+		) {
+			if ( ! PendingPaymentWindow::is_held( $order, $trade_no ) ) {
+				PendingPaymentWindow::close( $order, $trade_no );
+			}
 			return;
 		}
 
@@ -218,7 +218,7 @@ final class EcpgCallback extends ApiBase {
 			}
 			return;
 		}
-		if ( $trade_no === $settled ) {
+		if ( $trade_no === $settled || LatePaymentManager::is_handled( $order, $trade_no ) ) {
 			return;
 		}
 
@@ -230,6 +230,7 @@ final class EcpgCallback extends ApiBase {
 				'' !== $settled ? $settled : '-'
 			)
 		);
+		( new EcpayMetaKeys( $order ) )->add_handled_trade_no( $trade_no );
 	}
 
 	/**

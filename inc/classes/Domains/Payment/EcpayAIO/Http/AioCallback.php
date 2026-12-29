@@ -5,10 +5,14 @@ declare(strict_types=1);
 namespace J7\PowerCheckout\Domains\Payment\EcpayAIO\Http;
 
 use J7\PowerCheckout\Domains\Payment\EcpayAIO\DTOs\AioSettingsDTO;
+use J7\PowerCheckout\Domains\Payment\EcpayAIO\Managers\LatePaymentManager;
 use J7\PowerCheckout\Domains\Payment\EcpayAIO\Managers\StatusManager;
+use J7\PowerCheckout\Domains\Payment\EcpayAIO\Services\AioRedirectGateway;
+use J7\PowerCheckout\Domains\Payment\EcpayAIO\Services\TokenService;
 use J7\PowerCheckout\Domains\Payment\EcpayAIO\Shared\Enums\RtnCode;
 use J7\PowerCheckout\Domains\Payment\EcpayAIO\Shared\Helpers\CheckMacValueService;
 use J7\PowerCheckout\Domains\Payment\EcpayAIO\Shared\Helpers\EcpayMetaKeys;
+use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentWindow;
 use J7\PowerCheckout\Plugin;
 use J7\WpUtils\Classes\ApiBase;
 use J7\WpUtils\Classes\WP;
@@ -119,23 +123,42 @@ final class AioCallback extends ApiBase {
 			throw new \Exception( "找不到訂單，MerchantTradeNo: {$trade_no}" );
 		}
 
+		PendingPaymentWindow::settle( $order, static fn() => self::apply( $order, $params, $trade_no ) );
+	}
+
+	/**
+	 * 鎖內依最新訂單內容處理付款結果
+	 *
+	 * 已取消的訂單收到款項、已入帳後商家改了狀態又收到通知 → 不改狀態（LatePaymentManager）。
+	 *
+	 * @param \WC_Order            $order    訂單（已重讀）
+	 * @param array<string, mixed> $params   ReturnURL 通知參數（已驗章）
+	 * @param string               $trade_no MerchantTradeNo
+	 * @return void
+	 */
+	private static function apply( \WC_Order $order, array $params, string $trade_no ): void {
 		// 冪等：已入帳則不重複處理（重送不重複入帳；另一編號的付款成功則加註重複付款）
 		if ( self::is_settled( $order ) ) {
 			self::note_duplicate_payment( $order, $params, $trade_no );
 			return;
 		}
 
+		$is_paid = RtnCode::is_paid_success( (string) ( $params['RtnCode'] ?? '' ) );
+		if ( LatePaymentManager::handle( $order, AioRedirectGateway::ID, \__( '綠界', 'power_checkout' ), $trade_no, $params, $is_paid ) ) {
+			return;
+		}
+
 		( new StatusManager( $params, $order ) )->update_order_status();
 
 		// 記憶卡號（Token 綁卡）：付款成功且綠界回傳 CardID 時存為 WC_Payment_Token_CC（冪等於內部處理）
-		\J7\PowerCheckout\Domains\Payment\EcpayAIO\Services\TokenService::save_token_from_payload( $order, $params );
+		TokenService::save_token_from_payload( $order, $params );
 	}
 
 	/**
 	 * 訂單是否已入帳（不得再由付款通知改寫狀態 / 明細）
 	 *
 	 * 已付款（processing / completed，即 is_paid）或已全額退款（refunded）。
-	 * cancelled 不算：未付款訂單被 WC 逾時取消後，顧客仍可能用先前取得的 ATM / 超商代碼繳費，須能入帳。
+	 * 已取消、已入帳後被商家改成其他狀態的訂單見 LatePaymentManager。
 	 *
 	 * @param \WC_Order $order 訂單
 	 * @return bool
@@ -157,9 +180,10 @@ final class AioCallback extends ApiBase {
 	 * @return void
 	 */
 	private static function note_duplicate_payment( \WC_Order $order, array $params, string $trade_no ): void {
-		$rtn_code = (string) ( $params['RtnCode'] ?? '' );
-		$settled  = ( new EcpayMetaKeys( $order ) )->get_trade_no();
-		if ( ! RtnCode::is_paid_success( $rtn_code ) || $trade_no === $settled ) {
+		$rtn_code  = (string) ( $params['RtnCode'] ?? '' );
+		$meta_keys = new EcpayMetaKeys( $order );
+		$settled   = $meta_keys->get_trade_no();
+		if ( ! RtnCode::is_paid_success( $rtn_code ) || $trade_no === $settled || LatePaymentManager::is_handled( $order, $trade_no ) ) {
 			return;
 		}
 
@@ -176,6 +200,7 @@ final class AioCallback extends ApiBase {
 				]
 			)
 		);
+		$meta_keys->add_handled_trade_no( $trade_no );
 	}
 
 	/**

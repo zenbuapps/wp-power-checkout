@@ -67,8 +67,13 @@ final class StatusManager {
 			return;
 		}
 
+		$meta_keys = new EcpayMetaKeys( $this->order );
+		if ( 1 === $rtn_code ) {
+			$meta_keys->begin_handling();
+		}
+
 		// 寫入付款明細（沿用 AIO 的 EcpayMetaKeys，key 為 _pc_ecpay_payment_detail）
-		( new EcpayMetaKeys( $this->order ) )->update_payment_detail( $this->_payload );
+		$meta_keys->update_payment_detail( $this->_payload );
 
 		// order note 記錄付款明細
 		$note = WP::array_to_html(
@@ -109,7 +114,10 @@ final class StatusManager {
 			}
 		}
 
-		$this->order->update_status( $order_status->value );
+		$is_updated = $this->order->update_status( $order_status->value );
+		if ( OrderStatus::PROCESSING === $order_status && $is_updated ) {
+			$meta_keys->add_handled_trade_no( $trade_no );
+		}
 		PendingPaymentWindow::close( $this->order, $trade_no );
 	}
 

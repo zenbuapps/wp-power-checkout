@@ -498,6 +498,15 @@ ECPay callbacks use `permission_callback: __return_true`; auth is verified insid
 | Credit Card (one-time/installment/period) | Yes — **smart refund** (see Smart Refund Routing below); DoAction (prod-only endpoint) response is URL-encoded (`parse_str`), not `RtnCode\|RtnMsg`; on failure: `fail_gateway_refund()` (see Refund Failure Handling) |
 | ATM / WebATM / CVS / BARCODE / ApplePay | No — manual via ECPay admin |
 
+### Late / repeated ECPay notices (AIO + ECPG, `EcpayAIO/Managers/LatePaymentManager`)
+
+Runs after the "already paid / refunded" check and before `StatusManager`, inside `OrderLock::PAYMENT` (AIO notices use the lock too). The ack is always `1|OK`. AIO only ever settles through ReturnURL (no order-received settle, background query or manual query); ECPG through ReturnURL, `PendingManager` (order-received, changing gateway, background query).
+
+- **Same payment again** (`_pc_ecpay_handled_trade_nos`, written after it was settled or noted) → the order is not touched whatever its status is now. Orders settled by older versions have no such meta: payment detail of the same number + `date_paid` (virtual downloadable orders have no `date_paid` in `processing`, so any non-payable status counts). `begin_handling()` creates the meta before the payment detail is stored, so an interrupted settle is recognised and finished by the resend
+- **First payment** of an order on hold / pending / failed settles as before
+- **Another payment** on an order that already collected money and is not waiting for payment → one「疑似重複付款」note. The merchant set it back to pending → the customer may pay again, settles
+- **Cancelled order** → stays cancelled, one note per number (amount, TradeNo, MerchantTradeNo, method, where to refund). The first such payment is stored as payment detail + transaction ID, so a credit card can be refunded from the order (full refund → `refunded`); ATM / CVS / barcode and a second payment → ECPay back office. A failure notice never reopens it to pending
+
 ### ECPG Embedded (ecpay_ecpg)
 
 1. `before_process_payment()` → `EcpgApiClient::get_token()` (GetTokenbyTrade) → token stored in `_pc_ecpay_ecpg_token`, returns order-received URL. **Every payment attempt gets a new MerchantTradeNo** (`TradeNo::encode_unique()` + `_pc_ecpay_trade_no_history`, shared with AIO): spec says「特店訂單編號均為唯一值，不可重複使用」— stage accepts re-sending GetTokenbyTrade for a number never used in CreatePayment, but a number that went through CreatePayment (card declined / 3DS abandoned) cannot be reused on retry (order-pay / block checkout reuse the same order)
@@ -1120,6 +1129,7 @@ Existing TW display format (`DefaultSetting::modify_tw_address_formats`) stays a
 | `_pc_invoice_tax_type` | Product / variation / order item: invoice tax type `1` / `2` / `3` (used only while `invoice_tax` is enabled) |
 | `_pc_ecpay_trade_no` | ECPay MerchantTradeNo — AIO / ECPG: latest attempt, overwritten with the settled attempt on payment success |
 | `_pc_ecpay_trade_no_history` | AIO / ECPG: every MerchantTradeNo ever sent for the order (callback lookup fallback; retry payments generate new numbers) |
+| `_pc_ecpay_handled_trade_nos` | AIO / ECPG: MerchantTradeNos already settled or noted (array); a repeated notice never changes the order again |
 | `_pc_ecpay_redirect_pending` | AIO: `process_payment` ran and the order-received page should auto-redirect to ECPay once |
 | `_pc_ecpay_payment_detail` | ECPay payment result detail (ReturnURL / CreatePayment response) |
 | `_pc_ecpay_payment_info` | ATM/CVS/BARCODE payment info (BankCode, vAccount, PaymentNo, Barcode, ExpireDate) |

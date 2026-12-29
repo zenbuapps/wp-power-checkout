@@ -339,6 +339,32 @@ final class EcpgReconcileTest extends TestCase {
 	}
 
 	/** @group security */
+	public function test_訂單已取消_顧客返回完成頁查到付款_只留一次備註(): void {
+		$order = $this->create_undecided_order();
+		$this->set_status( $order, 'cancelled' );
+		$this->queried = $this->trade( '1' );
+		$this->assertSame( 'no', $this->page( $order ) );
+		$this->reconcile( $order );
+		$this->notify( $this->trade( '1' ) );
+
+		$this->assertSame( 'cancelled', $this->reload( $order )->get_status() );
+		$this->assertSame( '2612270000001', $this->reload( $order )->get_transaction_id() );
+		$this->assertSame( 1, $this->count_notes( $order, '訂單已取消但收到付款' ) );
+	}
+
+	/** @group security */
+	public function test_通知先入帳_商家改成保留_背景查詢不改狀態(): void {
+		$order = $this->create_undecided_order();
+		$this->notify( $this->trade( '1' ) );
+		$this->set_status( $order, 'on-hold' );
+		PendingPaymentWindow::open( $this->reload( $order ), EcpgGateway::ID, self::TRADE_NO );
+		$this->queried = $this->trade( '1' );
+		$this->reconcile( $order );
+		$this->assertSame( 'on-hold', $this->reload( $order )->get_status() );
+		$this->assertSame( 0, $this->count_notes( $order, '⚠️' ) );
+	}
+
+	/** @group security */
 	public function test_別家已收款才查到付款_留重複付款備註(): void {
 		$order = $this->create_undecided_order();
 		$fresh = $this->reload( $order );
