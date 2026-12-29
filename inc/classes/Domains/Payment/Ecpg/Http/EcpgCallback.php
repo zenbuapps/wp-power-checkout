@@ -160,6 +160,8 @@ final class EcpgCallback extends ApiBase {
 	 * @return void
 	 */
 	public static function apply( \WC_Order $order, array $decrypted, string $trade_no ): void {
+		LatePaymentManager::record_legacy_payment( $order );
+
 		// 冪等：已入帳則不重複處理（重送不重複入帳；另一編號的付款成功則加註重複付款）
 		if ( self::is_settled( $order ) ) {
 			self::note_duplicate_payment( $order, $decrypted, $trade_no );
