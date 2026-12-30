@@ -7,6 +7,7 @@
  * 只驗 PHPUnit 驗不到的 JS 互動：
  *  - 國家 TW → 縣市下拉 → 選縣市後 city 變成鄉鎮下拉 → 選鄉鎮後 postcode 自動帶入
  *  - 切到非 TW 國家 → city / state / postcode 還原為原生控制項
+ *  - 鄉鎮與縣市用同一種下拉元件（selectWoo）：同高、可搜尋，切換縣市 / 國家後不殘留、不重複（issue #228）
  *  - 帳單（billing_*）與運送（shipping_*）兩組都適用
  *
  * 前置假設（實作 inc/assets/js/classic-tw-address.js 時需維持）：
@@ -183,4 +184,61 @@ test.describe('傳統結帳 — 台灣縣市鄉鎮下拉', () => {
     await expect(page.locator('select#shipping_city')).toHaveCount(0, { timeout: 10_000 })
     await expect(page.locator('input#shipping_city')).toBeEditable()
   })
+
+  for (const prefix of ['billing', 'shipping'] as const) {
+    test(`${prefix}：鄉鎮下拉與縣市同外觀、可搜尋，切換後不殘留也不重複`, async ({ page }) => {
+      await openClassicCheckout(page)
+      if (prefix === 'shipping') {
+        await page.locator('#ship-to-different-address-checkbox').check()
+      }
+      await selectCountry(page, prefix, 'TW')
+      await page.selectOption(`#${prefix}_state`, '臺北市')
+
+      const widget = page.locator(`#${prefix}_city_field .select2-container`)
+      const selection = widget.locator('.select2-selection')
+      await expect(widget).toHaveCount(1)
+
+      // 同高（≤ 2px）、同圓角
+      const style = (el: Element) => ({ h: el.getBoundingClientRect().height, r: getComputedStyle(el).borderRadius })
+      const city = await selection.evaluate(style)
+      const state = await page.locator(`#${prefix}_state_field .select2-selection`).evaluate(style)
+      expect(Math.abs(city.h - state.h)).toBeLessThanOrEqual(2)
+      expect(city.r).toBe(state.r)
+
+      // 打字搜尋後選取，郵遞區號帶入
+      await selection.click()
+      await page.keyboard.type('信義')
+      const results = page.locator('.select2-results__option')
+      await expect(results).toHaveText(['信義區'])
+      await results.click()
+      await expect(page.locator(`#${prefix}_postcode`)).toHaveValue('110')
+
+      // 換縣市：選項重建、清空，仍只有一個元件
+      await page.selectOption(`#${prefix}_state`, '連江縣')
+      await expect(widget).toHaveCount(1)
+      await expect(selection).toContainText('請選擇鄉鎮市區')
+      await expect(page.locator(`#${prefix}_postcode`)).toHaveValue('')
+
+      // 局部更新後不變
+      await page.selectOption(`select#${prefix}_city`, '南竿鄉')
+      await page.evaluate(
+        () =>
+          new Promise<void>((resolve) => {
+            const $ = (window as unknown as { jQuery: any }).jQuery
+            $(document.body).one('updated_checkout', () => resolve()).trigger('update_checkout')
+          })
+      )
+      await expect(widget).toHaveCount(1)
+      await expect(selection).toContainText('南竿鄉')
+
+      // 換國家再換回
+      await selectCountry(page, prefix, 'US')
+      await expect(widget).toHaveCount(0)
+      await expect(page.locator(`input#${prefix}_city`)).toBeEditable()
+      await expect(page.locator(`input#${prefix}_city`)).not.toHaveClass(/select2/)
+      await selectCountry(page, prefix, 'TW')
+      await expect(widget).toHaveCount(1)
+      await expect(page.locator(`[id="${prefix}_city"]`)).toHaveCount(1)
+    })
+  }
 })
