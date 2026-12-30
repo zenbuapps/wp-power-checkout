@@ -341,7 +341,8 @@ final class EcpgGatewayTest extends TestCase {
 		$this->assertNotSame( '', $first );
 		$this->assertNotSame( $first, $second );
 		$this->assertStringContainsString( $second, (string) $decrypted['Token'] );
-		$this->assertSame( [ $first, $second ], $meta_keys->get_trade_no_history() );
+		// HPOS 讀 meta 不保證順序，只比對有哪些編號
+		$this->assertEqualsCanonicalizing( [ $first, $second ], $meta_keys->get_trade_no_history() );
 		$this->assertSame( $order->get_id(), EcpayMetaKeys::get_order_by_trade_no( $first )?->get_id() );
 		$this->assertSame( $order->get_id(), EcpayMetaKeys::get_order_by_trade_no( $second )?->get_id() );
 
