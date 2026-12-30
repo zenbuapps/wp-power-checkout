@@ -43,6 +43,7 @@ final class ProviderRegister {
 		\add_action( 'woocommerce_order_refunded', [ __CLASS__, 'add_order_note__manual_refund' ], 100, 2 );
 		\add_action( 'admin_enqueue_scripts', [ __CLASS__, 'refund_script' ], 20 );
 		\add_action( 'wc_payment_gateways_initialized', [ __CLASS__, 'gateway_register_di' ], 20 );
+		Shared\Services\GatewayIconStyle::register_hooks();
 
 		// PAYUNi UNi Embed：綁卡授權回傳寫入買方 Token（credit_hash / credit_life）——
 		// 無條件註冊（不依賴 gateway 啟用 / 實例化時序），確保 merchant_trade 授權成功後
