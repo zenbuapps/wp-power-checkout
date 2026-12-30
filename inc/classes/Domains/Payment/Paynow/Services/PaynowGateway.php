@@ -353,6 +353,7 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 	private static function sync_pending_state( \WC_Order $order ): string {
 		$is_issued = null !== PaymentInfoResolver::from_order( $order );
 		$meta_keys = new PaynowMetaKeys( $order );
+		$since     = PendingPaymentWindow::get_since( $order, $meta_keys->get_payment_intent_id() );
 		try {
 			$intent = self::make_rest_client( $is_issued ? self::CODE_QUERY_TIMEOUT : self::PAGE_QUERY_TIMEOUT )->retrieve_payment_intent( $meta_keys->get_payment_intent_id() );
 			$status = PaynowIntentStatus::tryFrom( (string) ( $intent['status'] ?? '' ) );
@@ -373,6 +374,9 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 			}
 		}
 		if ( $is_issued && PaynowIntentStatus::Success !== $status ) {
+			if ( PaynowIntentStatus::PendingReview === $status ) {
+				self::close_issued( $order, $since );
+			}
 			return self::PENDING_CODE;
 		}
 		if ( null === $status ) { // 沒有明確結果：顧客送出過就繼續等，不可讓顧客再付一次
@@ -387,12 +391,26 @@ final class PaynowGateway extends AbstractPaymentGateway implements IPaymentProv
 		if ( PaynowIntentStatus::PendingReview === $status ) {
 			self::store_payment_info( $order, $intent );
 			if ( null !== PaymentInfoResolver::from_order( $order ) ) {
+				self::close_issued( $order, $since );
 				return self::PENDING_CODE;
 			}
 		}
 
 		self::run_briefly( $order, static fn() => PendingManager::open( $order ) ); // 改用別家付款的等待時間從這裡起算
 		return self::PENDING_CONFIRMATION;
+	}
+
+	/**
+	 * 已取號、還沒繳費：不算結果未定，結束等待（和背景查詢的規則相同），完成頁才會顯示繳費資訊
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @param int       $since 查詢前的 PendingPaymentWindow::get_since()
+	 * @return void
+	 */
+	private static function close_issued( \WC_Order $order, int $since ): void {
+		if ( $since > 0 ) {
+			self::run_briefly( $order, static fn() => PendingPaymentWindow::close_unchanged( $order, ( new PaynowMetaKeys( $order ) )->get_payment_intent_id(), $since ) );
+		}
 	}
 
 	/**

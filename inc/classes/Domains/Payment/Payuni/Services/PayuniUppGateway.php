@@ -25,6 +25,7 @@ use J7\PowerCheckout\Domains\Payment\Shared\DTOs\PaymentCapabilitiesDTO;
 use J7\PowerCheckout\Domains\Payment\Shared\DTOs\ProviderMetaDTO;
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\OrderCreationStrategy;
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\PaymentMode;
+use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentActions;
 use J7\PowerCheckout\Shared\Errors\ErrorCode;
 use J7\PowerCheckout\Shared\Errors\NormalizedError;
 use J7\PowerCheckout\Shared\Utils\ProviderUtils;
@@ -227,7 +228,7 @@ final class PayuniUppGateway extends AbstractPaymentGateway implements IGateway 
 		}
 
 		$order = \wc_get_order( $order_id );
-		if ( ! $order instanceof \WC_Order || self::ID !== $order->get_payment_method() || ! $order->needs_payment() ) {
+		if ( ! $order instanceof \WC_Order || self::ID !== $order->get_payment_method() || ! $order->needs_payment() || PendingPaymentActions::should_hide_payment_entry( $order ) ) {
 			return;
 		}
 

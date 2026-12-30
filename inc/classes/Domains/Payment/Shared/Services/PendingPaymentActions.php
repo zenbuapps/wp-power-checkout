@@ -8,6 +8,7 @@ use J7\PowerCheckout\Domains\Payment\Ecpg;
 use J7\PowerCheckout\Domains\Payment\Paynow;
 use J7\PowerCheckout\Domains\Payment\PayuniUniEmbed;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment;
+use J7\PowerCheckout\Domains\Payment\TcatPay\Services\TcatPayGateway;
 use J7\PowerCheckout\Plugin;
 
 /**
@@ -45,7 +46,11 @@ final class PendingPaymentActions {
 	 * @return mixed
 	 */
 	public static function filter_actions( mixed $actions, mixed $order = null ): mixed {
-		if ( ! \is_array( $actions ) || ! $order instanceof \WC_Order || ! self::is_confirming( $order ) ) {
+		if ( ! \is_array( $actions ) || ! $order instanceof \WC_Order ) {
+			return $actions;
+		}
+		// 完成頁已經請顧客不要重複付款（含黑貓PAY 刷卡），下方訂單明細也不可留著付款按鈕
+		if ( ! ( \is_wc_endpoint_url( 'order-received' ) ? self::should_hide_payment_entry( $order ) : self::is_confirming( $order ) ) ) {
 			return $actions;
 		}
 		unset( $actions['pay'], $actions['cancel'] );
@@ -102,7 +107,7 @@ final class PendingPaymentActions {
 	 */
 	public static function render_thankyou_notice( mixed $order_id ): void {
 		$order = \is_numeric( $order_id ) ? \wc_get_order( (int) $order_id ) : false;
-		if ( ! $order instanceof \WC_Order || ! self::is_confirming( $order ) ) {
+		if ( ! $order instanceof \WC_Order || ! self::should_hide_payment_entry( $order ) ) {
 			return;
 		}
 		if ( ! self::is_own_gateway_confirming( $order ) ) {
@@ -121,7 +126,7 @@ final class PendingPaymentActions {
 	 * @return string HTML
 	 */
 	public static function get_notice_html( \WC_Order $order ): string {
-		$until = \max( [ 0, ...\array_values( self::get_waiting_until( $order ) ) ] );
+		$until = \max( [ self::get_tcat_waiting_until( $order ), ...\array_values( self::get_waiting_until( $order ) ) ] );
 		$text  = \__( '正在確認上一次付款的結果，請勿重複付款。有結果後訂單會自動更新，請稍後重新整理本頁。', 'power_checkout' );
 		if ( $until > \time() && \PHP_INT_MAX !== $until ) {
 			/* translators: %s: 時間 */
@@ -148,6 +153,32 @@ final class PendingPaymentActions {
 			Plugin::logger( "判斷付款確認中失敗 #{$order->get_id()}", 'error', [ 'error' => $e->getMessage() ] );
 			return false;
 		}
+	}
+
+	/**
+	 * [共用] 有付款還在確認，畫面上不可提供繳費代碼、繳費帳號或付款按鈕，避免顧客重複付款
+	 *
+	 * 任何要顯示繳費資訊的地方（完成頁、會員訂單頁）先問這裡；回 true 時改顯示 get_notice_html()。
+	 * 有結果、過了等待時間或商家放行後回 false，就照常顯示。只讀訂單上的紀錄，不連線、不寫入、不拋例外。
+	 *
+	 * 比 is_confirming() 多一種：顧客已改選別家，但黑貓PAY 刷卡的結果還沒確定。訂單目前就是黑貓PAY 時不算，
+	 * 因為開啟刷卡頁就可能被記成確認中，照舊可以用黑貓PAY 重新付款（見 TcatPayGateway::get_pending_message()）。
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @return bool
+	 */
+	public static function should_hide_payment_entry( \WC_Order $order ): bool {
+		return self::is_confirming( $order ) || ( $order->needs_payment() && self::get_tcat_waiting_until( $order ) > \time() );
+	}
+
+	/**
+	 * 顧客已改選別家時，黑貓PAY 刷卡要等到何時
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @return int 時間戳；0 = 沒有在等，或訂單目前就是黑貓PAY
+	 */
+	private static function get_tcat_waiting_until( \WC_Order $order ): int {
+		return TcatPayGateway::ID === $order->get_payment_method() ? 0 : PendingPaymentWindow::get_waiting_until( $order, TcatPayGateway::ID );
 	}
 
 	/**
