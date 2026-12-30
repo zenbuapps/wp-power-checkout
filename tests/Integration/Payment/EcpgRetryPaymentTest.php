@@ -191,7 +191,8 @@ final class EcpgRetryPaymentTest extends TestCase {
 		$this->assertNotSame( $first, $second );
 		$fresh = \wc_get_order( $order->get_id() );
 		$this->assertInstanceOf( \WC_Order::class, $fresh );
-		$this->assertSame( [ $first, $second ], ( new EcpayMetaKeys( $fresh ) )->get_trade_no_history() );
+		// HPOS 讀 meta 不保證順序，只比對有哪些編號
+		$this->assertEqualsCanonicalizing( [ $first, $second ], ( new EcpayMetaKeys( $fresh ) )->get_trade_no_history() );
 		$this->assertSame( 'mock_token_' . $second, EcpgGateway::get_ecpg_token( $fresh ), '前端拿到的 token 必須對應最新編號' );
 		foreach ( [ $first, $second ] as $trade_no ) {
 			$this->assertSame( $order->get_id(), EcpayMetaKeys::get_order_by_trade_no( $trade_no )?->get_id() );

@@ -241,7 +241,7 @@ final class ConfirmingHidesPaymentEntryTest extends TestCase {
 	}
 
 	/** @group edge */
-	public function test_黑貓PAY自己仍可重新付款_會員訂單列表不變(): void {
+	public function test_黑貓PAY自己仍可重新付款_改選別家後會員訂單列表收起付款(): void {
 		// 黑貓PAY 開啟刷卡頁就可能被記成確認中，照舊可以用黑貓PAY 重新付款
 		$order = $this->create_order( 'tcat_credit' );
 		PendingPaymentWindow::open( $order, TcatPayGateway::ID, self::REF );
@@ -251,8 +251,8 @@ final class ConfirmingHidesPaymentEntryTest extends TestCase {
 
 		$order->set_payment_method( 'bacs' );
 		$order->save();
-		$this->assertFalse( PendingPaymentActions::is_confirming( $order ), '列表的規則沿用四家站內付' );
-		$this->assertArrayHasKey( 'pay', \wc_get_account_orders_actions( $order ) );
+		$this->assertTrue( PendingPaymentActions::is_confirming( $order ), '列表和單張訂單頁一致' );
+		$this->assertArrayNotHasKey( 'pay', \wc_get_account_orders_actions( $order ) );
 	}
 
 	/** @group edge */

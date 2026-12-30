@@ -269,14 +269,15 @@ final class PendingPaymentWindow {
 	/**
 	 * 擋到何時（可能已經過了）
 	 *
-	 * @param \WC_Order $order   訂單
-	 * @param string    $gateway 金流 ID（空字串 = 不分金流）
+	 * @param \WC_Order               $order   訂單
+	 * @param string                  $gateway 金流 ID（空字串 = 不分金流）
+	 * @param array<int, string>|null $refs    只看這些付款編號（null = 不限）
 	 * @return int 時間戳；0 = 沒有在等
 	 */
-	public static function get_waiting_until( \WC_Order $order, string $gateway = '' ): int {
+	public static function get_waiting_until( \WC_Order $order, string $gateway = '', ?array $refs = null ): int {
 		$until = 0;
-		foreach ( self::get_records( $order ) as $record ) {
-			if ( self::STATE_SENT === $record['state'] && \in_array( $gateway, [ '', $record['gateway'] ], true ) ) {
+		foreach ( self::get_records( $order ) as $ref => $record ) {
+			if ( self::STATE_SENT === $record['state'] && \in_array( $gateway, [ '', $record['gateway'] ], true ) && ( null === $refs || \in_array( (string) $ref, $refs, true ) ) ) {
 				$until = \max( $until, $record['since'] + self::WAIT );
 			}
 		}

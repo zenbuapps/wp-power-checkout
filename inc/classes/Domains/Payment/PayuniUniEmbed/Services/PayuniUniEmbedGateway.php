@@ -45,6 +45,7 @@ use J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\Shared\Helpers\TokenTimestam
 use J7\PowerCheckout\Domains\Payment\Shared\Abstracts\AbstractPaymentGateway;
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\OrderStatus;
 use J7\PowerCheckout\Domains\Payment\Shared\Interfaces\IPaymentProvider;
+use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentActions;
 use J7\PowerCheckout\Domains\Payment\Shared\Utils\GatewayUtils;
 use J7\PowerCheckout\Domains\Settings\Services\SettingTabService;
 use J7\PowerCheckout\Plugin;
@@ -339,6 +340,9 @@ final class PayuniUniEmbedGateway extends AbstractPaymentGateway implements IPay
 		}
 		if ( AttemptOutcome::SETTLED === $state ) {
 			return; // 剛查到已付款並結算，頁面顯示的就是付款後的訂單
+		}
+		if ( AttemptOutcome::WAITING !== $state && PendingPaymentActions::is_tcat_confirming( $order ) ) {
+			return; // 上一筆黑貓PAY 刷卡還在確認，頁面上方已有說明，不可再給刷卡區
 		}
 
 		$is_ready = AttemptOutcome::READY === $state;

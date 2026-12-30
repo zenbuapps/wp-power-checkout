@@ -404,7 +404,8 @@ final class EcpayAioRetryPaymentTest extends TestCase {
 		$this->assertNotSame( $first['trade_no'], $second['trade_no'], '重試必須產生新的 MerchantTradeNo' );
 		$meta_keys = new EcpayMetaKeys( $this->fresh( $order ) );
 		$this->assertSame( $second['trade_no'], $meta_keys->get_trade_no() );
-		$this->assertSame( [ $first['trade_no'], $second['trade_no'] ], $meta_keys->get_trade_no_history() );
+		// HPOS 讀 meta 不保證順序（可能依編號字串排序），只比對有哪些編號
+		$this->assertEqualsCanonicalizing( [ $first['trade_no'], $second['trade_no'] ], $meta_keys->get_trade_no_history() );
 	}
 
 	/**
@@ -422,7 +423,7 @@ final class EcpayAioRetryPaymentTest extends TestCase {
 		}
 
 		$this->assertCount( 3, \array_unique( $trade_nos ) );
-		$this->assertSame( $trade_nos, ( new EcpayMetaKeys( $this->fresh( $order ) ) )->get_trade_no_history() );
+		$this->assertEqualsCanonicalizing( $trade_nos, ( new EcpayMetaKeys( $this->fresh( $order ) ) )->get_trade_no_history() );
 	}
 
 	/**
@@ -618,7 +619,7 @@ final class EcpayAioRetryPaymentTest extends TestCase {
 		$new = $this->pay_attempt( $order )['trade_no'];
 
 		$this->assertNotSame( $legacy, $new );
-		$this->assertSame( [ $legacy, $new ], ( new EcpayMetaKeys( $this->fresh( $order ) ) )->get_trade_no_history() );
+		$this->assertEqualsCanonicalizing( [ $legacy, $new ], ( new EcpayMetaKeys( $this->fresh( $order ) ) )->get_trade_no_history() );
 
 		AioCallback::instance()->handle_return( $this->return_payload( $legacy, '2410120000000002' ) );
 		$this->assertSame( 'processing', $this->fresh( $order )->get_status() );

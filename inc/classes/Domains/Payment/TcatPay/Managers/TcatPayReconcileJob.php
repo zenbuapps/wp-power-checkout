@@ -31,6 +31,7 @@ use J7\PowerCheckout\Plugin;
  *  - 延遲可由 filter `power_checkout_tcat_pay_reconcile_delay`（int $default, int $order_id, string $method, int $round）調整，下限 60 秒
  *
  * 除了目前的交易編號，也查先前取過、還沒到期（+ CVS_GRACE）的號碼：顧客取號後改刷卡，手上的號碼仍可繳費。
+ * 結果未定的刷卡（PendingPaymentWindow，例：刷完卡後訂單又改成取號）也會查；刷卡成功導回還在確認時，依 CREDIT_DELAYS 查詢。
  * 其他舊嘗試的付款由 APN（含歷史編號）處理。
  *
  * @see zenbu payments/kolet/kolet-reconcile.cron.ts
@@ -84,7 +85,7 @@ final class TcatPayReconcileJob {
 		$meta = new TcatPayMetaKeys( $order );
 		$meta->update_reconcile_state( 0, 0 );
 		$method = TcatPayMethod::tryFrom( $meta->get_method() );
-		$base   = null !== $method && $method->is_cvs() ? self::CVS_INTERVAL : self::CREDIT_DELAYS[0];
+		$base   = null !== $method && $method->is_cvs() && ! ReturnedPaymentManager::is_waiting( $order ) ? self::CVS_INTERVAL : self::CREDIT_DELAYS[0];
 
 		self::enqueue( $order->get_id(), self::delay( $base, $order->get_id(), $meta->get_method(), 0 ) );
 	}
@@ -113,8 +114,9 @@ final class TcatPayReconcileJob {
 			self::enqueue( $order_id, self::RETRY_DELAY );
 		}
 
+		$cards = \array_slice( PendingPaymentWindow::get_unresolved( $order, TcatPayGateway::ID ), -3 );
 		try {
-			$is_paid = self::query_and_settle( $order, [ $trade_no => $is_cvs ] + \array_fill_keys( self::get_live_codes( $meta ), true ) );
+			$is_paid = self::query_and_settle( $order, [ $trade_no => $is_cvs ] + \array_fill_keys( self::get_live_codes( $meta ), true ) + \array_fill_keys( $cards, false ) );
 		} catch ( \Throwable $e ) {
 			self::handle_failure( $order, $failures, $e );
 			return;
@@ -143,7 +145,7 @@ final class TcatPayReconcileJob {
 			return;
 		}
 
-		$base = $is_cvs ? self::CVS_INTERVAL : ( self::CREDIT_DELAYS[ $round ] ?? self::CVS_INTERVAL );
+		$base = $is_cvs && ! ReturnedPaymentManager::is_waiting( $order ) ? self::CVS_INTERVAL : ( self::CREDIT_DELAYS[ $round ] ?? self::CVS_INTERVAL );
 		self::enqueue( $order_id, self::delay( $base, $order_id, $meta->get_method(), $round ) );
 	}
 
@@ -171,6 +173,9 @@ final class TcatPayReconcileJob {
 			if ( StatusManager::is_platform_paid( $query, $is_cvs ) ) {
 				( new StatusManager( $order ) )->settle_paid( $query, $trade_no, "{$trade_no}:RECONCILE", null, \__( '自動補單', 'power_checkout' ), $is_cvs );
 				return true;
+			}
+			if ( ! $is_cvs ) {
+				ReturnedPaymentManager::close_if_failed( $order, $trade_no, $query );
 			}
 		}
 		if ( \count( $errors ) === \count( $trades ) && $errors ) {
