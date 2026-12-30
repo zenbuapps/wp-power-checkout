@@ -308,6 +308,10 @@ final class ProviderRegister {
 				$result = 'cancel' === $action ? $provider->cancel( $order ) : InvoiceIssueFailureService::try_issue( $provider, $order, $id );
 
 				if (\is_wp_error( $result )) {
+					// 發票金額 0 元不需開立：不是失敗，換下一家結果也一樣（備註已由共用服務寫入）
+					if (InvoiceIssueFailureService::is_not_required( $result )) {
+						return;
+					}
 					self::note_provider_error( $order, $result, $action_label, $id );
 					$issue_error = $result;
 					$issue_by    = $id;

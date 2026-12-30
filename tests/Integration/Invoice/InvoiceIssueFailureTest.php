@@ -58,6 +58,11 @@ final class InvoiceIssueFailureTest extends TestCase {
 		parent::tear_down();
 	}
 
+	/** 訂單預設有金額：0 元訂單不需開立發票，不會走到失敗流程（見 ZeroAmountInvoiceTest） */
+	protected function create_wc_order( array $args = [] ): \WC_Order {
+		return parent::create_wc_order( $args + [ 'total' => '100' ] );
+	}
+
 	/** 攔截信件（只收本功能的信） */
 	public function capture_mail( mixed $pre, array $atts ): bool {
 		if (\str_contains( (string) $atts['subject'], '發票開立失敗' )) {

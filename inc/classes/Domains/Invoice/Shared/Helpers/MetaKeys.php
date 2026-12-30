@@ -34,6 +34,9 @@ class MetaKeys {
 	/** @var string 已寄信通知過的失敗原因簽章（避免相同原因重複寄信） */
 	private const ISSUE_FAILURE_NOTIFIED_KEY = '_pc_invoice_issue_failure_notified';
 
+	/** @var string 已留下「金額 0 元，不需開立發票」備註；值為訂單 ID，meta 被複製到其他訂單時不會誤判 */
+	private const ZERO_AMOUNT_NOTED_KEY = '_pc_invoice_zero_amount_noted';
+
 	/** Construct */
 	public function __construct(
 		private readonly \WC_Order $order,
@@ -186,6 +189,17 @@ class MetaKeys {
 	public function add_notified_failure( string $signature ): void {
 		$signatures = \array_unique( [ ...$this->get_notified_failures(), $signature ] );
 		$this->order->update_meta_data( self::ISSUE_FAILURE_NOTIFIED_KEY, \array_values( $signatures ) );
+		$this->order->save_meta_data();
+	}
+
+	/** @return bool 這張訂單是否已留下「金額 0 元，不需開立發票」備註 */
+	public function is_zero_amount_noted(): bool {
+		return (string) $this->order->get_id() === (string) $this->order->get_meta( self::ZERO_AMOUNT_NOTED_KEY );
+	}
+
+	/** @return void 記下已留備註，重複觸發時不再寫 */
+	public function mark_zero_amount_noted(): void {
+		$this->order->update_meta_data( self::ZERO_AMOUNT_NOTED_KEY, (string) $this->order->get_id() );
 		$this->order->save_meta_data();
 	}
 

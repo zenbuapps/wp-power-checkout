@@ -205,6 +205,10 @@ final class InvoiceApiService extends ApiBase {
 		$raw_code    = NormalizedError::get_raw_code( $result );
 		$message     = $result->get_error_message();
 
+		if (InvoiceIssueFailureService::is_not_required( $result )) {
+			$http_status = 422; // 請求沒問題，只是這張訂單不需要開立
+		}
+
 		return new \WP_REST_Response(
 			[
 				'code'       => $error_code,

@@ -6,6 +6,7 @@ import {
 	resolveErrorMessage,
 	resolveErrorDomain,
 	getNormalizedError,
+	INVOICE_NOT_REQUIRED,
 } from '@/utils/error-code'
 
 // 403（nonce / cookie 過期）時的確認對話框文案
@@ -73,14 +74,15 @@ apiClient.interceptors.response.use(
 		}
 
 		// 依請求路徑分領域（物流 API 的 AUTH 不可顯示「金流 / 發票」文案）
+		const isNotRequired = normalized.error_code === INVOICE_NOT_REQUIRED
 		ElNotification({
-			title: '發生 API 錯誤',
+			title: isNotRequired ? '不需開立發票' : '發生 API 錯誤',
 			message: resolveErrorMessage(
 				normalized,
 				resolveErrorDomain(error?.config?.url)
 			),
 			position: 'bottom-right',
-			type: 'error',
+			type: isNotRequired ? 'info' : 'error',
 		})
 
 		// 返回錯誤（呼叫端 onError 仍可讀 error_code 做進一步分支）

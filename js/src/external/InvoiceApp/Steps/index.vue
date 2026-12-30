@@ -17,7 +17,12 @@ import {
 } from '@/external/InvoiceApp/Shared/feedback'
 import { DEFAULT_FORM, getSavedForm } from '@/external/InvoiceApp/Shared/form'
 import { TFormData } from '@/external/InvoiceApp/Shared/types'
-import { resolveErrorMessage, getNormalizedError } from '@/utils/error-code'
+import {
+	resolveErrorMessage,
+	getNormalizedError,
+	isErrorCode,
+	INVOICE_NOT_REQUIRED,
+} from '@/utils/error-code'
 import {
 	getInvoiceFieldError,
 	toInvoicePayload,
@@ -62,6 +67,9 @@ const next = () => {
 // 開立失敗的原因：通知幾秒後會消失，留在對話框內方便對照修改
 const issueError = ref('')
 
+// 發票金額 0 元不需開立：不是失敗，用一般提示顯示
+const isNotRequired = ref(false)
+
 const { mutate: issueInvoice, isPending } = useMutation({
 	mutationFn: async ({ orderId, data }: { orderId: string; data: TFormData }) =>
 		await apiClient.post(`/invoices/issue/${orderId}`, data),
@@ -74,12 +82,15 @@ const { mutate: issueInvoice, isPending } = useMutation({
 	},
 	onError: (err) => {
 		notifyIfSilent(err, '開立發票')
+		isNotRequired.value = isErrorCode(err, INVOICE_NOT_REQUIRED)
 
 		// interceptor 已用 error_code 對照彈出使用者通知；此處解析出同一則
 		// 精確訊息供 debug log（取代純粹的 console.error）。
 		const normalized = getNormalizedError(err)
 		issueError.value =
 			normalized?.message || '沒有收到結果，請重新整理訂單確認後再試'
+		if (isNotRequired.value) return
+
 		// eslint-disable-next-line no-console
 		console.error(
 			'發行電子發票失敗',
@@ -346,8 +357,9 @@ const rules: FormRules<TFormData> = {
 	<el-alert
 		v-if="issueError"
 		class="mb-6"
-		type="error"
-		title="發票開立失敗"
+		:class="{ 'pc-invoice-not-required': isNotRequired }"
+		:type="isNotRequired ? 'info' : 'error'"
+		:title="isNotRequired ? '這張訂單不需開立發票' : '發票開立失敗'"
 		:description="issueError"
 		show-icon
 		:closable="false"
@@ -414,6 +426,12 @@ const rules: FormRules<TFormData> = {
 /* 紅字（絕對定位、高約 14px）下方留空間，不要貼到下一欄標題（#143） */
 .pc-invoice-form .el-form-item {
 	margin-bottom: 26px;
+}
+
+/* 一般提示的預設淺灰字對比不足，改用深色字 */
+.el-alert.is-light.pc-invoice-not-required .el-alert__title,
+.el-alert.is-light.pc-invoice-not-required .el-alert__description {
+	color: #303133;
 }
 
 /* 佈景常替 input 加底色，在 Element Plus 外框內會變成一塊灰底 */
