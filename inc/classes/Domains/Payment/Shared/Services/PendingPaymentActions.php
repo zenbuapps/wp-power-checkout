@@ -8,6 +8,7 @@ use J7\PowerCheckout\Domains\Payment\Ecpg;
 use J7\PowerCheckout\Domains\Payment\Paynow;
 use J7\PowerCheckout\Domains\Payment\PayuniUniEmbed;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment;
+use J7\PowerCheckout\Domains\Payment\TcatPay\Managers\ReturnedPaymentManager;
 use J7\PowerCheckout\Domains\Payment\TcatPay\Services\TcatPayGateway;
 use J7\PowerCheckout\Plugin;
 
@@ -161,8 +162,8 @@ final class PendingPaymentActions {
 	 * 任何要顯示繳費資訊的地方（完成頁、會員訂單頁）先問這裡；回 true 時改顯示 get_notice_html()。
 	 * 有結果、過了等待時間或商家放行後回 false，就照常顯示。只讀訂單上的紀錄，不連線、不寫入、不拋例外。
 	 *
-	 * 比 is_confirming() 多一種：顧客已改選別家，但黑貓PAY 刷卡的結果還沒確定。訂單目前就是黑貓PAY 時不算，
-	 * 因為開啟刷卡頁就可能被記成確認中，照舊可以用黑貓PAY 重新付款（見 TcatPayGateway::get_pending_message()）。
+	 * 比 is_confirming() 多了黑貓PAY 刷卡：已改選別家時，結果還沒確定就算；訂單目前就是黑貓PAY（含 ATM / ibon）時，
+	 * 只有刷卡成功導回才算，因為開啟刷卡頁就可能被記成確認中，照舊可以用黑貓PAY 重新付款（見 TcatPayGateway::get_pending_message()）。
 	 *
 	 * @param \WC_Order $order 訂單
 	 * @return bool
@@ -172,13 +173,13 @@ final class PendingPaymentActions {
 	}
 
 	/**
-	 * 顧客已改選別家時，黑貓PAY 刷卡要等到何時
+	 * 黑貓PAY 刷卡要等到何時
 	 *
 	 * @param \WC_Order $order 訂單
-	 * @return int 時間戳；0 = 沒有在等，或訂單目前就是黑貓PAY
+	 * @return int 時間戳；0 = 沒有在等
 	 */
 	private static function get_tcat_waiting_until( \WC_Order $order ): int {
-		return TcatPayGateway::ID === $order->get_payment_method() ? 0 : PendingPaymentWindow::get_waiting_until( $order, TcatPayGateway::ID );
+		return TcatPayGateway::ID === $order->get_payment_method() ? ReturnedPaymentManager::get_waiting_until( $order ) : PendingPaymentWindow::get_waiting_until( $order, TcatPayGateway::ID );
 	}
 
 	/**

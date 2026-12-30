@@ -101,6 +101,8 @@ final class ProviderRegister {
 		// 通知端點須恆常可達，gateway 停用期間在途訂單仍須能補單；入帳一律以平台查詢為準；block 整合由 GatewayUtils 守衛，未啟用時 no-op）。
 		TcatPay\Http\TcatPayCallback::register_hooks();
 		TcatPay\Managers\TcatPayReconcileJob::register_hooks();
+		// 改選別家後舊分頁才刷完卡導回；早於各金流的 before_page_render（10），避免又把顧客導去付款
+		\add_action( 'wp', [ TcatPay\Services\TcatPayGateway::class, 'handle_return_after_switch' ], 5 );
 		// 上一筆黑貓PAY 刷卡結果未定時，擋下改用別家付款
 		Shared\Services\PendingPaymentWindow::register_hooks();
 		\add_filter( Shared\Services\PendingPaymentGuard::FILTER, [ TcatPay\Services\TcatPayGateway::class, 'get_pending_message' ], 10, 3 );

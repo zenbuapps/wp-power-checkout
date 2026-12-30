@@ -17,6 +17,7 @@ use J7\PowerCheckout\Domains\Payment\TcatPay\Shared\Enums\TcatPayMethod;
  * | `_pc_tcat_pay_charge_amount` | 送平台的金額快照（元，整數）；金額守衛與退款 order_amount 依據 |
  * | `_pc_tcat_pay_payment_url` | COCS 刷卡短網址 |
  * | `_pc_tcat_pay_payment_url_at` | 顧客前往刷卡頁的時間；改用別家付款最多等 30 分鐘，由此起算 |
+ * | `_pc_tcat_pay_returned` | 刷卡成功導回（驗章正確）的交易編號 => `1` 結果未定 / `0` 已確認失敗（ReturnedPaymentManager） |
  * | `_pc_tcat_pay_payment_info` | CVS / ATM 取號資訊（ibon_code / virtual_account / expire_date…） |
  * | `_pc_tcat_pay_code_history` | 每次取號一筆 meta row（trade_no / method / expire_date）；取號後改刷卡，舊代碼仍可繳費 |
  * | `_pc_tcat_pay_payment_detail` | 平台查詢確認已付款時的查詢結果 |
@@ -32,6 +33,7 @@ final class TcatPayMetaKeys {
 	public const CHARGE_AMOUNT_KEY      = '_pc_tcat_pay_charge_amount';
 	public const PAYMENT_URL_KEY        = '_pc_tcat_pay_payment_url';
 	public const PAYMENT_URL_AT_KEY     = '_pc_tcat_pay_payment_url_at';
+	public const RETURNED_KEY           = '_pc_tcat_pay_returned';
 	public const PAYMENT_INFO_KEY       = '_pc_tcat_pay_payment_info';
 	public const CODE_HISTORY_KEY       = '_pc_tcat_pay_code_history';
 	public const PAYMENT_DETAIL_KEY     = '_pc_tcat_pay_payment_detail';
@@ -162,6 +164,25 @@ final class TcatPayMetaKeys {
 		$this->order->update_meta_data( self::PAYMENT_URL_KEY, $url );
 		$this->order->update_meta_data( self::PAYMENT_URL_AT_KEY, (string) \time() );
 		$this->order->save();
+	}
+
+	/** @return array<array-key, bool> 刷卡成功導回過的交易編號 => 結果是否還沒確定 */
+	public function get_returned(): array {
+		return \array_map( static fn( mixed $value ): bool => '1' === $value, self::to_array( $this->order->get_meta( self::RETURNED_KEY ) ) );
+	}
+
+	/**
+	 * 記錄刷卡成功導回的交易編號
+	 *
+	 * @param string $trade_no     交易編號
+	 * @param bool   $is_undecided 結果是否還沒確定
+	 * @return void
+	 */
+	public function update_returned( string $trade_no, bool $is_undecided ): void {
+		$values              = self::to_array( $this->order->get_meta( self::RETURNED_KEY ) );
+		$values[ $trade_no ] = $is_undecided ? '1' : '0';
+		$this->order->update_meta_data( self::RETURNED_KEY, $values );
+		$this->order->save_meta_data();
 	}
 
 	/** @return array<string, mixed> 取號資訊 */
