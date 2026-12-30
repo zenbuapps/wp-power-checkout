@@ -88,6 +88,26 @@ watch(
 	--el-menu-item-height: 2rem;
 }
 
+/*
+ * 警告 / 說明框的文字色（issue #231）：Element Plus 預設的橘字、灰字對比只有 2.0 / 2.8
+ * 只改文字（含圖示）顏色，底色與尺寸不變；色票對齊 zenbu-site-2.0（amber-800 / gray-600）
+ */
+:deep(.el-alert--warning.is-light),
+:deep(.el-alert--warning.is-light .el-alert__description) {
+	color: #92400e;
+}
+
+:deep(.el-alert--info.is-light),
+:deep(.el-alert--info.is-light .el-alert__description) {
+	color: #4b5563;
+}
+
+:deep(.el-alert--warning.is-light .el-link),
+:deep(.el-alert--info.is-light .el-link) {
+	--el-link-text-color: #1d4ed8;
+	--el-link-hover-text-color: #1e40af;
+}
+
 @media (max-width: 809px) {
 	/*
 	 * 窄寬：單行、可橫捲的底線頁籤列（issue #104，對齊 zenbu-site-2.0 AdminTabStrip）
@@ -97,6 +117,7 @@ watch(
 	 * - 不用背景色表示 hover / focus（手機點過會殘留灰塊，看起來像第二個選中項）
 	 */
 	.el-menu--vertical {
+		--el-menu-base-level-padding: 0.75rem; /* #230：頁籤左右內距；直接寫 padding 會被 Element Plus 權重更高的規則蓋掉 */
 		display: flex;
 		flex-wrap: nowrap;
 		align-items: stretch;
@@ -109,13 +130,31 @@ watch(
 		border-bottom: 0;
 		box-shadow: inset 0 -1px 0 var(--el-menu-border-color);
 		margin-bottom: 1rem;
+
+		/* #230：還有內容的那一側顯示淡影；前兩層跟著內容捲動，捲到底時把淡影蓋掉（放得下時兩側都不顯示），顏色同 WordPress 後台底色 */
+		background-image:
+			linear-gradient(to right, #f0f0f1 40%, transparent),
+			linear-gradient(to left, #f0f0f1 40%, transparent),
+			linear-gradient(to right, rgb(0 0 0 / 22%), transparent),
+			linear-gradient(to left, rgb(0 0 0 / 22%), transparent);
+		background-position:
+			left center,
+			right center,
+			left center,
+			right center;
+		background-repeat: no-repeat;
+		background-size:
+			2.5rem 100%,
+			2.5rem 100%,
+			1rem 100%,
+			1rem 100%;
+		background-attachment: local, local, scroll, scroll;
 	}
 
 	.el-menu--vertical :deep(.el-menu-item) {
 		flex: 0 0 auto;
 		height: 2.5rem;
 		line-height: 2.5rem;
-		padding-inline: 0.75rem;
 		white-space: nowrap;
 		font-weight: 500;
 		color: #50575e;

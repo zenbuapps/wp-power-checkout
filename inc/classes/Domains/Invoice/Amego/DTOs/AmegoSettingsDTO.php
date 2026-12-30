@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace J7\PowerCheckout\Domains\Invoice\Amego\DTOs;
 
 use J7\PowerCheckout\Domains\Invoice\Amego\Services\AmegoProvider;
+use J7\PowerCheckout\Plugin;
 use J7\PowerCheckout\Shared\DTOs\BaseSettingsDTO;
 use J7\PowerCheckout\Shared\Enums\Mode;
 use J7\PowerCheckout\Shared\Utils\ProviderUtils;
@@ -17,7 +18,7 @@ final class AmegoSettingsDTO extends BaseSettingsDTO {
 	public string $id = AmegoProvider::ID;
 
 	/** @var string 付款方式 icon */
-	public string $icon = 'https://invoice-static.amego.tw/www/images/amego_20231206.svg'; // 'https://invoice-static.amego.tw/www/images/amego_1024_icon.png'
+	public string $icon = '';
 
 	/** @var string 前台顯示付款方式標題 */
 	public string $title = '光貿電子發票';
@@ -69,11 +70,15 @@ final class AmegoSettingsDTO extends BaseSettingsDTO {
 	}
 
 	/**
-	 * 實例化後，如果是 測試模式就修改屬性
+	 * 實例化後，帶入外掛內的 icon；如果是 測試模式就修改屬性
+	 *
+	 * Icon 一律覆寫（與其他三家相同）：儲存設定時會把整份設定寫回資料庫，既有站台存的是舊的外部白字 logo 網址（issue #229）
 	 *
 	 * @return void
 	 */
 	protected function after_init(): void {
+		$this->icon = Plugin::$url . '/inc/assets/images/icons/amego.png';
+
 		if (Mode::TEST === $this->mode) {
 			$this->invoice = '12345678';
 			$this->app_key = 'sHeq7t8G1wiQvhAuIM27';

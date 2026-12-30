@@ -103,7 +103,7 @@ const bodyId = `pc-help-note-${useId()}`
 	flex: none;
 	align-items: center;
 	gap: 0.125rem;
-	color: var(--el-color-primary, #409eff);
+	color: #1d4ed8; /* #231：主色淺藍在淺灰底上對比只有 2.7 */
 	white-space: nowrap;
 }
 
