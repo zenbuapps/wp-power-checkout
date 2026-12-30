@@ -49,6 +49,15 @@ export const ERROR_CODE = {
 	UNKNOWN: 'UNKNOWN',
 } as const
 
+/**
+ * 訂單的發票金額為 0 元，不需開立發票
+ *
+ * 不是失敗，因此不屬於上面 10 個錯誤分類；畫面用一般提示顯示後端的說明。
+ *
+ * @see InvoiceIssueFailureService::NOT_REQUIRED_CODE
+ */
+export const INVOICE_NOT_REQUIRED = 'INVOICE_NOT_REQUIRED'
+
 /** 正規化錯誤碼字面量聯集型別 */
 export type TErrorCode = (typeof ERROR_CODE)[keyof typeof ERROR_CODE]
 
@@ -197,6 +206,9 @@ export function getNormalizedError(
  * @param code  欲比對的正規化錯誤碼
  * @return 命中回 true
  */
-export function isErrorCode(error: unknown, code: TErrorCode): boolean {
+export function isErrorCode(
+	error: unknown,
+	code: TErrorCode | typeof INVOICE_NOT_REQUIRED
+): boolean {
 	return getNormalizedError(error)?.error_code === code
 }

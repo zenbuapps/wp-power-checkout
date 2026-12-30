@@ -22,6 +22,9 @@ final class InvoiceIssueFailureService {
 	/** @var int 失敗原因長度上限（服務商可能回傳整頁錯誤內容） */
 	private const REASON_MAX_LENGTH = 300;
 
+	/** @var string 發票金額為 0 元、不需開立時的錯誤碼（不是失敗，不使用 ErrorCode 的失敗分類） */
+	public const NOT_REQUIRED_CODE = 'INVOICE_NOT_REQUIRED';
+
 	/** @return void */
 	public static function register_hooks(): void {
 		\add_filter( 'woocommerce_email_classes', [ __CLASS__, 'add_email_class' ] );
@@ -43,7 +46,7 @@ final class InvoiceIssueFailureService {
 	}
 
 	/**
-	 * 開立發票並記錄結果
+	 * 開立發票並記錄結果；發票金額為 0 元時略過，回傳 NOT_REQUIRED_CODE 但不記為失敗
 	 *
 	 * @param IInvoiceService $provider    發票服務商
 	 * @param \WC_Order       $order       訂單
@@ -52,7 +55,7 @@ final class InvoiceIssueFailureService {
 	 */
 	public static function issue( IInvoiceService $provider, \WC_Order $order, string $provider_id ): array|\WP_Error {
 		$result = self::try_issue( $provider, $order, $provider_id );
-		if (\is_wp_error( $result )) {
+		if (\is_wp_error( $result ) && !self::is_not_required( $result )) {
 			self::record( $order, $result, $provider_id );
 		}
 		return $result;
@@ -67,6 +70,10 @@ final class InvoiceIssueFailureService {
 	 * @return array<string, mixed>|\WP_Error
 	 */
 	public static function try_issue( IInvoiceService $provider, \WC_Order $order, string $provider_id ): array|\WP_Error {
+		if (self::is_zero_amount( $order )) {
+			return self::skip_zero_amount( $order );
+		}
+
 		try {
 			/** @var array<string, mixed>|\WP_Error $result */
 			$result = $provider->issue( $order );
@@ -79,6 +86,49 @@ final class InvoiceIssueFailureService {
 			self::clear( $order );
 		}
 		return $result;
+	}
+
+	/**
+	 * 是否為「發票金額 0 元，不需開立」的結果
+	 *
+	 * @param \WP_Error $error 開立結果
+	 * @return bool
+	 */
+	public static function is_not_required( \WP_Error $error ): bool {
+		return self::NOT_REQUIRED_CODE === $error->get_error_code();
+	}
+
+	/**
+	 * 發票金額是否為 0 元（已開立過的訂單不算，交給服務商回傳原本的發票）
+	 *
+	 * 四家服務商的發票總額都是訂單總額四捨五入到整數，已含運費、手續費與折扣，所以不能只看商品單價。
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @return bool
+	 */
+	private static function is_zero_amount( \WC_Order $order ): bool {
+		return 0 === (int) \round( (float) $order->get_total() ) && !( new MetaKeys( $order ) )->get_issued_data();
+	}
+
+	/**
+	 * 略過 0 元發票：留一則訂單備註（只留一次），並清除先前的失敗紀錄
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @return \WP_Error
+	 */
+	private static function skip_zero_amount( \WC_Order $order ): \WP_Error {
+		$message = \__( '發票金額為 0 元，不需開立發票', 'power_checkout' );
+		self::clear( $order );
+		try {
+			$meta_keys = new MetaKeys( $order );
+			if (!$meta_keys->is_zero_amount_noted()) {
+				$meta_keys->mark_zero_amount_noted();
+				$order->add_order_note( $message );
+			}
+		} catch (\Throwable $e) {
+			Plugin::logger( "記錄 0 元訂單不需開立發票時發生錯誤 #{$order->get_id()}： {$e->getMessage()}", 'error', [], 5 );
+		}
+		return new \WP_Error( self::NOT_REQUIRED_CODE, $message );
 	}
 
 	/**
