@@ -435,7 +435,6 @@ final class TcatPayGateway extends AbstractPaymentGateway implements IGateway {
 			return;
 		}
 
-		$meta = new TcatPayMetaKeys( $order );
 		if ( ! self::is_cvs_order( $order ) ) {
 			$url   = \esc_url( $order->get_checkout_payment_url() );
 			$title = \esc_html__( '尚未完成信用卡付款', 'power_checkout' );
@@ -447,31 +446,31 @@ final class TcatPayGateway extends AbstractPaymentGateway implements IGateway {
 			return;
 		}
 
-		$info   = $meta->get_payment_info();
-		$labels = [
-			'ibon_code'       => \__( 'ibon 繳費代碼', 'power_checkout' ),
-			'virtual_account' => \__( 'ATM 虛擬帳號', 'power_checkout' ),
-			'bank_id'         => \__( '銀行代碼', 'power_checkout' ),
-			'bill_amount'     => \__( '繳費金額', 'power_checkout' ),
-			'expire_date'     => \__( '繳費期限', 'power_checkout' ),
-		];
-		$rows   = '';
-		foreach ( $labels as $key => $label ) {
-			if ( isset( $info[ $key ] ) && \is_scalar( $info[ $key ] ) && '' !== (string) $info[ $key ] ) {
-				$label_html = \esc_html( $label );
-				$value_html = \esc_html( (string) $info[ $key ] );
-				$rows      .= "<tr><th>{$label_html}</th><td><strong>{$value_html}</strong></td></tr>";
-			}
-		}
-		if ( '' === $rows ) {
+		// 已取消 / 已退款的訂單不可再請顧客繳費
+		$info = $order->has_status( [ 'cancelled', 'refunded' ] ) ? null : PaymentInfoResolver::from_order( $order );
+		if ( null === $info ) {
 			return;
 		}
 
-		$title = \esc_html__( '黑貓PAY 繳費資訊', 'power_checkout' );
-		$html  = <<<HTML
-		<section class="pc-tcat-pay-payment-info"><h2>{$title}</h2><table class="shop_table">{$rows}</table></section>
-		HTML;
-		echo \wp_kses_post( $html );
+		echo PaymentInfoView::get_html( // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- 內容已逐欄 escape
+			$info,
+			'pc-tcat-pay-payment-info',
+			\__( '請於繳費期限內完成付款，付款完成後訂單會自動更新。', 'power_checkout' ),
+			self::get_payment_info_extra_rows( $order )
+		);
+	}
+
+	/**
+	 * 「繳費資訊」區塊的黑貓PAY 專屬欄位（完成頁與會員訂單頁共用）
+	 *
+	 * 繳費金額可能含代收手續費，與訂單總額不同，須照平台回傳的金額列出。
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @return array<string, string> 欄位名稱 => 值（未 escape）；平台沒回金額時為空陣列
+	 */
+	public static function get_payment_info_extra_rows( \WC_Order $order ): array {
+		$bill_amount = ( new TcatPayMetaKeys( $order ) )->get_payment_info()['bill_amount'] ?? null;
+		return \is_scalar( $bill_amount ) && '' !== (string) $bill_amount ? [ \__( '繳費金額', 'power_checkout' ) => (string) $bill_amount ] : [];
 	}
 
 	/**
