@@ -50,6 +50,16 @@ final class EcpayBlocksSavedCardsTest extends TestCase {
 		\do_action( 'woocommerce_blocks_payment_method_type_registration', new PaymentMethodRegistry() );
 	}
 
+	/** WooCommerce 以靜態屬性快取「是否為結帳頁」，同一程序內換頁要清掉，否則會拿到前一個測試的結果 */
+	private function reset_page_type_cache(): void {
+		$class = \Automattic\WooCommerce\Blocks\Utils\CartCheckoutUtils::class;
+		foreach ( [ 'is_checkout_page', 'is_cart_page' ] as $prop ) {
+			if ( \property_exists( $class, $prop ) ) {
+				( new \ReflectionProperty( $class, $prop ) )->setValue( null, null );
+			}
+		}
+	}
+
 	/** 開啟結帳頁 */
 	private function open_checkout( string $content ): void {
 		$page = self::factory()->post->create(
@@ -59,6 +69,7 @@ final class EcpayBlocksSavedCardsTest extends TestCase {
 			]
 			);
 		\update_option( 'woocommerce_checkout_page_id', $page );
+		$this->reset_page_type_cache();
 		$this->go_to( (string) \get_permalink( $page ) );
 	}
 
@@ -79,6 +90,7 @@ final class EcpayBlocksSavedCardsTest extends TestCase {
 
 	/** @group edge */
 	public function test_傳統結帳與會員中心照舊列出(): void {
+		$this->reset_page_type_cache();
 		$all = [ 'cheque', AioRedirectGateway::ID, EcpgGateway::ID ];
 		$this->assertSame( $all, $this->listed(), '會員中心' );
 		$this->open_checkout( '[woocommerce_checkout]' );
