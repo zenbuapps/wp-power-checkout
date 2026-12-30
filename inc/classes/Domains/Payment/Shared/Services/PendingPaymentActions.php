@@ -49,14 +49,15 @@ final class PendingPaymentActions {
 		if ( ! \is_array( $actions ) || ! $order instanceof \WC_Order ) {
 			return $actions;
 		}
-		// 完成頁已經請顧客不要重複付款（含黑貓PAY 刷卡），下方訂單明細也不可留著付款按鈕
-		if ( ! ( \is_wc_endpoint_url( 'order-received' ) ? self::should_hide_payment_entry( $order ) : self::is_confirming( $order ) ) ) {
+		// 訂單詳情與完成頁已經請顧客不要重複付款（含黑貓PAY 刷卡），下方訂單明細也不可留著付款按鈕
+		$has_notice = \is_wc_endpoint_url( 'view-order' ) || \is_wc_endpoint_url( 'order-received' );
+		if ( ! ( $has_notice ? self::should_hide_payment_entry( $order ) : self::is_confirming( $order ) ) ) {
 			return $actions;
 		}
 		unset( $actions['pay'], $actions['cancel'] );
 
-		// 訂單詳情與完成頁已經有說明，不用再連到同一頁
-		if ( ! \is_wc_endpoint_url( 'view-order' ) && ! \is_wc_endpoint_url( 'order-received' ) ) {
+		// 已經有說明的頁面，不用再連到同一頁
+		if ( ! $has_notice ) {
 			$actions[ self::ACTION ] = [
 				'url'        => $order->get_view_order_url(),
 				'name'       => \__( '付款確認中', 'power_checkout' ),
@@ -85,14 +86,14 @@ final class PendingPaymentActions {
 	}
 
 	/**
-	 * 我的帳號訂單詳情
+	 * 我的帳號訂單詳情（繳費資訊這時不顯示，見 PaymentInfoView::render_view_order）
 	 *
 	 * @param mixed $order_id 訂單 ID
 	 * @return void
 	 */
 	public static function render_view_order_notice( mixed $order_id ): void {
 		$order = \is_numeric( $order_id ) ? \wc_get_order( (int) $order_id ) : false;
-		if ( $order instanceof \WC_Order && self::is_confirming( $order ) ) {
+		if ( $order instanceof \WC_Order && self::should_hide_payment_entry( $order ) ) {
 			echo self::get_notice_html( $order ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- 已 escape
 		}
 	}

@@ -73,13 +73,13 @@ final class PaymentInfoView {
 	}
 
 	/**
-	 * 訂單待付款且已取號時的繳費資訊
+	 * 訂單待付款且已取號時的繳費資訊；有付款還在確認時不給，避免顧客照舊代碼再付一次
 	 *
 	 * @param \WC_Order $order 訂單
-	 * @return PaymentInfoDTO|null 已付款、已取消、沒取號或不是取號型付款時回 null
+	 * @return PaymentInfoDTO|null 已付款、已取消、沒取號、付款確認中或不是取號型付款時回 null
 	 */
 	private static function get_payable_info( \WC_Order $order ): ?PaymentInfoDTO {
-		if ( ! \in_array( $order->get_payment_method(), self::GATEWAY_IDS, true ) || ! $order->needs_payment() ) {
+		if ( ! \in_array( $order->get_payment_method(), self::GATEWAY_IDS, true ) || ! $order->needs_payment() || PendingPaymentActions::should_hide_payment_entry( $order ) ) {
 			return null;
 		}
 		return PaymentInfoResolver::from_order( $order );
@@ -90,6 +90,7 @@ final class PaymentInfoView {
 	 *
 	 * 內容與訂單完成頁相同；重新付款由 WooCommerce 訂單明細的「付款」按鈕負責，這裡不再放。
 	 * 顧客常隔幾天才回來看，過了繳費期限改為提醒不要再繳。
+	 * 付款確認中時不列出，說明由 PendingPaymentActions::render_view_order_notice() 顯示。
 	 *
 	 * @param mixed $order_id 訂單 ID
 	 * @return void
