@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace J7\PowerCheckout\Domains\Payment\TcatPay\Managers;
 
+use J7\PowerCheckout\Domains\Payment\Shared\Helpers\HandledPayments;
 use J7\PowerCheckout\Domains\Payment\Shared\Helpers\OrderLock;
 use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentWindow;
 use J7\PowerCheckout\Domains\Payment\TcatPay\Services\TcatPayGateway;
@@ -38,8 +39,8 @@ final class ReturnedPaymentManager {
 			PendingPaymentWindow::LOCK_SCOPE,
 			static function () use ( $order, $trade_no ): bool {
 				$meta = new TcatPayMetaKeys( $order );
-				if ( isset( $meta->get_returned()[ $trade_no ] ) || $order->is_paid() || $order->has_status( 'refunded' ) ) {
-					return false;
+				if ( isset( $meta->get_returned()[ $trade_no ] ) || $order->is_paid() || $order->has_status( 'refunded' ) || ( new HandledPayments( $order ) )->contains( $trade_no ) ) {
+					return false; // 已入帳過的訂單，商家可能又改回等待付款，舊的導回網址不可再擋住顧客
 				}
 				// 先前可能因為打開刷卡頁就記過一筆，改由刷卡完成的現在起算
 				PendingPaymentWindow::restart( $order, TcatPayGateway::ID, $trade_no );

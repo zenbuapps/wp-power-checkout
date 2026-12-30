@@ -4,6 +4,12 @@ declare( strict_types=1 );
 
 namespace Tests\Integration\Payment;
 
+use J7\PowerCheckout\Domains\Payment\EcpayAIO\Shared\Helpers\EcpayMetaKeys;
+use J7\PowerCheckout\Domains\Payment\Ecpg\Services\EcpgGateway;
+use J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\DTOs\PayuniUniEmbedSettingsDTO;
+use J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\Managers\AttemptManager;
+use J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\Services\PayuniUniEmbedGateway;
+use J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\Shared\Helpers\PayuniUniEmbedMetaKeys;
 use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentActions;
 use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentWindow;
 use J7\PowerCheckout\Domains\Payment\TcatPay\Http\TcatPayApiClient;
@@ -11,6 +17,7 @@ use J7\PowerCheckout\Domains\Payment\TcatPay\Managers\TcatPayReconcileJob;
 use J7\PowerCheckout\Domains\Payment\TcatPay\Services\TcatPayGateway;
 use J7\PowerCheckout\Domains\Payment\TcatPay\Shared\Helpers\TcatPayChecksum;
 use J7\PowerCheckout\Domains\Payment\TcatPay\Shared\Helpers\TcatPayMetaKeys;
+use J7\PowerCheckout\Domains\Settings\Services\SettingTabService;
 use Tests\Integration\Payment\Doubles\TcatPayTestTrait;
 use Tests\Integration\TestCase;
 
@@ -381,5 +388,220 @@ final class TcatPayReturnedConfirmingTest extends TestCase {
 		$this->return_to_store( $order );
 		$this->assertSame( [], PendingPaymentWindow::get_unresolved( $this->reload( $order ), TcatPayGateway::ID ) );
 		$this->assertFalse( $this->next_run( $order ) );
+	}
+
+	/**
+	 * 商家把已入帳的訂單改回等待付款：平台一直回覆已付款，不可因此又記成確認中
+	 *
+	 * @group security
+	 * @dataProvider provide_storage
+	 */
+	public function test_已入帳的訂單改回等待付款_可以重新付款( bool $hpos ): void {
+		$this->use_storage( $hpos );
+		$order = $this->create_order();
+		$this->set_code( 15 );
+		$this->return_to_store( $order );
+		$this->assertSame( 'processing', $this->reload( $order )->get_status() );
+		$this->reload( $order )->update_status( 'pending' );
+
+		$this->assertSame( '', $this->switch_method( $order, TcatPayGateway::ID ), '黑貓PAY 應放行' );
+		$this->assertFalse( PendingPaymentWindow::is_waiting( $this->reload( $order ) ) );
+		$this->set_code( null );
+		$this->return_to_store( $order ); // 舊的導回網址
+		$this->assertFalse( PendingPaymentWindow::is_waiting( $this->reload( $order ) ) );
+		$this->set_code( 15 );
+		$this->assert_allowed( $order );
+		$this->assertSame( 'credit', ( new TcatPayMetaKeys( $this->reload( $order ) ) )->get_method() );
+	}
+
+	/**
+	 * 由付款通知入帳、顧客沒有導回過：之後才打開導回網址也一樣
+	 *
+	 * @group security
+	 * @dataProvider provide_storage
+	 */
+	public function test_已入帳的訂單改回等待付款_第一次打開導回網址也不會擋住( bool $hpos ): void {
+		$this->use_storage( $hpos );
+		$order = $this->create_order();
+		$this->set_code( 15 );
+		\do_action( TcatPayReconcileJob::HOOK, $order->get_id() );
+		$this->assertSame( 'processing', $this->reload( $order )->get_status() );
+		$this->reload( $order )->update_status( 'pending' );
+		$this->set_code( null );
+		$this->return_to_store( $order );
+		$this->assert_payable( $order );
+	}
+
+	/**
+	 * 查到已付款但入帳沒有寫進資料庫：不算處理過，仍要擋
+	 *
+	 * @group security
+	 */
+	public function test_已付款但入帳失敗_仍是確認中(): void {
+		$order = $this->create_order();
+		$this->set_code( null );
+		$this->return_to_store( $order );
+		$this->set_code( 15 );
+		$this->with_failing_save( 'always', 'processing', fn() => $this->assertStringContainsString( 'pay_for_order', $this->switch_method( $order, TcatPayGateway::ID ) ) );
+		$this->assertSame( 'pending', $this->reload( $order )->get_status() );
+		$this->assertTrue( PendingPaymentWindow::is_waiting( $this->reload( $order ) ) );
+	}
+
+	/** @return array<string, mixed> 站內付完成頁給前端的資料；空陣列 = 沒有輸出付款區 */
+	private function embedded_page( \WC_Order $order ): array {
+		\wp_deregister_script( SettingTabService::$handle );
+		[ $class, $name ] = EcpgGateway::ID === $this->reload( $order )->get_payment_method()
+		? [ EcpgGateway::class, 'power_checkout_ecpg_data' ]
+		: [ PayuniUniEmbedGateway::class, 'power_checkout_payuni_uni_data' ];
+		( new \ReflectionMethod( $class, 'before_order_received' ) )->invoke( new $class(), $this->reload( $order ) );
+		$script = (string) \wp_scripts()->get_data( SettingTabService::$handle, 'data' );
+		\wp_deregister_script( SettingTabService::$handle );
+		return 1 === \preg_match( "/var {$name} = (\{.*?\});/s", $script, $m ) ? (array) \json_decode( $m[1], true ) : [];
+	}
+
+	/**
+	 * 另開分頁改選站內付，舊分頁的黑貓刷卡才成功導回：完成頁只有說明，不可再給刷卡區
+	 *
+	 * @group security
+	 * @dataProvider provide_embedded
+	 */
+	public function test_改選站內付後黑貓確認中_不輸出刷卡區_有結果就恢復( string $gateway, bool $hpos ): void {
+		$this->use_storage( $hpos );
+		$order = $this->create_order();
+		$order->set_payment_method( $gateway );
+		$order->update_meta_data( '_pc_ecpay_ecpg_token', 'token' );
+		$order->save();
+		$meta = new PayuniUniEmbedMetaKeys( $order );
+		$meta->update_sdk_token( 'token' );
+		$meta->update_attempts(
+			[
+				[
+					'no'       => 'PCE1',
+					'token_id' => AttemptManager::token_id( 'token' ),
+					'token_at' => \time(),
+					'sent_at'  => 0,
+					'amount'   => 0,
+					'state'    => 'ready',
+					'mer_id'   => PayuniUniEmbedSettingsDTO::instance()->merchant_id,
+					'mode'     => PayuniUniEmbedSettingsDTO::instance()->mode,
+				],
+			]
+		);
+		$this->assertSame( EcpgGateway::ID === $gateway ? 'no' : 'ready', $this->embedded_page( $order )[ EcpgGateway::ID === $gateway ? 'awaiting_confirmation' : 'state' ] ?? null, '前提：平常有刷卡區' );
+
+		$this->set_code( null );
+		$this->return_to_store( $order );
+		$this->assertSame( [], $this->embedded_page( $order ) );
+		\ob_start();
+		PendingPaymentActions::render_thankyou_notice( $order->get_id() );
+		$this->assertSame( 1, \substr_count( (string) \ob_get_clean(), '<strong>付款確認中</strong>' ), '要說明為什麼沒有刷卡區' );
+
+		$this->travel( $order, PendingPaymentWindow::WAIT + 1 );
+		$this->assertNotSame( [], $this->embedded_page( $order ), '過了等待時間' );
+	}
+
+	/** @return array<string, array{string, bool}> */
+	public static function provide_embedded(): array {
+		return [
+			'綠界，HPOS 開'     => [ EcpgGateway::ID, true ],
+			'綠界，HPOS 關'     => [ EcpgGateway::ID, false ],
+			'PAYUNi，HPOS 開' => [ PayuniUniEmbedGateway::ID, true ],
+			'PAYUNi，HPOS 關' => [ PayuniUniEmbedGateway::ID, false ],
+		];
+	}
+
+	/** @group edge */
+	public function test_站內付自己也在確認中_付款區照舊說明(): void {
+		$order = $this->create_order();
+		$order->set_payment_method( EcpgGateway::ID );
+		$order->update_meta_data( '_pc_ecpay_ecpg_token', 'token' );
+		$order->save();
+		$meta = new EcpayMetaKeys( $order );
+		$meta->update_trade_no( 'ECPG1' );
+		PendingPaymentWindow::open( $order, EcpgGateway::ID, 'ECPG1' );
+		$this->set_code( null );
+		$this->return_to_store( $order );
+		$this->assertSame( 'yes', $this->embedded_page( $order )['awaiting_confirmation'] ?? null );
+	}
+
+	/**
+	 * 過了等待時間改用別家付完，平台才查到黑貓也已付款：後台查詢要提醒商家
+	 *
+	 * @group security
+	 * @dataProvider provide_paid_elsewhere
+	 */
+	public function test_已由別家付清_後台查到黑貓也已付款_只留一則疑似重複付款( bool $is_code_later, bool $hpos ): void {
+		$this->use_storage( $hpos );
+		$order = $this->create_order();
+		$this->set_code( null );
+		if ( $is_code_later ) {
+			$this->take_code( $order, 'atm', [ 'virtual_account' => '98214000000965' ] );
+		}
+		$this->return_to_store( $order );
+		$this->travel( $order, PendingPaymentWindow::WAIT + 1 );
+		$fresh = $this->reload( $order );
+		$fresh->set_payment_method( 'bacs' );
+		$fresh->save();
+		$fresh->payment_complete( 'BANK-1' );
+		$status = $this->reload( $order )->get_status();
+
+		$this->assertArrayHasKey( TcatPayGateway::ACTION_QUERY, TcatPayGateway::add_order_actions( [], $this->reload( $order ) ) );
+		TcatPayGateway::handle_query_action( $this->reload( $order ) );
+		$this->assertSame( 0, $this->count_notes( $order, '疑似重複付款' ), '還沒查到付款' );
+
+		$this->set_code( 15 );
+		$watched = $this->watch(
+			$this->reload( $order ),
+			function () use ( $order ): void {
+				TcatPayGateway::handle_query_action( $this->reload( $order ) );
+				TcatPayGateway::handle_query_action( $this->reload( $order ) );
+			}
+		);
+		$this->assertSame( 1, $this->count_notes( $order, '疑似重複付款' ) );
+		$this->assertSame( [ [], [], 10 ], [ $watched['mails'], $watched['changes'], $watched['stock'] ], '訂單不變' );
+		$fresh = $this->reload( $order );
+		$this->assertSame( [ $status, 'bacs', 'BANK-1' ], [ $fresh->get_status(), $fresh->get_payment_method(), $fresh->get_transaction_id() ] );
+	}
+
+	/** @return array<string, array{bool, bool}> */
+	public static function provide_paid_elsewhere(): array {
+		return [
+			'刷卡，HPOS 開'      => [ false, true ],
+			'刷卡，HPOS 關'      => [ false, false ],
+			'刷卡後又取過號，HPOS 開' => [ true, true ],
+			'刷卡後又取過號，HPOS 關' => [ true, false ],
+		];
+	}
+
+	/** @group edge */
+	public function test_就是用這筆黑貓付清的_後台查詢不留重複付款(): void {
+		$order = $this->create_order();
+		$this->set_code( 15 );
+		$this->return_to_store( $order );
+		TcatPayGateway::handle_query_action( $this->reload( $order ) );
+		$this->assertSame( 0, $this->count_notes( $order, '疑似重複付款' ) );
+	}
+
+	/**
+	 * @group happy
+	 * @dataProvider provide_storage
+	 */
+	public function test_會員訂單列表_確認中不顯示付款_有結果就恢復( bool $hpos ): void {
+		$this->use_storage( $hpos );
+		$order = $this->create_order();
+		$this->assertArrayHasKey( 'pay', \wc_get_account_orders_actions( $this->reload( $order ) ) );
+
+		$this->set_code( null );
+		$this->return_to_store( $order );
+		$actions = \wc_get_account_orders_actions( $this->reload( $order ) );
+		$this->assertArrayNotHasKey( 'pay', $actions );
+		$this->assertArrayNotHasKey( 'cancel', $actions );
+		$this->assertSame( '付款確認中', $actions['pc-payment-confirming']['name'] ?? null );
+
+		$this->set_code( 16 );
+		$this->return_to_store( $order );
+		$actions = \wc_get_account_orders_actions( $this->reload( $order ) );
+		$this->assertArrayHasKey( 'pay', $actions );
+		$this->assertArrayNotHasKey( 'pc-payment-confirming', $actions );
 	}
 }

@@ -43,6 +43,7 @@ use J7\PowerCheckout\Domains\Payment\Shared\Abstracts\AbstractPaymentGateway;
 use J7\PowerCheckout\Domains\Payment\Shared\Interfaces\IGateway;
 use J7\PowerCheckout\Domains\Payment\Shared\Helpers\PaymentInfoResolver;
 use J7\PowerCheckout\Domains\Payment\Shared\Services\PaymentInfoView;
+use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentActions;
 use J7\PowerCheckout\Domains\Payment\Shared\Utils\GatewayUtils;
 use J7\PowerCheckout\Domains\Settings\Services\SettingTabService;
 use J7\PowerCheckout\Plugin;
@@ -166,6 +167,9 @@ final class EcpgGateway extends AbstractPaymentGateway implements IGateway {
 		$is_awaiting = PendingManager::resolve_for_page( $order );
 		if ( ! $order->needs_payment() || '' === self::get_ecpg_token( $order ) ) {
 			return; // 剛查到已付款，或這個編號不能再送出（顯示「前往付款」）
+		}
+		if ( ! $is_awaiting && PendingPaymentActions::is_tcat_confirming( $order ) ) {
+			return; // 上一筆黑貓PAY 刷卡還在確認，頁面上方已有說明，不可再給刷卡區
 		}
 
 		// 可選 ATM / 超商時，不可再提示「填寫信用卡資料」

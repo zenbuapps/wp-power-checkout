@@ -15,6 +15,7 @@ use J7\PowerCheckout\Domains\Payment\Shared\Interfaces\IGateway;
 use J7\PowerCheckout\Domains\Payment\Shared\Utils\GatewayUtils;
 use J7\PowerCheckout\Domains\Payment\Shared\Helpers\PaymentInfoResolver;
 use J7\PowerCheckout\Domains\Payment\Shared\Services\PaymentInfoView;
+use J7\PowerCheckout\Domains\Payment\Shared\Helpers\HandledPayments;
 use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentActions;
 use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentWindow;
 use J7\PowerCheckout\Domains\Payment\TcatPay\DTOs\CocsOrderAppendParams;
@@ -881,11 +882,13 @@ final class TcatPayGateway extends AbstractPaymentGateway implements IGateway {
 		}
 		$meta     = new TcatPayMetaKeys( $order );
 		$trade_no = $meta->get_trade_no();
+		// 已由別家付清：每一筆都要查完，才知道顧客是不是付了兩次
+		$is_paid_elsewhere = $order->is_paid() && self::ID !== $order->get_payment_method();
 		self::query_and_settle( $order, $trade_no, $meta->is_code_trade( $trade_no ), '' );
 
 		// 取號後改刷卡：先前的代碼仍可能已經繳費（最多查最近 3 組）
 		foreach ( \array_slice( \array_diff( \array_map( 'strval', \array_keys( $meta->get_codes() ) ), [ $trade_no ] ), -3 ) as $code_trade_no ) {
-			if ( $order->is_paid() ) {
+			if ( $order->is_paid() && ! $is_paid_elsewhere ) {
 				return;
 			}
 			self::query_and_settle( $order, $code_trade_no, true, "先前取號 {$code_trade_no} " );
@@ -893,7 +896,7 @@ final class TcatPayGateway extends AbstractPaymentGateway implements IGateway {
 
 		// 刷卡結果未定時又改成取號：先前的刷卡也要查
 		foreach ( \array_slice( \array_diff( PendingPaymentWindow::get_unresolved( $order, self::ID ), [ $trade_no ] ), -3 ) as $card_trade_no ) {
-			if ( $order->is_paid() ) {
+			if ( $order->is_paid() && ! $is_paid_elsewhere ) {
 				return;
 			}
 			self::query_and_settle( $order, $card_trade_no, false, "先前刷卡 {$card_trade_no} " );
@@ -915,7 +918,7 @@ final class TcatPayGateway extends AbstractPaymentGateway implements IGateway {
 			$order->add_order_note( "黑貓PAY {$label}查詢結果：process_code=" . ( \is_scalar( $query['process_code'] ?? null ) ? (string) $query['process_code'] : '-' ) );
 			if ( ! StatusManager::is_platform_paid( $query, $is_cvs ) ) {
 				ReturnedPaymentManager::close_if_failed( $order, $trade_no, $query );
-			} elseif ( ! $order->is_paid() ) {
+			} elseif ( ! $order->is_paid() || StatusManager::is_paid_by_other( $order, $trade_no ) ) { // 已用別的方式付清的，只會留「疑似重複付款」備註
 				( new StatusManager( $order ) )->settle_paid( $query, $trade_no, "{$trade_no}:QUERY", null, \__( '查詢補單', 'power_checkout' ), $is_cvs );
 			}
 		} catch ( \Throwable $e ) {
@@ -981,7 +984,8 @@ final class TcatPayGateway extends AbstractPaymentGateway implements IGateway {
 			$is_paid = StatusManager::is_platform_paid( $query, $is_cvs );
 			if ( $is_paid ) {
 				( new StatusManager( $order ) )->settle_paid( $query, $trade_no, "{$trade_no}:QUERY", null, \__( '改用其他付款方式前查詢', 'power_checkout' ), $is_cvs );
-				if ( ! $order->needs_payment() ) {
+				// 這筆已處理過、商家又把訂單改回等待付款：由商家決定，不再記成結果未定
+				if ( ! $order->needs_payment() || ( new HandledPayments( $order ) )->contains( $trade_no ) ) {
 					return;
 				}
 			}
