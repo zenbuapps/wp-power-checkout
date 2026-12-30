@@ -471,6 +471,17 @@ final class AttemptManager {
 	}
 
 	/**
+	 * 顧客還要等到何時才能改用別家付款；只看訂單上的紀錄，不查詢也不寫入（給訂單畫面判斷要不要顯示付款按鈕）
+	 *
+	 * PAYUNi 已明確拒絕的那筆不算：再付款時伺服器查詢確認後就會放行。
+	 *
+	 * @return int 時間戳；0 = 沒有在等，PHP_INT_MAX = 已查到付款但還沒入帳
+	 */
+	public function get_waiting_until(): int {
+		return \max( [ 0, ...\array_map( [ self::class, 'blocks_switch_until' ], $this->filter( [ self::STATE_SENT ] ) ) ] );
+	}
+
+	/**
 	 * 改用別家付款要擋到什麼時候
 	 *
 	 * @return int 時間戳記；已過或 0 = 不擋；PHP_INT_MAX = 已查到付款，不自動放行

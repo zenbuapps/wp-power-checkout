@@ -33,10 +33,10 @@ final class TokenManager {
 	 *
 	 * 只處理本付款方式的物件，其他付款方式的複製行為不變。
 	 *
-	 * @param mixed     $data        要複製的 meta（meta_key => value）
-	 * @param mixed     $to_object   複製目標
-	 * @param mixed     $from_object 複製來源
-	 * @param mixed     $copy_type   subscription / parent / renewal_order / resubscribe_order
+	 * @param mixed $data        要複製的 meta（meta_key => value）
+	 * @param mixed $to_object   複製目標
+	 * @param mixed $from_object 複製來源
+	 * @param mixed $copy_type   subscription / parent / renewal_order / resubscribe_order
 	 * @return mixed
 	 */
 	public static function filter_copied_meta( mixed $data, mixed $to_object = null, mixed $from_object = null, mixed $copy_type = '' ): mixed {
@@ -110,6 +110,29 @@ final class TokenManager {
 
 		$order->delete_meta_data( PayuniSubscriptionMetaKeys::BIND_PENDING );
 		$order->save_meta_data();
+		self::note_cancelled_subscriptions( $order );
+	}
+
+	/**
+	 * 首期訂單取消時訂閱會一起取消，之後訂單收款恢復，WooCommerce Subscriptions 不會恢復訂閱：提醒商家處理（never-throw）
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @return void
+	 */
+	private static function note_cancelled_subscriptions( \WC_Order $order ): void {
+		try {
+			$ids = [];
+			foreach ( SubscriptionBridge::get_related_subscriptions( $order ) as $subscription ) {
+				if ( $subscription->has_status( [ 'cancelled', 'pending-cancel' ] ) ) {
+					$ids[] = '#' . $subscription->get_id();
+				}
+			}
+			if ( [] !== $ids ) {
+				$order->add_order_note( '⚠️ 已收到款項，但訂閱 ' . \implode( '、', $ids ) . ' 先前已隨訂單取消，不會自動恢復，也不會自動續扣。請聯絡顧客，再決定重新建立訂閱或退款。' );
+			}
+		} catch ( \Throwable $e ) {
+			Plugin::logger( "PAYUNi 定期定額檢查訂單 #{$order->get_id()} 的訂閱狀態失敗", 'error', [ 'error' => $e->getMessage() ] );
+		}
 	}
 
 	/**

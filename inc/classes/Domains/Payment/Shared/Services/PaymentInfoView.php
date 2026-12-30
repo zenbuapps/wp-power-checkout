@@ -129,6 +129,12 @@ final class PaymentInfoView {
 	 * @return void
 	 */
 	public static function render_pending_notice( \WC_Order $order ): void {
+		if ( PendingPaymentActions::should_hide_payment_entry( $order ) ) {
+			// 在確認的是別家付款時，頁面上方已經有說明（PendingPaymentActions::render_thankyou_notice）
+			echo PendingPaymentActions::is_own_gateway_confirming( $order ) ? PendingPaymentActions::get_notice_html( $order ) : ''; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- 已 escape
+			return;
+		}
+
 		$payment_info = PaymentInfoResolver::from_order( $order );
 		$expire_at    = $payment_info?->get_expire_timestamp();
 		$is_expired   = null !== $expire_at && $expire_at < \time();

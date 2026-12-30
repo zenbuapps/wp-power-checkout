@@ -23,6 +23,7 @@ use J7\PowerCheckout\Domains\Payment\Shared\Enums\OrderCreationStrategy;
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\PaymentMode;
 use J7\PowerCheckout\Domains\Payment\Shared\Helpers\BlocksIntegration;
 use J7\PowerCheckout\Domains\Payment\Shared\Interfaces\IGateway;
+use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentActions;
 use J7\PowerCheckout\Domains\Payment\Shared\Utils\GatewayUtils;
 use J7\PowerCheckout\Plugin;
 use J7\PowerCheckout\Shared\Errors\ErrorCode;
@@ -206,6 +207,16 @@ final class PayuniSubscriptionGateway extends AbstractPaymentGateway implements 
 	}
 
 	/**
+	 * 顧客付款期間訂單被逾時自動取消：回到訂單完成頁時仍要確認付款結果
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @return void
+	 */
+	protected function before_cancelled_order_received( \WC_Order $order ): void {
+		$this->sync_from_return_post( $order );
+	}
+
+	/**
 	 * ReturnURL 前景導回同步（驗章 / 解密 / 金額防線沿用 PayuniCallback::handle_notify，偽造 POST 過不了驗章）
 	 *
 	 * @param \WC_Order $order 訂單
@@ -255,7 +266,7 @@ final class PayuniSubscriptionGateway extends AbstractPaymentGateway implements 
 			return;
 		}
 		$order = \wc_get_order( $order_id );
-		if ( ! $order instanceof \WC_Order || self::ID !== $order->get_payment_method() || ! $order->needs_payment() || ! $order->has_status( 'pending' ) ) {
+		if ( ! $order instanceof \WC_Order || self::ID !== $order->get_payment_method() || ! $order->needs_payment() || ! $order->has_status( 'pending' ) || PendingPaymentActions::should_hide_payment_entry( $order ) ) {
 			return;
 		}
 		\printf(

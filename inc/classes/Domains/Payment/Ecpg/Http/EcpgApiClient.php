@@ -401,7 +401,9 @@ final class EcpgApiClient {
 		if (\is_wp_error( $response )) {
 			$msg = "綠界站內付 2.0 連線失敗：{$response->get_error_message()}";
 			$this->order->add_order_note( "❌ {$msg}" );
-			throw new \Exception( $msg );
+			// 被 WordPress 擋下、查不到網域或連線被拒：請求確定沒有送出
+			$is_never_sent = 'http_request_not_executed' === $response->get_error_code() || 1 === \preg_match( '/cURL error (5|6|7):/', $response->get_error_message() );
+			throw $is_never_sent ? new EcpgRejectedException( $msg, false ) : new \Exception( $msg );
 		}
 
 		/** @var array{TransCode?: int|string, TransMsg?: string, Data?: string} $body */

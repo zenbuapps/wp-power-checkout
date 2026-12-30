@@ -3,10 +3,17 @@
  *
  * 藍新信用卡剛授權、還沒請款時要取消授權（只能整筆），已請款才是退款；已取消 / 已退完則停用並寫出原因。
  * 只在本外掛金流訂單（can_auto_refund）且頁面有 WC「透過 … 退款」按鈕時運作；
+ * 送出線上退款後，等待中與沒收到結果時在訂單品項上方顯示說明（WooCommerce 只會蓋上遮罩）。
  * 點開「退款」才查詢（不在每次打開訂單頁時打金流 API）。後端回 null / unknown 時不動原 UI。
  */
 import type { IOrderData } from '@/external/RefundDialog/types'
 import { fetchRefundState } from '@/external/RefundState/api'
+import {
+	getRefundUncertainText,
+	getRefundWaitingText,
+	isNativeRefundRequest,
+	isRefundUncertain,
+} from '@/utils/refund-result'
 import {
 	checkRefundAmount,
 	getRefundButtonView,
@@ -15,11 +22,34 @@ import {
 	type THintType,
 } from '@/utils/refund-state'
 
+const NOTICE_CLASS = 'pc-refund-result-notice'
 const HINT_CLASS = 'pc-refund-state-hint'
 const HINT_COLOR: Record<THintType, string> = {
 	info: '#2271b1',
 	warning: '#996800',
 	error: '#d63638',
+}
+
+type TAjaxHandler = (
+	event: unknown,
+	xhr: { status: number },
+	settings: { data?: unknown }
+) => void
+
+/** 訂單品項上方的說明；空字串 = 移除 */
+const setNotice = (text: string, type: 'info' | 'warning') => {
+	document.querySelector(`.${NOTICE_CLASS}`)?.remove()
+	const items = document.querySelector('#woocommerce-order-items')
+	if (!text || !items) {
+		return
+	}
+	const notice = document.createElement('div')
+	notice.className = `${NOTICE_CLASS} notice notice-${type} inline`
+	notice.setAttribute('role', type === 'warning' ? 'alert' : 'status')
+	const paragraph = document.createElement('p')
+	paragraph.textContent = text
+	notice.append(paragraph)
+	items.before(notice)
 }
 
 const Module = () => {
@@ -151,12 +181,37 @@ const Module = () => {
 	// WC 勾選退款品項後以 jQuery .val().trigger('change') 回填金額，原生監聽收不到
 	const jq = window.jQuery as
 		| ((el: Document) => {
-				on: (ev: string, sel: string, fn: () => void) => void
+				on: ((ev: string, sel: string, fn: () => void) => void) &
+					((ev: string, fn: TAjaxHandler) => void)
 		  })
 		| undefined
-	if (typeof jq === 'function') {
-		jq(document).on('change', '#refund_amount', render)
+	if (typeof jq !== 'function') {
+		return
 	}
+	jq(document).on('change', '#refund_amount', render)
+
+	// WC 的遮罩會一直蓋著（不能重複送出），說明要放在遮罩外面
+	const gatewayId = orderData?.gateway?.id || ''
+	jq(document).on('ajaxSend', (_e, _xhr, settings) => {
+		if (isNativeRefundRequest(settings.data)) {
+			setNotice(getRefundWaitingText(gatewayId), 'info')
+		}
+	})
+	jq(document).on('ajaxSuccess', (_e, _xhr, settings) => {
+		if (isNativeRefundRequest(settings.data)) {
+			setNotice('', 'info')
+		}
+	})
+	jq(document).on('ajaxError', (_e, xhr, settings) => {
+		if (isNativeRefundRequest(settings.data)) {
+			setNotice(
+				isRefundUncertain(gatewayId, xhr.status)
+					? getRefundUncertainText(gatewayId)
+					: '',
+				'warning'
+			)
+		}
+	})
 }
 
 export default Module

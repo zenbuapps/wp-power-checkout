@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace J7\PowerCheckout\Domains\Payment\Shared\Services;
 
+use J7\PowerCheckout\Domains\Payment\Shared\Exceptions\OrderNotSavedException;
 use J7\PowerCheckout\Domains\Payment\Shared\Helpers\OrderLock;
+use J7\PowerCheckout\Domains\Payment\Shared\Helpers\OrderStatusWriter;
 
 /**
  * 已送出但結果未定的付款：記錄何時開始等，最多等 30 分鐘，商家可提早放行
@@ -94,6 +96,49 @@ final class PendingPaymentWindow {
 	}
 
 	/**
+	 * 同一個付款編號又送出一次（例：刷卡失敗後再按一次）：從現在重新開始等
+	 *
+	 * @param \WC_Order $order   訂單
+	 * @param string    $gateway 金流 ID
+	 * @param string    $ref     付款編號
+	 * @return void
+	 */
+	public static function restart( \WC_Order $order, string $gateway, string $ref ): void {
+		if ( self::open( $order, $gateway, $ref ) || 0 === self::get_since( $order, $ref ) ) {
+			return;
+		}
+		OrderLock::run(
+			$order,
+			self::LOCK_SCOPE,
+			static function () use ( $order, $gateway, $ref ): void {
+				$records = \array_diff_key( self::get_records( $order ), [ $ref => 0 ] );
+				self::save( $order, $records );
+				self::open( $order, $gateway, $ref );
+			}
+		);
+	}
+
+	/**
+	 * 查到沒有付款：結束等待；查詢期間顧客又送出一次的話，這個結果已經過時，繼續等
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @param string    $ref   付款編號
+	 * @param int       $since 查詢前的 get_since()
+	 * @return void
+	 */
+	public static function close_unchanged( \WC_Order $order, string $ref, int $since ): void {
+		OrderLock::run(
+			$order,
+			self::LOCK_SCOPE,
+			static function () use ( $order, $ref, $since ): void {
+				if ( self::get_since( $order, $ref ) === $since ) {
+					self::close( $order, $ref );
+				}
+			}
+		);
+	}
+
+	/**
 	 * 同一張訂單的入帳一次只處理一個（付款通知、改用別家付款前的查詢可能同時到），$callback 內要重新判斷是否已付款
 	 *
 	 * 等不到鎖時仍重讀訂單後照常處理：給沒有背景對帳的金流使用，寧可少了互斥也不能漏掉付款通知。
@@ -136,6 +181,7 @@ final class PendingPaymentWindow {
 	 * @param int       $expected       訂單應收金額
 	 * @param string    $transaction_id 交易編號（空字串 = 用付款編號）
 	 * @return void
+	 * @throws OrderNotSavedException 狀態或備註沒有寫進資料庫（不標記，再收到同一筆時會接著處理）
 	 */
 	public static function hold( \WC_Order $order, string $gateway, string $provider, string $ref, string $paid, int $expected, string $transaction_id = '' ): void {
 		if ( self::is_held( $order, $ref ) ) {
@@ -145,10 +191,9 @@ final class PendingPaymentWindow {
 
 		// 商家自訂的狀態（例：出貨中）或已取消的訂單不動，只留備註
 		if ( $order->needs_payment() || $order->has_status( [ 'pending', 'failed', 'on-hold' ] ) ) {
-			$order->set_transaction_id( $transaction_id );
-			$order->update_status( 'on-hold' );
+			OrderStatusWriter::write( $order, 'on-hold', null, [ 'transaction_id' => $transaction_id ] );
 		}
-		$order->add_order_note(
+		$note_id = $order->add_order_note(
 			\sprintf(
 				/* translators: 1: 金流名稱 2: 平台實收 3: 訂單應收 4: 付款編號 5: 交易編號 */
 				\__( '⚠️ %1$s已收到款項，但金額不符：實收 %2$s 元，訂單應收 %3$d 元（付款編號 %4$s，交易編號 %5$s）。訂單先不出貨，顧客也不能再付款。請到%1$s後台確認，補收差額或退款後，再手動更改訂單狀態。', 'power_checkout' ),
@@ -159,6 +204,9 @@ final class PendingPaymentWindow {
 				$transaction_id
 			)
 		);
+		if ( ! $note_id ) {
+			throw new OrderNotSavedException( "訂單 #{$order->get_id()} 的備註沒有寫進資料庫" );
+		}
 
 		// 最後才標記：中途被中斷時，平台重送會再處理一次
 		$records         = \array_diff_key( self::get_records( $order ), [ $ref => 0 ] );
@@ -215,12 +263,47 @@ final class PendingPaymentWindow {
 	 * @return bool
 	 */
 	public static function is_waiting( \WC_Order $order, string $gateway = '' ): bool {
+		return self::get_waiting_until( $order, $gateway ) > \time();
+	}
+
+	/**
+	 * 擋到何時（可能已經過了）
+	 *
+	 * @param \WC_Order $order   訂單
+	 * @param string    $gateway 金流 ID（空字串 = 不分金流）
+	 * @return int 時間戳；0 = 沒有在等
+	 */
+	public static function get_waiting_until( \WC_Order $order, string $gateway = '' ): int {
+		$until = 0;
 		foreach ( self::get_records( $order ) as $record ) {
-			if ( self::STATE_SENT === $record['state'] && \time() < $record['since'] + self::WAIT && \in_array( $gateway, [ '', $record['gateway'] ], true ) ) {
-				return true;
+			if ( self::STATE_SENT === $record['state'] && \in_array( $gateway, [ '', $record['gateway'] ], true ) ) {
+				$until = \max( $until, $record['since'] + self::WAIT );
 			}
 		}
-		return false;
+		return $until;
+	}
+
+	/**
+	 * 這一筆是否已有紀錄（不論狀態）
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @param string    $ref   付款編號
+	 * @return bool
+	 */
+	public static function has_record( \WC_Order $order, string $ref ): bool {
+		return isset( self::get_records( $order )[ $ref ] );
+	}
+
+	/**
+	 * 結果未定的這一筆從何時開始等
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @param string    $ref   付款編號
+	 * @return int 時間戳；0 = 沒有在等這一筆
+	 */
+	public static function get_since( \WC_Order $order, string $ref ): int {
+		$record = self::get_records( $order )[ $ref ] ?? null;
+		return null !== $record && \in_array( $record['state'], [ self::STATE_SENT, self::STATE_RELEASED ], true ) ? $record['since'] : 0;
 	}
 
 	/**
@@ -253,6 +336,9 @@ final class PendingPaymentWindow {
 		$previous = $order->get_payment_method_title();
 		$order->set_payment_method( \WC()->payment_gateways()->payment_gateways()[ $gateway ] ?? $gateway );
 		$order->save();
+		if ( OrderLock::fresh( $order )->get_payment_method() !== $order->get_payment_method() ) {
+			return; // 沒有寫進資料庫，不留不實的備註
+		}
 		$order->add_order_note(
 			\sprintf(
 				/* translators: 1: 金流名稱 2: 顧客後來改選的付款方式 */
@@ -269,22 +355,25 @@ final class PendingPaymentWindow {
 	 * @param \WC_Order $order    訂單
 	 * @param string    $provider 金流名稱
 	 * @param string    $ref      付款編號
-	 * @return void
+	 * @param string    $amount   實收金額（空字串 = 不寫金額與交易編號）
+	 * @param string    $transaction_id 交易編號
+	 * @return bool 訂單上是否已有這則備註；false = 備註沒有寫進資料庫
 	 */
-	public static function note_extra_payment( \WC_Order $order, string $provider, string $ref ): void {
+	public static function note_extra_payment( \WC_Order $order, string $provider, string $ref, string $amount = '', string $transaction_id = '' ): bool {
 		$is_noted = \array_filter(
 			\wc_get_order_notes( [ 'order_id' => $order->get_id() ] ),
 			static fn( $note ): bool => \str_contains( (string) $note->content, $ref ) && \str_contains( (string) $note->content, '疑似重複付款' )
 		);
 		if ( $is_noted ) {
-			return;
+			return true;
 		}
-		$order->add_order_note(
+		return (bool) $order->add_order_note(
 			\sprintf(
 				/* translators: 1: 金流名稱 2: 付款編號 3: 訂單目前的付款方式 */
 				\__( '⚠️ %1$s疑似重複付款：訂單的付款方式是「%3$s」，又收到一筆%1$s的付款（%2$s）。訂單狀態沒有變更，請到%1$s後台確認是否需要退款；若這張是貨到付款，請不要再向顧客收款。', 'power_checkout' ),
 				$provider,
-				$ref,
+				/* translators: 1: 付款編號 2: 金額 3: 交易編號 */
+				'' === $amount ? $ref : \sprintf( \__( '%1$s，金額 %2$s 元，交易編號 %3$s', 'power_checkout' ), $ref, $amount, $transaction_id ),
 				$order->get_payment_method_title()
 			)
 		);

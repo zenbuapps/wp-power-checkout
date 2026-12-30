@@ -1,11 +1,18 @@
 <script setup lang="ts">
 import { useMutation, useQuery } from '@tanstack/vue-query'
+import { isAxiosError } from 'axios'
 import { ElLoading, ElNotification } from 'element-plus'
 import { computed, ref, onMounted, onUnmounted } from 'vue'
 
 import apiClient from '@/api'
 import { fetchRefundState } from '@/external/RefundState/api'
-import { ERROR_CODE, isErrorCode } from '@/utils/error-code'
+import { ERROR_CODE, getNormalizedError, isErrorCode } from '@/utils/error-code'
+import {
+	getRefundUncertainText,
+	getRefundWaitingText,
+	isRefundUncertain,
+	REFUND_TIMEOUT_MS,
+} from '@/utils/refund-result'
 import { getRefundButtonView } from '@/utils/refund-state'
 
 import { IOrderData, DEFAULT_ORDER_DATA } from './types'
@@ -31,12 +38,18 @@ const showDialog = ref(false)
 // 改走手動退款；通知本身仍由 interceptor 統一彈出，此處只是補一塊行動指引。
 const showUnsupportedHint = ref(false)
 
+// 不知道有沒有退款成功（逾時、斷線、主機錯誤頁）：鎖住兩個退款按鈕，重新整理後由後端判斷能不能再退
+const isUncertain = ref(false)
+
 const orderData = (window?.power_checkout_order_data ||
 	DEFAULT_ORDER_DATA) as IOrderData
 
 const gatewayName =
 	orderData?.gateway?.method_title || DEFAULT_ORDER_DATA.gateway.method_title
 const order = orderData?.order || DEFAULT_ORDER_DATA.order
+const gatewayId = orderData?.gateway?.id || ''
+const waitingText = getRefundWaitingText(gatewayId)
+const uncertainText = getRefundUncertainText(gatewayId)
 
 // 只有本外掛金流能線上退款（issue #82）；舊版 PHP 未提供此欄位時維持原行為（攔截）
 const canAutoRefund = orderData?.gateway?.can_auto_refund !== false
@@ -130,9 +143,11 @@ const handleRefundManual: () => Promise<void> = async () => {
 
 const { mutateAsync: refund, isPending } = useMutation({
 	mutationFn: async () => {
-		return apiClient.post('refund', {
-			order_id: order.id,
-		})
+		return apiClient.post(
+			'refund',
+			{ order_id: order.id },
+			{ timeout: REFUND_TIMEOUT_MS }
+		)
 	},
 	onSuccess(response) {
 		reloadAfterRefund(response?.data?.message, '退款成功')
@@ -141,6 +156,11 @@ const { mutateAsync: refund, isPending } = useMutation({
 		// interceptor 已彈出錯誤通知；此處僅針對 UNSUPPORTED 補一塊
 		// 「請改用手動退款」的行動指引（不重複觸發通知）。
 		showUnsupportedHint.value = isErrorCode(error, ERROR_CODE.UNSUPPORTED)
+		isUncertain.value = isRefundUncertain(
+			gatewayId,
+			isAxiosError(error) ? error.response?.status : undefined,
+			getNormalizedError(error)?.error_code
+		)
 	},
 })
 
@@ -148,6 +168,8 @@ const handleRefundViaGateway: () => Promise<void> = async () => {
 	showUnsupportedHint.value = false
 	await refund()
 }
+
+const reload = () => window.location.reload()
 
 onMounted(() => {
 	// form#order = HPOS、form#post = 傳統訂單頁，兩者都要監聽
@@ -170,12 +192,15 @@ onUnmounted(() => {
 		width="min(600px, calc(100vw - 32px))"
 		top="12vh"
 		:z-index="999999"
+		:show-close="!isPending"
+		:close-on-click-modal="!isPending"
+		:close-on-press-escape="!isPending"
 	>
 		<!-- eslint-disable-next-line vue/no-v-html -->
 		<div v-html="dialogContent"></div>
 
 		<el-alert
-			v-if="refundView?.hint"
+			v-if="refundView?.hint && !isPending && !isUncertain"
 			class="mt-4"
 			:type="refundView.hintType"
 			:title="refundView.disabled ? '無法線上退款' : refundView.actionLabel"
@@ -194,14 +219,40 @@ onUnmounted(() => {
 			:closable="false"
 		/>
 
+		<el-alert
+			v-if="isPending && waitingText"
+			class="mt-4"
+			type="info"
+			title="退款處理中"
+			:description="waitingText"
+			show-icon
+			:closable="false"
+		/>
+
+		<el-alert
+			v-if="isUncertain"
+			class="mt-4"
+			type="warning"
+			title="退款結果還沒確定"
+			:description="uncertainText"
+			show-icon
+			:closable="false"
+		/>
+
 		<template #footer>
-			<div class="dialog-footer">
-				<el-button @click="showDialog = false">取消</el-button>
+			<div v-if="isUncertain" class="dialog-footer">
+				<el-button type="primary" @click="reload">重新整理訂單頁</el-button>
+			</div>
+			<div v-else class="dialog-footer">
+				<el-button :disabled="isPending" @click="showDialog = false">
+					取消
+				</el-button>
 
 				<el-button
 					type="primary"
 					plain
 					:loading="isPendingManual"
+					:disabled="isPending"
 					@click="handleRefundManual"
 				>
 					手動退款
@@ -209,7 +260,7 @@ onUnmounted(() => {
 				<el-button
 					type="primary"
 					:loading="isPending || isFetchingState"
-					:disabled="!!refundView?.disabled"
+					:disabled="!!refundView?.disabled || isPendingManual"
 					@click="handleRefundViaGateway"
 				>
 					{{ autoRefundText }}

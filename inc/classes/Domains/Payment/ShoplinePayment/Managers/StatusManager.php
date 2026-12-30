@@ -19,12 +19,19 @@ declare (strict_types = 1);
 namespace J7\PowerCheckout\Domains\Payment\ShoplinePayment\Managers;
 
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\OrderStatus;
+use J7\PowerCheckout\Domains\Payment\Shared\Helpers\HandledPayments;
 use J7\PowerCheckout\Domains\Payment\Shared\Helpers\MetaKeys;
+use J7\PowerCheckout\Domains\Payment\Shared\Helpers\OrderStatusWriter;
+use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentWindow;
+use J7\PowerCheckout\Domains\Payment\Shared\Services\TimeoutCancelManager;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\DTOs\Trade\Payment\PaymentDTO;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Services\EmbeddedGateway;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Services\RedirectGateway;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Shared\Enums\ResponseStatus;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Shared\Enums\StatusSource;
+use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Shared\Helpers\EmbeddedAttempt;
+use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Shared\Helpers\EmbeddedReference;
+use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Shared\Helpers\SessionHistory;
 
 
 /**
@@ -40,8 +47,8 @@ final class StatusManager {
 	 */
 	private const AMOUNT_TOLERANCE_CENTS = 1;
 
-	/** @var array<string, true> 防止同一連線的 WooCommerce hook 重入資料庫鎖。 */
-	private static array $locks = [];
+	/** @var array<int, true> 認列中的訂單：狀態 hook 再次觸發同一張訂單的認列時直接略過。 */
+	private static array $running = [];
 
 	/**
 	 * Constructor
@@ -81,55 +88,37 @@ final class StatusManager {
 	}
 
 	/**
-	 * 每筆訂單序列化讀取、冪等判斷與認列，網路查詢在鎖外完成。
+	 * 每筆訂單序列化讀取、冪等判斷與認列，網路查詢在鎖外完成。與其他金流共用同一把鎖，兩家同時成功時不會各入帳一次。
 	 *
 	 * @param string|null $identity 背景查詢所需核對的識別碼。
-	 * @throws \RuntimeException 無法取得認列鎖。
 	 */
 	private function update_with_lock( ?string $identity = null ): void {
-		global $wpdb;
-
 		$order_id = $this->order->get_id();
-		$method   = $this->order->get_payment_method();
-		$key      = 'pc_slp_' . \md5( (string) \constant( 'DB_NAME' ) . ':' . $wpdb->prefix . ':' . $order_id );
-		if ( isset( self::$locks[ $key ] ) ) {
+		if ( isset( self::$running[ $order_id ] ) ) {
 			return;
 		}
+		$method = $this->order->get_payment_method();
 
-		// MySQL / MariaDB 的連線鎖跨 PHP 請求，連線結束時也會自動釋放。
-		$locked = $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 10)', $key ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-		if ( '1' !== (string) $locked ) {
-			throw new \RuntimeException( "無法取得 SLP 訂單認列鎖 #{$order_id}" );
-		}
-		self::$locks[ $key ] = true;
+		self::$running[ $order_id ] = true;
 		try {
-			// CPT / HPOS 均透過 WooCommerce 的 data store 重讀，不沿用等待鎖前載入的物件。
-			\wp_cache_delete( $order_id, 'posts' );
-			\wp_cache_delete( $order_id, 'post_meta' );
-			$data_store = $this->order->get_data_store();
-			if ( !$data_store instanceof \WC_Data_Store ) {
-				throw new \RuntimeException( "無法重讀 SLP 訂單 #{$order_id}" );
-			}
-			if ( \method_exists( $data_store->get_current_class_name(), 'clear_cached_data' ) ) {
-				$data_store->clear_cached_data( [ $order_id ] ); // @phpstan-ignore method.notFound (WC_Data_Store::__call delegates to HPOS.)
-			}
-			$order = $this->order;
-			$data_store->read( $order );
-			$this->order->read_meta_data( true );
-
-			if ( $method !== $this->order->get_payment_method() ) {
-				return;
-			}
-			if ( null !== $identity && ( !SlpReconcileJob::can_query( $this->order ) || SlpReconcileJob::identity( $this->order ) !== $identity ) ) {
-				return;
-			}
-			if ( StatusSource::RETURN_SYNC === $this->source && RedirectGateway::ID === $method && !OrderResolver::matches_redirect_order( $this->order, $this->_response_dto ) ) {
-				return;
-			}
-			$this->apply_status();
+			PendingPaymentWindow::settle(
+				$this->order,
+				function () use ( $identity, $method ): void {
+					// 付款通知在查單時已確認屬於這張訂單，等待鎖時顧客改選付款方式也不可漏掉
+					if ( StatusSource::WEBHOOK !== $this->source && $method !== $this->order->get_payment_method() ) {
+						return;
+					}
+					if ( null !== $identity && ( !SlpReconcileJob::can_query( $this->order ) || SlpReconcileJob::identity( $this->order ) !== $identity ) ) {
+						return;
+					}
+					if ( StatusSource::RETURN_SYNC === $this->source && RedirectGateway::ID === $method && !OrderResolver::matches_redirect_order( $this->order, $this->_response_dto ) ) {
+						return;
+					}
+					$this->apply_status();
+				}
+			);
 		} finally {
-			unset( self::$locks[ $key ] );
-			$wpdb->get_var( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $key ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+			unset( self::$running[ $order_id ] );
 		}
 	}
 
@@ -137,6 +126,11 @@ final class StatusManager {
 	private function apply_status(): void {
 		$meta_keys     = new MetaKeys($this->order);
 		$processed_key = $this->get_processed_key();
+
+		// 站內付已收到明確失敗：記下來，之後查詢逾時也不必再等結果
+		if ( EmbeddedAttempt::is_failed_status( $this->_response_dto->status ) ) {
+			EmbeddedAttempt::save_status( $this->order, $this->_response_dto->tradeOrderId, $this->_response_dto->status );
+		}
 
 		// ① 冪等守衛：同一筆付款的同一狀態只處理一次（導回同步與 Webhook 共用）
 		if ($meta_keys->is_status_processed($processed_key)) {
@@ -148,6 +142,12 @@ final class StatusManager {
 		// ①-b 嵌入式重付：先前嘗試的通知只在「付款成功且訂單仍待付款」時認列，其餘只留 note
 		if ($this->is_previous_embedded_attempt($meta_keys) && !$this->can_settle_previous_attempt($status_enum)) {
 			$meta_keys->push_processed_status($processed_key);
+			return;
+		}
+
+		// ①-c 顧客付款後改選了別的付款方式，或已重新建立結帳
+		if ( $this->is_replaced_payment( $meta_keys ) && !$this->can_settle_replaced_payment( $status_enum ) ) {
+			$meta_keys->push_processed_status( $processed_key );
 			return;
 		}
 
@@ -176,6 +176,14 @@ final class StatusManager {
 			}
 		}
 
+		if ( ResponseStatus::SUCCEEDED === $status_enum && !OrderResolver::is_slp_order( $this->order ) ) {
+			PendingPaymentWindow::restore_payment_method( $this->order, $this->get_paid_gateway(), 'SHOPLINE ' );
+		}
+
+		if ( ResponseStatus::SUCCEEDED === $status_enum ) {
+			( new HandledPayments( $this->order ) )->begin();
+		}
+
 		// ③ 狀態 hook 會讀取付款詳情，先儲存後再更新狀態。
 		$payment_detail_html = $this->get_payment_detail_html();
 		$meta_keys->update_payment_detail($this->_response_dto->to_array() );
@@ -193,11 +201,23 @@ final class StatusManager {
 			// 不改用 payment_complete()：對無 line item / 純虛擬商品訂單會先轉 completed 再被降級為
 			// processing，多觸發一輪 woocommerce_order_status_*（發票自動開立、通知信）。
 			// date_paid 由 WC 的 maybe_set_date_paid() 於 save() 時自動補上。
-			$this->order->set_transaction_id($this->_response_dto->tradeOrderId);
-
 			// 嵌入式可能有多次嘗試：identity 指回實際付款的那筆，供退款 / 主動查詢對到正確交易
-			$meta_keys->update_payment_identity($this->_response_dto->tradeOrderId);
-		} elseif ( RedirectGateway::ID === $this->order->get_payment_method() || '' === $meta_keys->get_payment_identity() ) {
+			$trade_no = $this->_response_dto->tradeOrderId;
+			$meta_keys->update_payment_identity( $trade_no );
+			OrderStatusWriter::write(
+				$this->order,
+				$order_status->value,
+				function () use ( $meta_keys, $processed_key, $trade_no ): void {
+					$meta_keys->push_processed_status( $processed_key );
+					( new HandledPayments( $this->order ) )->add( $trade_no );
+				},
+				[ 'transaction_id' => $trade_no ]
+			);
+			$this->order->add_order_note( "{$this->source->label()} {$payment_detail_html}" );
+			return;
+		}
+
+		if ( RedirectGateway::ID === $this->order->get_payment_method() || '' === $meta_keys->get_payment_identity() ) {
 			// 已驗證的通知、導回查詢原本即會回填，現在與狀態更新共用同一把鎖。
 			$meta_keys->update_payment_identity( $this->_response_dto->tradeOrderId );
 		}
@@ -241,7 +261,7 @@ final class StatusManager {
 	 * @return bool
 	 */
 	private function can_settle_previous_attempt( ?ResponseStatus $status_enum ): bool {
-		if (ResponseStatus::SUCCEEDED === $status_enum && $this->order->needs_payment()) {
+		if ( ResponseStatus::SUCCEEDED === $status_enum && ( $this->order->needs_payment() || TimeoutCancelManager::can_settle( $this->order, $this->_response_dto->tradeOrderId ) ) ) {
 			return true;
 		}
 
@@ -261,6 +281,50 @@ final class StatusManager {
 				)
 		);
 		return false;
+	}
+
+
+	/**
+	 * 這筆付款是否已不是訂單目前在用的那一筆：訂單改成別家的付款方式，或導轉式已建立新的結帳
+	 *
+	 * @param MetaKeys $meta_keys 訂單 meta helper
+	 * @return bool
+	 */
+	private function is_replaced_payment( MetaKeys $meta_keys ): bool {
+		if ( '' !== $this->order->get_payment_method() && !OrderResolver::is_slp_order( $this->order ) ) {
+			return true;
+		}
+		$session = $this->_response_dto->sessionId ?? '';
+		return RedirectGateway::ID === $this->order->get_payment_method() && '' !== $session && $session !== $meta_keys->get_identity()
+		&& SessionHistory::belongs_to( $this->order, $session );
+	}
+
+
+	/**
+	 * 已不是目前在用的付款：只有付款成功、訂單也還沒收到別的款項時才認列（之後仍要通過四道守衛）
+	 *
+	 * @param ResponseStatus|null $status_enum 通知的付款狀態
+	 * @return bool
+	 */
+	private function can_settle_replaced_payment( ?ResponseStatus $status_enum ): bool {
+		if ( ResponseStatus::SUCCEEDED !== $status_enum ) {
+			return false; // 顧客已改用別的方式付款，舊的沒付成不影響訂單
+		}
+		// 已取消 / 已退款由終態守衛留備註
+		if ( $this->order->needs_payment() || $this->order->has_status( [ 'pending', 'failed', 'cancelled', 'refunded' ] ) ) {
+			return true;
+		}
+		if ( $this->order->has_status( 'on-hold' ) && !PendingPaymentWindow::is_held_by_other( $this->order, $this->_response_dto->tradeOrderId ) ) {
+			return true; // 例：改選銀行轉帳，還在等匯款
+		}
+		PendingPaymentWindow::note_extra_payment( $this->order, 'SHOPLINE ', $this->_response_dto->tradeOrderId );
+		return false;
+	}
+
+
+	/** @return string 實際收款的 SHOPLINE 付款方式 ID */
+	private function get_paid_gateway(): string {
+		return EmbeddedReference::is_attempt_reference( $this->_response_dto->referenceOrderId ?? '' ) ? EmbeddedGateway::ID : RedirectGateway::ID;
 	}
 
 
@@ -298,7 +362,8 @@ final class StatusManager {
 	 * 付款成功認列前的守衛
 	 *
 	 * 依序為：
-	 * a. 已處理中守衛：訂單已 processing 代表先前某筆通知已認列，重複通知直接 skip
+	 * a. 已處理中守衛：訂單已 processing 代表先前某筆通知已認列，重複通知直接 skip；
+	 *    交易編號與已認列的不同代表顧客付了兩次，留一次備註提醒商家
 	 *    （對齊 Paynow\Managers\StatusManager::handle_success()；避免不同 tradeOrderId
 	 *      的後續通知覆寫 _pc_payment_detail / transaction_id 並多寫一則 order note）
 	 * b. 終態守衛：已 refunded / cancelled / completed 的訂單不得被「復活」為 processing
@@ -308,8 +373,12 @@ final class StatusManager {
 	 * @return bool 是否可以認列為已付款
 	 */
 	private function can_mark_as_paid(): bool {
-		// a. 已處理中守衛：已 processing 則 skip（重複通知不重複處理，不寫 note）
+		// a. 已處理中守衛：已 processing 則 skip（重複通知不重複處理）
 		if ($this->order->has_status( OrderStatus::PROCESSING->value )) {
+			$paid = (string) $this->order->get_transaction_id();
+			if ( RedirectGateway::ID === $this->order->get_payment_method() && '' !== $paid && $paid !== $this->_response_dto->tradeOrderId ) {
+				PendingPaymentWindow::note_extra_payment( $this->order, 'SHOPLINE ', $this->_response_dto->tradeOrderId );
+			}
 			return false;
 		}
 
@@ -319,7 +388,8 @@ final class StatusManager {
 			OrderStatus::CANCELLED->value,
 			OrderStatus::COMPLETED->value,
 		];
-		if ($this->order->has_status($final_statuses)) {
+		// WooCommerce 逾時自動取消的訂單例外，照舊入帳（之後仍要核對幣別與金額）
+		if ( $this->order->has_status( $final_statuses ) && ! TimeoutCancelManager::can_settle( $this->order, $this->_response_dto->tradeOrderId ) ) {
 			// 不可靜默跳過：「客戶付了錢但商家已手動取消 / 已退款」這種情況必須讓客服看得到，
 			// 否則遲到的付款通知會無人察覺。
 			$this->order->add_order_note(
@@ -329,7 +399,7 @@ final class StatusManager {
 					$this->order->get_status(),
 					$this->_response_dto->tradeOrderId,
 					$this->_response_dto->status
-				)
+				) . $this->get_refund_hint()
 			);
 			return false;
 		}
@@ -384,6 +454,24 @@ final class StatusManager {
 		}
 
 		return true;
+	}
+
+
+	/** @return string 訂單已結束才收到款項時，備註後面補上的金額、付款方式與退款方法 */
+	private function get_refund_hint(): string {
+		$amount = $this->get_notified_amount();
+		$method = '';
+		try {
+			$method = $this->_response_dto->get_payment_method()->label();
+		} catch ( \Throwable ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement.DetectedCatch -- 通知內容不完整時照樣留備註
+		}
+		$unknown = \__( '不明，請到 SHOPLINE Payments 後台確認', 'power_checkout' );
+		return \sprintf(
+			/* translators: 1: 金額 2: 付款方式 */
+			\__( '。收到金額：%1$s；付款方式：%2$s。這筆沒有存成訂單的付款資料，不能在訂單頁退款，要退款時請到 SHOPLINE Payments 後台處理。', 'power_checkout' ),
+			null === $amount ? $unknown : \sprintf( '%s %s', \number_format_i18n( $amount['value'] / 100 ), $amount['currency'] ),
+			'' !== $method ? $method : $unknown
+		);
 	}
 
 

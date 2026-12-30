@@ -15,6 +15,7 @@ use J7\PowerCheckout\Domains\Payment\Shared\Interfaces\IGateway;
 use J7\PowerCheckout\Domains\Payment\Shared\Utils\GatewayUtils;
 use J7\PowerCheckout\Domains\Payment\Shared\Helpers\PaymentInfoResolver;
 use J7\PowerCheckout\Domains\Payment\Shared\Services\PaymentInfoView;
+use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentActions;
 use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentWindow;
 use J7\PowerCheckout\Domains\Payment\TcatPay\DTOs\CocsOrderAppendParams;
 use J7\PowerCheckout\Domains\Payment\TcatPay\DTOs\CvsOrderAppendParams;
@@ -337,6 +338,16 @@ final class TcatPayGateway extends AbstractPaymentGateway implements IGateway {
 	}
 
 	/**
+	 * 顧客付款期間訂單被逾時自動取消：回到訂單完成頁時仍要確認付款結果
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @return void
+	 */
+	protected function before_cancelled_order_received( \WC_Order $order ): void {
+		$this->before_order_received( $order ); // 這裡只查詢，不會再發起付款
+	}
+
+	/**
 	 * COCS 導轉回報：驗 chk → 編號屬於本訂單 → 平台查詢確認 → StatusManager（never-throw）
 	 *
 	 * @param \WC_Order            $order 訂單
@@ -420,7 +431,7 @@ final class TcatPayGateway extends AbstractPaymentGateway implements IGateway {
 	 */
 	public static function render_thankyou( int $order_id ): void {
 		$order = \wc_get_order( $order_id );
-		if ( ! $order instanceof \WC_Order || self::ID !== $order->get_payment_method() || $order->is_paid() ) {
+		if ( ! $order instanceof \WC_Order || self::ID !== $order->get_payment_method() || $order->is_paid() || PendingPaymentActions::should_hide_payment_entry( $order ) ) {
 			return;
 		}
 

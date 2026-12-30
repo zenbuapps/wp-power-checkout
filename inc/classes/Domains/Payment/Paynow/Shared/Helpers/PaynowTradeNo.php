@@ -44,10 +44,21 @@ final class PaynowTradeNo {
 	 * 產生重新付款用的交易單號（PayNow 的 paymentNo 不可重複使用，會回 PaymentNo already exists）
 	 *
 	 * @param int $order_id 訂單 ID
+	 * @param int $offset   時間往後加幾秒（同一秒內要產生不同編號時使用）
 	 * @return string 交易單號（PCN{order_id}_{timestamp}）
 	 */
-	public static function generate_unique( int $order_id ): string {
-		return self::generate( $order_id ) . '_' . \time();
+	public static function generate_unique( int $order_id, int $offset = 0 ): string {
+		return self::generate( $order_id ) . '_' . ( \time() + $offset );
+	}
+
+	/**
+	 * 是否為 generate_unique() 產生的編號（只有訂單 ID 的編號，別的網站也可能產生同一個）
+	 *
+	 * @param string $trade_no 交易單號
+	 * @return bool
+	 */
+	public static function is_unique( string $trade_no ): bool {
+		return 1 === \preg_match( '/^' . self::PREFIX . '\d+_\d+$/', $trade_no );
 	}
 
 	/**

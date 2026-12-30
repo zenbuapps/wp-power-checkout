@@ -37,6 +37,7 @@ const form = reactive<TFormData>({
 	order_button_text: '',
 	min_amount: 0,
 	max_amount: 0,
+	blocks_checkout: 'no',
 
 	// --- API --- //
 	mode: 'test',
@@ -202,6 +203,17 @@ const rules = reactive<FormRules<TFormData>>({
 					<span>NT$</span>
 				</template>
 			</el-input-number>
+		</el-form-item>
+
+		<el-form-item prop="blocks_checkout" label="在區塊結帳顯示">
+			<el-switch
+				v-model="form.blocks_checkout"
+				active-value="yes"
+				inactive-value="no"
+			/>
+			<p class="mt-1 mb-0 w-full text-sm leading-relaxed text-gray-600">
+				結帳頁使用 WooCommerce「結帳」區塊時，開啟後顧客才看得到這個付款方式。使用傳統結帳的網站不受影響。
+			</p>
 		</el-form-item>
 
 		<el-divider>API 設定</el-divider>

@@ -12,6 +12,7 @@
  *  - 轉 processing 前比對內層 TradeAmt（int）與訂單應收（ceil 整數）；不符 → 維持 pending + 告警。
  *  - 外層 Status 非 SUCCESS、MerID 不符商店設定 → 一律不更新訂單。
  *  - 已付款、終態或相同 TradeNo 不重複處理；若是另一筆真實收款，留備註請商家確認是否退款。
+ *  - WooCommerce 逾時自動取消的訂單，金額相符且沒有收過款、沒有退過款時照舊入帳；其他原因取消的維持已取消。
  *  - 付款通知、完成頁查詢、背景對帳可能同時進來：整段在訂單鎖內重讀訂單後才判斷。
  *
  * @see .claude/skills/payuni-uni-embed-v3/SKILL.md §merchant_trade 回傳 §NotifyURL
@@ -27,7 +28,10 @@ use J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\Services\PayuniUniEmbedGatew
 use J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\Shared\Enums\PayuniUniEmbedTradeStatus;
 use J7\PowerCheckout\Domains\Payment\PayuniUniEmbed\Shared\Helpers\PayuniUniEmbedMetaKeys;
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\OrderStatus;
+use J7\PowerCheckout\Domains\Payment\Shared\Helpers\HandledPayments;
 use J7\PowerCheckout\Domains\Payment\Shared\Helpers\OrderLock;
+use J7\PowerCheckout\Domains\Payment\Shared\Helpers\OrderStatusWriter;
+use J7\PowerCheckout\Domains\Payment\Shared\Services\TimeoutCancelManager;
 use J7\WpUtils\Classes\WP;
 
 /** PAYUNi UNi Embed V3 訂單狀態管理 */
@@ -186,9 +190,10 @@ final class StatusManager {
 			return;
 		}
 
+		$handled = new HandledPayments( $this->order );
+		$handled->begin();
 		$this->record_payment();
-		$this->order->payment_complete( $trade_no );
-		$this->order->update_status( OrderStatus::PROCESSING->value );
+		OrderStatusWriter::complete_payment( $this->order, $trade_no, static fn() => $handled->add( $trade_no ) );
 		$this->finish( $trade_no );
 
 		$this->order->add_order_note(
@@ -228,7 +233,12 @@ final class StatusManager {
 		if ( '' === $trade_no ) {
 			return false;
 		}
+		$handled  = new HandledPayments( $this->order );
 		$recorded = (string) $this->order->get_transaction_id();
+		if ( $recorded === $trade_no && $handled->has_record() && ! $handled->contains( $trade_no )
+			&& ( $this->is_awaiting_payment() || TimeoutCancelManager::is_timeout_cancelled( $this->order ) ) ) {
+			return false; // 上次入帳中斷：交易編號已寫入，訂單狀態卻沒有
+		}
 		if ( '' !== $recorded ) {
 			return $trade_no === $recorded;
 		}
@@ -262,6 +272,9 @@ final class StatusManager {
 		if ( ( new PayuniUniEmbedMetaKeys( $this->order ) )->is_trade_noted( (string) ( $this->inner_payload['TradeNo'] ?? '' ) ) ) {
 			return false;
 		}
+		if ( TimeoutCancelManager::is_timeout_cancelled( $this->order ) ) {
+			return $this->can_settle_timeout_cancelled();
+		}
 		if ( $this->order->is_paid() || $this->order->has_status( [ OrderStatus::COMPLETED->value, OrderStatus::REFUNDED->value, OrderStatus::CANCELLED->value ] ) ) {
 			return false;
 		}
@@ -269,6 +282,14 @@ final class StatusManager {
 			return true;
 		}
 		return ! $this->has_collected() && ( $this->order->has_status( OrderStatus::ON_HOLD->value ) || self::COD !== $this->order->get_payment_method() );
+	}
+
+	/** @return bool WooCommerce 逾時自動取消的訂單可否入帳：確實收到款項、金額相符，而且沒有退過款 */
+	private function can_settle_timeout_cancelled(): bool {
+		return self::STATUS_SUCCESS === ( $this->inner_payload['Status'] ?? '' )
+		&& PayuniUniEmbedTradeStatus::Paid->value === (int) ( $this->inner_payload['TradeStatus'] ?? -1 )
+		&& $this->is_merchant_matched() && $this->is_gateway_matched() && $this->is_amount_matched() && ! $this->has_refund()
+		&& TimeoutCancelManager::can_settle( $this->order, (string) ( $this->inner_payload['TradeNo'] ?? '' ) );
 	}
 
 	/**
@@ -377,10 +398,10 @@ final class StatusManager {
 			$text = \__( '⚠️ PAYUNi 站內付疑似重複付款：訂單已收過款項，又收到一筆付款 %1$s 元（TradeNo：%2$s，商店訂單編號：%3$s）。訂單狀態沒有變更，請到 PAYUNi 後台確認是否需要退款。', 'power_checkout' );
 		} elseif ( $this->order->has_status( OrderStatus::CANCELLED->value ) ) {
 			/* translators: 1: 金額 2: PAYUNi TradeNo 3: 商店訂單編號 */
-			$text = \__( '⚠️ 訂單取消後，PAYUNi 站內付才收到顧客付款 %1$s 元（TradeNo：%2$s，商店訂單編號：%3$s）。訂單維持取消，已記錄付款資料：不出貨請在本頁退款；要出貨請手動改為處理中。', 'power_checkout' );
+			$text = \__( '⚠️ 訂單取消後，PAYUNi 站內付才收到顧客付款 %1$s 元（TradeNo：%2$s，商店訂單編號：%3$s，付款方式：信用卡）。訂單維持取消，已記錄付款資料：不出貨請在本頁退款；要出貨請手動改為處理中。', 'power_checkout' );
 		} elseif ( $this->order->has_status( OrderStatus::REFUNDED->value ) ) {
 			/* translators: 1: 金額 2: PAYUNi TradeNo 3: 商店訂單編號 */
-			$text = \__( '⚠️ 訂單改為已退款後，PAYUNi 站內付才收到顧客付款 %1$s 元（TradeNo：%2$s，商店訂單編號：%3$s）。訂單狀態沒有變更，請到 PAYUNi 後台退款。', 'power_checkout' );
+			$text = \__( '⚠️ 訂單改為已退款後，PAYUNi 站內付才收到顧客付款 %1$s 元（TradeNo：%2$s，商店訂單編號：%3$s，付款方式：信用卡）。訂單狀態沒有變更，請到 PAYUNi 後台退款。', 'power_checkout' );
 		} else {
 			/* translators: 1: 金額 2: PAYUNi TradeNo 3: 商店訂單編號 4: 訂單目前的付款方式 */
 			$text = \__( '⚠️ PAYUNi 站內付已收到顧客付款 %1$s 元（TradeNo：%2$s，商店訂單編號：%3$s），但訂單目前的付款方式是「%4$s」，而且還沒有收款紀錄。請不要再向顧客收款；若已經收了，請到 PAYUNi 後台退款。', 'power_checkout' );

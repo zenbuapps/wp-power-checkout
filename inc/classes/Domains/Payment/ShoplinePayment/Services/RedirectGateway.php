@@ -21,6 +21,7 @@ use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Managers\SlpReconcileJob;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Shared\Abstracts\PaymentGateway;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Shared\Enums\ResponseStatus;
 use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Shared\Enums\ReturnSyncResult;
+use J7\PowerCheckout\Domains\Payment\ShoplinePayment\Shared\Helpers\SessionHistory;
 use J7\PowerCheckout\Plugin;
 use J7\PowerCheckout\Domains\Payment\Shared\DTOs\PaymentCapabilitiesDTO;
 use J7\PowerCheckout\Domains\Payment\Shared\DTOs\ProviderMetaDTO;
@@ -64,7 +65,7 @@ final class RedirectGateway extends PaymentGateway implements IGateway {
 		// 儲存 sessionId（缺陷 D）。寫在 EXPIRED 判斷之前，讓被判逾期而取消的訂單也留下
 		// sessionId 供客服追查；寫入失敗不得中斷付款流程。
 		try {
-			( new MetaKeys( $order ) )->update_identity( $response_dto->sessionId );
+			SessionHistory::replace( $order, $response_dto->sessionId );
 			if ( !$expired ) {
 				SlpReconcileJob::schedule( $order, $response_dto->sessionId );
 			}
@@ -172,6 +173,16 @@ final class RedirectGateway extends PaymentGateway implements IGateway {
 			// thankyou 頁絕不可 500，也絕不可因例外而跳過 before_page_render() 的 empty_cart()。
 			$this->logger( "❌ {$this->title} 發生錯誤<br>{$e->getMessage()}", 'error', [], 5 );
 		}
+	}
+
+	/**
+	 * 顧客付款期間訂單被逾時自動取消：回到訂單完成頁時仍要確認付款結果
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @return void
+	 */
+	protected function before_cancelled_order_received( \WC_Order $order ): void {
+		$this->before_order_received( $order ); // 這裡只查詢，不會再發起付款
 	}
 
 	/** [Admin] 在後台 order detail 頁地址下方顯示資訊 */

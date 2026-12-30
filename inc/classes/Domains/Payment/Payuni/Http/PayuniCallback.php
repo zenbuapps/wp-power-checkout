@@ -28,7 +28,6 @@ use J7\PowerCheckout\Domains\Payment\Payuni\DTOs\PayuniSettingsDTO;
 use J7\PowerCheckout\Domains\Payment\Payuni\Managers\StatusManager;
 use J7\PowerCheckout\Domains\Payment\Payuni\Shared\Helpers\PayuniCrypto;
 use J7\PowerCheckout\Domains\Payment\Payuni\Shared\Helpers\PayuniMetaKeys;
-use J7\PowerCheckout\Domains\Payment\Shared\Enums\OrderStatus;
 use J7\PowerCheckout\Plugin;
 use J7\WpUtils\Classes\ApiBase;
 use J7\WpUtils\Traits\SingletonTrait;
@@ -103,12 +102,11 @@ final class PayuniCallback extends ApiBase {
 	 *  4. HashInfo timing-safe 驗章（verify_hash 內含 hash_equals）→ 失敗 log + return。
 	 *  5. AES-256-GCM 解密 → 解密失敗 throw（呼叫端 catch 仍回 200）。
 	 *  6. 以 MerTradeNo 反查訂單 → 查無 log + return。
-	 *  7. 冪等：已付款、終態或相同 TradeNo → skip。
-	 *  8. StatusManager::update_order_status()。
+	 *  7. StatusManager::update_order_status()（含冪等）。
 	 *
 	 * @param array<string, mixed> $params 外層 Form POST body（含 Status / MerID / EncryptInfo / HashInfo）
 	 * @return void
-	 * @throws \RuntimeException 解密失敗（由 post_upp_notify_callback catch）
+	 * @throws \RuntimeException 解密失敗，或付款結果沒有寫進資料庫（由 post_upp_notify_callback catch）
 	 */
 	public function handle_notify( array $params ): void {
 		$outer_status = (string) ( $params['Status'] ?? '' );
@@ -159,15 +157,7 @@ final class PayuniCallback extends ApiBase {
 			return;
 		}
 
-		// 7. 已付款、終態或相同 TradeNo 不再處理
-		$trade_no = (string) ( $inner['TradeNo'] ?? '' );
-		if ( $order->is_paid()
-			|| $order->has_status( [ OrderStatus::COMPLETED->value, OrderStatus::REFUNDED->value, OrderStatus::CANCELLED->value ] )
-			|| ( '' !== $trade_no && $trade_no === (string) $order->get_transaction_id() ) ) {
-			return;
-		}
-
-		// 8. 委派 StatusManager（內含金額防竄改 / Status / MerID 最後防線）
+		// 7. 委派 StatusManager（已付款 / 終態 / 重送的判斷、金額防竄改、Status / MerID 最後防線）
 		( new StatusManager( $inner, $order ) )->update_order_status();
 	}
 

@@ -21,6 +21,8 @@ Entry point `js/src/index.ts` creates four independent instances:
 
    - Auto-refund button follows `GET refund/state` (NewebPay / ECPay AIO / ECPG / PAYUNi UNi Embed credit: 取消授權 / 取消請款並取消授權 / 退款 / disabled with reason; ECPay「要關帳」= `cancel_close_or_refund`, shown as 退款 with partial allowed); `null` / `unknown` keeps「自動退款」
 
+   - Refund requests can take over a minute (PayNow waits up to 60 s): both this dialog and WooCommerce's own refund area (`RefundState`) show a waiting hint, and when the connection breaks they say「結果不明」and only offer to reload the order page, never「退款失敗」. Texts and the client timeout live in `utils/refund-result.ts` (`pnpm test:js`)
+
 2b. **RefundState** -- `MountRefundState()` from `external/RefundState/`
    - Plain TS on order detail pages: on the WC「退款」button click (capture-phase listener; WC returns false) fetches `refund/state` and relabels / disables `button.do-api-refund` (keeps WC's `.wc-order-refund-amount` span), checks `#refund_amount` (full-only modes / max) via `utils/refund-state.ts`
 
@@ -50,7 +52,7 @@ Entry point `js/src/index.ts` creates four independent instances:
 - Put the SDK container into the panel with `panel.container(id)` **before** the SDK initialises; moving an iframe later reloads it. Keep the SDK / button ids and the `el-button el-button--primary` classes (themes may target them)
 - SDK load / init failures → `panel.showLoadError()`, not `ElMessage`; submit failures → `ElMessage` + `panel.setLoading(false)`
 - `showSent()` / `showLoadError()` scroll the panel into view only when the title or message is not actually visible (`elementFromPoint`, so a theme's fixed header counts as hidden); `showSent()` also moves focus to the message for screen readers
-- Payment sent but result unknown → `showUnconfirmed(text, withReload)` (title「付款確認中」, no submit button), never `showLoadError()` / a failure text; used by PAYUNi UNi Embed
+- Payment sent but result unknown → `showUnconfirmed(text, withReload)` (title「付款確認中」, no submit button), never `showLoadError()` / a failure text; used by all four gateways (`panel.unconfirmed`). A 5xx or a failed fetch counts as unknown; SDK errors are classified in `utils/embedded-payment.ts`
 - The panel is only for an order that can still be paid here: after an ATM / CVS code is issued PHP does not localize the data and `PaymentInfoView::render_pending_notice()` lists the code instead (ECPG: sub-method in `_pc_ecpay_ecpg_payment`; PayNow: intent queried on order-received). PayNow `awaiting_confirmation=yes` → `showWaiting()`
 - CSS lives in `external/EmbeddedPayment/style.css`, every rule scoped under `.pc-embedded-payment`
 

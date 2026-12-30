@@ -38,6 +38,8 @@ use Tests\Integration\TestCase;
  */
 final class PayuniSubscriptionTest extends TestCase {
 
+	use PendingPaymentTestTrait;
+
 	private const HASH_KEY    = '12345678901234567890123456789012';
 	private const HASH_IV     = '1234567890123456';
 	private const MERCHANT_ID = 'TEST_MER';
@@ -111,9 +113,12 @@ final class PayuniSubscriptionTest extends TestCase {
 		if ( ! \str_contains( $url, 'payuni.com.tw' ) ) {
 			return $pre;
 		}
-		$body = \is_array( $args['body'] ?? null ) ? $args['body'] : [];
-		$inner = isset( $body['EncryptInfo'] ) ? $this->crypto->decrypt( (string) $body['EncryptInfo'] ) : [];
-		$this->requests[] = [ 'url' => $url, 'body' => $inner ];
+		$body             = \is_array( $args['body'] ?? null ) ? $args['body'] : [];
+		$inner            = isset( $body['EncryptInfo'] ) ? $this->crypto->decrypt( (string) $body['EncryptInfo'] ) : [];
+		$this->requests[] = [
+			'url'  => $url,
+			'body' => $inner,
+		];
 		if ( ! $this->responder ) {
 			return new \WP_Error( 'http_request_failed', 'no responder' );
 		}
@@ -130,7 +135,10 @@ final class PayuniSubscriptionTest extends TestCase {
 		$encrypt_info = $this->crypto->encrypt( $inner );
 		return [
 			'headers'  => [],
-			'response' => [ 'code' => 200, 'message' => 'OK' ],
+			'response' => [
+				'code'    => 200,
+				'message' => 'OK',
+			],
 			'body'     => (string) \wp_json_encode(
 				[
 					'Status'      => (string) ( $inner['Status'] ?? 'SUCCESS' ),
@@ -145,7 +153,12 @@ final class PayuniSubscriptionTest extends TestCase {
 	}
 
 	private function create_customer(): int {
-		return (int) self::factory()->user->create( [ 'role' => 'customer', 'user_email' => 'buyer@example.com' ] );
+		return (int) self::factory()->user->create(
+			[
+				'role'       => 'customer',
+				'user_email' => \wp_generate_uuid4() . '@example.com',
+			]
+			);
 	}
 
 	private function create_token( int $user_id, string $gateway_id, string $hash = self::CREDIT_HASH ): \WC_Payment_Token_CC {
@@ -281,7 +294,16 @@ final class PayuniSubscriptionTest extends TestCase {
 		$order->update_meta_data( PayuniSubscriptionMetaKeys::TOKEN_CREDIT_TOKEN, 'buyer@example.com' );
 		$order->save();
 
-		$this->notify( $trade_no, 300, [ 'CreditHash' => self::CREDIT_HASH, 'CreditLife' => '0830', 'Card4No' => '4242', 'Card6No' => '424242' ] );
+		$this->notify(
+			$trade_no,
+			300,
+			[
+				'CreditHash' => self::CREDIT_HASH,
+				'CreditLife' => '0830',
+				'Card4No'    => '4242',
+				'Card6No'    => '424242',
+			]
+			);
 
 		$order = $this->fresh( $order );
 		$this->assertTrue( $order->is_paid() );
@@ -397,14 +419,14 @@ final class PayuniSubscriptionTest extends TestCase {
 	public function test_WCS複製meta時排除交易編號與綁卡旗標_其他付款方式不受影響(): void {
 		$from = $this->create_renewal_order( 0, 300 );
 		$data = [
-			'_pc_payuni_trade_no'                          => 'PCU1_1',
-			'_pc_payuni_trade_no_history'                  => 'PCU1_1',
-			PayuniSubscriptionMetaKeys::BIND_PENDING       => 'yes',
-			PayuniSubscriptionMetaKeys::SUB_TOKEN_ID       => '13',
-			PayuniSubscriptionMetaKeys::SUB_MIGRATED_FROM  => 'payuni-credit-subscription-v3',
-			'_billing_email'                               => 'buyer@example.com',
+			'_pc_payuni_trade_no'                         => 'PCU1_1',
+			'_pc_payuni_trade_no_history'                 => 'PCU1_1',
+			PayuniSubscriptionMetaKeys::BIND_PENDING      => 'yes',
+			PayuniSubscriptionMetaKeys::SUB_TOKEN_ID      => '13',
+			PayuniSubscriptionMetaKeys::SUB_MIGRATED_FROM => 'payuni-credit-subscription-v3',
+			'_billing_email'                              => 'buyer@example.com',
 		];
-		$to = \wc_create_order();
+		$to   = \wc_create_order();
 
 		$sub_copy = TokenManager::filter_copied_meta( $data, $to, $from, 'subscription' );
 		$this->assertSame( [ PayuniSubscriptionMetaKeys::SUB_TOKEN_ID, PayuniSubscriptionMetaKeys::SUB_MIGRATED_FROM, '_billing_email' ], \array_keys( $sub_copy ) );
@@ -589,7 +611,12 @@ final class PayuniSubscriptionTest extends TestCase {
 	 * @group security
 	 */
 	public function test_log遮蔽CreditHash(): void {
-		$masked = CreditApiClient::mask( [ 'CreditHash' => self::CREDIT_HASH, 'MerTradeNo' => 'X' ] );
+		$masked = CreditApiClient::mask(
+			[
+				'CreditHash' => self::CREDIT_HASH,
+				'MerTradeNo' => 'X',
+			]
+			);
 		$this->assertStringNotContainsString( \substr( self::CREDIT_HASH, 0, 20 ), (string) $masked['CreditHash'] );
 		$this->assertSame( 'X', $masked['MerTradeNo'] );
 	}
@@ -743,6 +770,181 @@ final class PayuniSubscriptionTest extends TestCase {
 		);
 		$this->assertInstanceOf( \WC_Order_Refund::class, $refund );
 		$this->assert_order_note_contains( $this->fresh( $order ), 'PAYUNi 信用卡退款成功' );
+	}
+
+	// endregion
+
+	// region 取消後才收到款項
+
+	/** @return \WC_Order 已導轉到 PAYUNi 綁卡付款的首期訂單，附一筆已隨訂單取消的訂閱 */
+	private function create_first_order( float $total = 300, int $bind_amount = 0 ): \WC_Order {
+		$customer_id = $this->create_customer();
+		$order       = $this->create_renewal_order( $customer_id, $total );
+		( new PayuniMetaKeys( $order ) )->start_payment_attempt( 'PCU' . $order->get_id() . '_700' );
+		$order->update_meta_data( PayuniSubscriptionMetaKeys::BIND_PENDING, 'yes' );
+		if ( $bind_amount > 0 ) {
+			$order->update_meta_data( PayuniSubscriptionMetaKeys::BIND_AMOUNT, $bind_amount );
+		}
+		$order->save();
+		$sub = $this->create_fake_subscription( $customer_id );
+		$sub->update_status( 'cancelled' );
+		$this->fake_subscriptions[ $order->get_id() ] = [ $sub->get_id() => $sub ];
+		return $order;
+	}
+
+	/** @group happy */
+	public function test_首期逾時取消後收到款項_入帳綁卡並提醒訂閱已取消(): void {
+		$order = $this->create_first_order();
+		$this->cancel_by_timeout( $order );
+		$paid = [
+			'TradeNo'    => 'UNILATE1',
+			'CreditHash' => self::CREDIT_HASH,
+		];
+		$this->notify( 'PCU' . $order->get_id() . '_700', 300, $paid );
+		$this->notify( 'PCU' . $order->get_id() . '_700', 300, $paid );
+
+		$fresh = $this->fresh( $order );
+		$this->assertSame( 'processing', $fresh->get_status() );
+		$this->assertGreaterThan( 0, (int) $fresh->get_meta( PayuniSubscriptionMetaKeys::SUB_TOKEN_ID ) );
+		$this->assertSame( 1, $this->count_notes( $order, '不會自動恢復' ) );
+		$sub = \current( $this->fake_subscriptions[ $order->get_id() ] );
+		$this->assertSame( 'cancelled', $this->fresh( $sub )->get_status(), '訂閱不自動恢復' );
+	}
+
+	/** @group edge */
+	public function test_首期由客人或商家取消_不入帳也不綁卡(): void {
+		$order = $this->create_first_order();
+		$order->update_status( 'cancelled' );
+		$this->notify(
+			'PCU' . $order->get_id() . '_700',
+			300,
+			[
+				'TradeNo'    => 'UNILATE2',
+				'CreditHash' => self::CREDIT_HASH,
+			]
+		);
+		$fresh = $this->fresh( $order );
+		$this->assertSame( 'cancelled', $fresh->get_status() );
+		$this->assertSame( '', (string) $fresh->get_meta( PayuniSubscriptionMetaKeys::SUB_TOKEN_ID ) );
+		$this->assertSame( 1, $this->count_notes( $order, '訂單已取消但收到付款' ) );
+	}
+
+	/** @group happy */
+	public function test_0元首期逾時取消後綁卡_入帳並取消綁卡授權(): void {
+		$order = $this->create_first_order( 0, 5 );
+		$this->cancel_by_timeout( $order );
+		$paid = [
+			'TradeNo'    => 'UNILATE3',
+			'CreditHash' => self::CREDIT_HASH,
+		];
+		$this->notify( 'PCU' . $order->get_id() . '_700', 5, $paid );
+		$this->notify( 'PCU' . $order->get_id() . '_700', 5, $paid );
+		$fresh = $this->fresh( $order );
+		$this->assertSame( 'processing', $fresh->get_status() );
+		$this->assertSame( 'voided', ( new PayuniMetaKeys( $fresh ) )->get_capture_status() );
+		$this->assertSame( 1, $this->count_notes( $order, '已取消授權' ) );
+	}
+
+	/** @group edge */
+	public function test_0元首期由客人取消後綁卡_提醒到後台取消授權(): void {
+		$order = $this->create_first_order( 0, 5 );
+		$order->update_status( 'cancelled' );
+		$this->notify( 'PCU' . $order->get_id() . '_700', 5, [ 'TradeNo' => 'UNILATE4' ] );
+		$this->assertSame( 'cancelled', $this->fresh( $order )->get_status() );
+		$this->assertSame( 1, $this->count_notes( $order, '請到 PAYUNi 後台取消授權' ) );
+	}
+
+	/** @return \WC_Order 已綁卡、等待續扣的訂單 */
+	private function create_chargeable_order(): \WC_Order {
+		$customer_id = $this->create_customer();
+		$token       = $this->create_token( $customer_id, PayuniSubscriptionGateway::ID );
+		$order       = $this->create_renewal_order( $customer_id, 300 );
+		$order->update_meta_data( PayuniSubscriptionMetaKeys::SUB_TOKEN_ID, $token->get_id() );
+		$order->save();
+		return $order;
+	}
+
+	/** @group security */
+	public function test_續扣途中訂單被取消_扣款成功也不改狀態_只留一則備註(): void {
+		$order           = $this->create_chargeable_order();
+		$this->responder = function ( string $url, array $inner ) use ( $order ): array {
+			$this->fresh( $order )->update_status( 'cancelled' );
+			return $this->encrypted_response( $this->success_inner( (string) $inner['MerTradeNo'], 300 ) );
+		};
+		RenewalManager::charge( $order );
+		$fresh = $this->fresh( $order );
+		$this->assertSame( 'cancelled', $fresh->get_status() );
+		$this->assertFalse( RenewalManager::is_locked( $fresh ) );
+		$this->assertSame( 1, $this->count_notes( $order, '訂單已取消但收到付款' ) );
+	}
+
+	/** @group security */
+	public function test_續扣途中訂單被取消_扣款失敗不可改成失敗(): void {
+		$order           = $this->create_chargeable_order();
+		$this->responder = function ( string $url, array $inner ) use ( $order ): array {
+			$this->fresh( $order )->update_status( 'cancelled' );
+			return $this->encrypted_response(
+				[
+					'Status'     => 'CREDIT03001',
+					'Message'    => '授權失敗',
+					'MerID'      => self::MERCHANT_ID,
+					'MerTradeNo' => (string) $inner['MerTradeNo'],
+				]
+			);
+		};
+		RenewalManager::charge( $order );
+		$this->assertSame( 'cancelled', $this->fresh( $order )->get_status() );
+	}
+
+	/** @group error */
+	public function test_續扣成功但沒寫進資料庫_不可重扣_由對帳補完(): void {
+		$order           = $this->create_chargeable_order();
+		$this->responder = fn ( string $url, array $inner ): array => $this->encrypted_response(
+			[
+				...$this->success_inner( (string) $inner['MerTradeNo'], 300 ),
+				'TradeNo' => 'UNIRENEW1',
+			]
+			);
+		$this->with_failing_save(
+			'always',
+			'wc-completed', // 沒有商品的訂單付款後直接完成
+			fn() => $this->assertSame( ChargeOutcome::UNKNOWN, RenewalManager::charge( $order ) )
+		);
+		$fresh           = $this->fresh( $order );
+		$this->assertSame( 'pending', $fresh->get_status() );
+		$this->assertTrue( RenewalManager::is_locked( $fresh ) );
+		$this->assertNull( RenewalManager::charge( $fresh ), '結果未定時不可再扣一次' );
+		$this->assertCount( 1, $this->requests );
+
+		$this->responder = null;
+		RenewalReconcileJob::run( $order->get_id() );
+		$this->assertTrue( $this->fresh( $order )->is_paid() );
+	}
+
+	/** @group security */
+	public function test_對帳時訂單已取消_查到已扣款只留備註(): void {
+		$order = $this->create_renewal_order( $this->create_customer(), 300 );
+		( new PayuniMetaKeys( $order ) )->start_payment_attempt( 'PCU' . $order->get_id() . '_800' );
+		$order->update_meta_data( PayuniSubscriptionMetaKeys::CHARGE_UNKNOWN, 'yes' );
+		$order->save();
+		$order->update_status( 'cancelled' );
+		RenewalReconcileJob::run( $order->get_id() );
+		RenewalReconcileJob::run( $order->get_id() );
+		$this->assertSame( 'cancelled', $this->fresh( $order )->get_status() );
+		$this->assertSame( 1, $this->count_notes( $order, '訂單已取消但收到付款' ) );
+	}
+
+	/** @group security */
+	public function test_WCS不可把收款紀錄與逾時標記複製到續扣訂單(): void {
+		$from = $this->create_renewal_order( 0, 300 );
+		$data = [
+			'_pc_handled_payments'  => [ 'UNI1' ],
+			'_pc_timeout_cancelled' => 'yes',
+			'_billing_email'        => 'buyer@example.com',
+		];
+		foreach ( [ 'subscription', 'renewal_order' ] as $type ) {
+			$this->assertSame( [ '_billing_email' ], \array_keys( TokenManager::filter_copied_meta( $data, \wc_create_order(), $from, $type ) ) );
+		}
 	}
 
 	// endregion

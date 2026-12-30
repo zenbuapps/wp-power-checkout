@@ -5,6 +5,7 @@
  */
 
 import { IEmbeddedPaymentTexts } from '@/external/EmbeddedPayment/index'
+import { ShoplineCheckState } from '@/utils/embedded-payment'
 
 /**
  * order-received 頁 localize 資料（EmbeddedGateway::before_order_received → power_checkout_slp_embedded_data）
@@ -68,6 +69,12 @@ export interface IDispatchConfirmData {
 	provider: string
 	phase: 'confirm'
 	next_action: string
+}
+
+/** check 階段 data */
+export interface IDispatchCheckData {
+	phase: 'check'
+	state: ShoplineCheckState
 }
 
 /** SDK 錯誤 */

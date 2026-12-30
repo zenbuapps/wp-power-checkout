@@ -13,6 +13,7 @@
  *
  * 7 個 meta key（對齊 CLAUDE.md §Order Meta Keys）：
  *  - _pc_paynow_trade_no          交易單號 paymentNo（冪等鍵，PCN{order_id}）
+ *  - _pc_paynow_trade_no_history  送給 PayNow 過的所有 paymentNo（多筆；連線前就寫入）
  *  - _pc_paynow_payment_intent_id PaymentIntentId（pp_xxx，⚠️ Webhook 反查主鍵）
  *  - _pc_paynow_payment_intent_history 被取代的 PaymentIntentId（多筆；舊的繳費代碼仍可能付款，Webhook 要認得）
  *  - _pc_paynow_secret            PaymentIntent secret（pp_xxx_st_xxx，供前端 SDK）
@@ -28,11 +29,16 @@ declare(strict_types=1);
 
 namespace J7\PowerCheckout\Domains\Payment\Paynow\Shared\Helpers;
 
+use J7\PowerCheckout\Domains\Payment\Shared\Helpers\OrderLock;
+
 /** PayNow Order Meta Key 存取 Helper */
 final class PaynowMetaKeys {
 
 	/** @var string 交易單號 paymentNo（冪等鍵，PCN{order_id}） */
 	public const TRADE_NO = '_pc_paynow_trade_no';
+
+	/** @var string 送給 PayNow 過的所有 paymentNo（多筆 meta） */
+	public const TRADE_NO_HISTORY = '_pc_paynow_trade_no_history';
 
 	/** @var string PaymentIntentId（pp_xxx，⚠️ Webhook 反查主鍵） */
 	public const PAYMENT_INTENT_ID = '_pc_paynow_payment_intent_id';
@@ -45,6 +51,9 @@ final class PaynowMetaKeys {
 
 	/** @var string 付款結果明細（Webhook / 查詢解析後） */
 	public const PAYMENT_DETAIL = '_pc_paynow_payment_detail';
+
+	/** @var string 已確認入帳（或已留備註處理完）的 PaymentIntentId 陣列；沒有這個 meta = 舊版入帳，或還沒收過款 */
+	public const HANDLED_INTENTS = '_pc_paynow_handled_intents';
 
 	/** @var string 離線付款（ATM / 超商代碼）待繳資訊 */
 	public const PAYMENT_INFO = '_pc_paynow_payment_info';
@@ -82,6 +91,43 @@ final class PaynowMetaKeys {
 		$this->order->save_meta_data();
 	}
 
+	/**
+	 * 記下送給 PayNow 的 paymentNo（連線前呼叫：逾時也可能已經建立）
+	 *
+	 * @param string $value 交易單號
+	 * @return void
+	 */
+	public function remember_trade_no( string $value ): void {
+		if ( \in_array( $value, $this->get_multiple( self::TRADE_NO_HISTORY ), true ) ) {
+			return;
+		}
+		$this->order->add_meta_data( self::TRADE_NO_HISTORY, $value );
+		$this->order->save_meta_data();
+	}
+
+	/**
+	 * 這個 paymentNo 是否由這張訂單送出過
+	 *
+	 * @param string $value 交易單號
+	 * @return bool
+	 */
+	public function has_trade_no( string $value ): bool {
+		return \in_array( $value, [ $this->get_trade_no(), ...$this->get_multiple( self::TRADE_NO_HISTORY ) ], true );
+	}
+
+	/**
+	 * @param string $key Meta key（多筆）
+	 * @return array<int, string>
+	 */
+	private function get_multiple( string $key ): array {
+		$values = [];
+		foreach ( (array) $this->order->get_meta( $key, false ) as $meta ) {
+			$value    = $meta instanceof \WC_Meta_Data ? ( $meta->get_data()['value'] ?? '' ) : '';
+			$values[] = \is_scalar( $value ) ? (string) $value : '';
+		}
+		return $values;
+	}
+
 	/** @return string 取得 PaymentIntentId（未設定回空字串） */
 	public function get_payment_intent_id(): string {
 		return (string) ( $this->order->get_meta( self::PAYMENT_INTENT_ID ) ?: '' );
@@ -115,6 +161,17 @@ final class PaynowMetaKeys {
 		$this->update_payment_intent_id( $value );
 	}
 
+	/**
+	 * 確認屬於這張訂單、但沒有記錄到的付款意圖：補進歷史，付款通知才能對回訂單
+	 *
+	 * @param string $value PaymentIntentId（pp_xxx）
+	 * @return void
+	 */
+	public function add_payment_intent_history( string $value ): void {
+		$this->order->add_meta_data( self::PAYMENT_INTENT_HISTORY, $value );
+		$this->order->save_meta_data();
+	}
+
 	/** @return string 取得 PaymentIntent secret（未設定回空字串） */
 	public function get_secret(): string {
 		return (string) ( $this->order->get_meta( self::SECRET ) ?: '' );
@@ -145,6 +202,71 @@ final class PaynowMetaKeys {
 	 */
 	public function update_payment_detail( array $value ): void {
 		$this->order->update_meta_data( self::PAYMENT_DETAIL, $value );
+		$this->order->save_meta_data();
+	}
+
+	/** @return array<int, string> 已處理完的付款意圖 */
+	public function get_handled_intents(): array {
+		$value = $this->order->get_meta( self::HANDLED_INTENTS );
+		return \is_array( $value ) ? \array_values( \array_filter( $value, 'is_string' ) ) : [];
+	}
+
+	/** @return bool 是否已由記錄付款意圖的版本處理過付款（false = 舊版入帳，或還沒收過款） */
+	public function has_handled_record(): bool {
+		return $this->order->meta_exists( self::HANDLED_INTENTS );
+	}
+
+	/**
+	 * 開始入帳前呼叫：之後付款明細已存但這裡沒記到，就知道是入帳中斷
+	 *
+	 * @return void
+	 * @throws \RuntimeException 沒有寫進資料庫（之後會把入帳中斷誤認成舊版已入帳，所以不可繼續）
+	 */
+	public function begin_handling(): void {
+		if ( $this->has_handled_record() ) {
+			return;
+		}
+		$this->save_handled_intents( $this->get_legacy_handled() );
+		if ( ! ( new self( OrderLock::fresh( $this->order ) ) )->has_handled_record() ) {
+			throw new \RuntimeException( "訂單 #{$this->order->get_id()} 的付款紀錄沒有寫進資料庫" );
+		}
+	}
+
+	/**
+	 * 記錄這筆付款已處理完，之後重送一律不改訂單
+	 *
+	 * @param string $intent_id PaymentIntentId
+	 * @return void
+	 */
+	public function add_handled_intent( string $intent_id ): void {
+		$intents = $this->has_handled_record() ? $this->get_handled_intents() : $this->get_legacy_handled();
+		if ( '' !== $intent_id && ! \in_array( $intent_id, $intents, true ) ) {
+			$this->save_handled_intents( [ ...$intents, $intent_id ] );
+		}
+	}
+
+	/**
+	 * 這筆付款是否已經處理完；入帳中斷的不算，之後要補完
+	 *
+	 * @param string $intent_id PaymentIntentId
+	 * @return bool
+	 */
+	public function is_handled( string $intent_id ): bool {
+		return '' !== $intent_id && \in_array( $intent_id, $this->has_handled_record() ? $this->get_handled_intents() : $this->get_legacy_handled(), true );
+	}
+
+	/** @return array<int, string> 舊版入帳的付款意圖：沒有記錄，看付款明細與付款時間 */
+	private function get_legacy_handled(): array {
+		$intent_id = $this->get_payment_detail()['PaymentIntentId'] ?? '';
+		return \is_string( $intent_id ) && '' !== $intent_id && null !== $this->order->get_date_paid() ? [ $intent_id ] : [];
+	}
+
+	/**
+	 * @param array<int, string> $intents 已處理完的付款意圖
+	 * @return void
+	 */
+	private function save_handled_intents( array $intents ): void {
+		$this->order->update_meta_data( self::HANDLED_INTENTS, $intents );
 		$this->order->save_meta_data();
 	}
 

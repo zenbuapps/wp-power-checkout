@@ -18,6 +18,7 @@ declare( strict_types=1 );
 
 namespace Tests\Integration\Payment;
 
+use J7\PowerCheckout\Domains\Payment\Linepay\Managers\LinepayReconcileJob;
 use J7\PowerCheckout\Domains\Payment\Linepay\Shared\Helpers\LinepayMetaKeys;
 use Tests\Integration\Payment\Doubles\LinepayDirectTestTrait;
 use Tests\Integration\TestCase;
@@ -31,6 +32,8 @@ use Tests\Integration\TestCase;
  */
 final class LinepayDirectConfirmTest extends TestCase {
 	use LinepayDirectTestTrait;
+
+	use PendingPaymentTestTrait;
 
 	/** 每個測試前：啟用 LINE Pay */
 	protected function configure_dependencies(): void {
@@ -242,7 +245,7 @@ final class LinepayDirectConfirmTest extends TestCase {
 	 */
 	private function confirm_ok_without_pay_info( \WC_Order $order, string $extra ): string {
 		return '{"returnCode":"0000","returnMessage":"OK","info":{"orderId":"' . $this->linepay_order_id_of( $order )
-			. '","transactionId":' . self::$linepay_tx . $extra . '}}';
+		. '","transactionId":' . self::$linepay_tx . $extra . '}}';
 	}
 
 	/**
@@ -326,5 +329,45 @@ final class LinepayDirectConfirmTest extends TestCase {
 		$this->assertStringContainsString( '取消', \implode( "\n", $this->linepay_order_notes( $order ) ) );
 		$this->assertSame( 302, $response->get_status() );
 		$this->assertSame( $fresh->get_checkout_payment_url(), $this->linepay_location( $response ) );
+	}
+
+	/**
+	 * 逾時自動取消後客人才從 LINE Pay 回來：不送出請款，客人不會被扣款，訂單維持已取消
+	 *
+	 * @group security
+	 */
+	public function test_逾時取消後客人才回來_不請款也不扣款(): void {
+		$order = $this->pending_order();
+		$this->cancel_by_timeout( $order );
+		$this->fake_linepay( 'confirm', $this->linepay_fixture( 'confirm_ok', $this->linepay_order_id_of( $order ) ) );
+		$this->fake_linepay( 'check', $this->linepay_fixture( 'check_0110' ) );
+
+		$response = $this->linepay_return( 'confirm', $order );
+		\do_action( LinepayReconcileJob::HOOK, $order->get_id() );
+
+		$this->assertSame( 302, $response->get_status() );
+		$this->assertSame( [], $this->linepay_requests( 'confirm' ), '沒有送出請款就不會扣款' );
+		$this->assertSame( 'cancelled', $this->reload( $order )->get_status() );
+	}
+
+	/**
+	 * 請款途中訂單才被逾時取消：錢已經收了，要入帳
+	 *
+	 * @group edge
+	 */
+	public function test_請款途中被逾時取消_已扣款要入帳(): void {
+		$order  = $this->pending_order();
+		$cancel = function ( mixed $pre, array $args, string $url ) use ( $order ): mixed {
+			if ( \str_contains( $url, '/confirm' ) ) {
+				$this->cancel_by_timeout( $order );
+			}
+			return $pre;
+		};
+		\add_filter( 'pre_http_request', $cancel, 9, 3 );
+		$this->fake_linepay( 'confirm', $this->linepay_fixture( 'confirm_ok', $this->linepay_order_id_of( $order ) ) );
+		$this->linepay_return( 'confirm', $order );
+		\remove_filter( 'pre_http_request', $cancel, 9 );
+		$this->assertCount( 1, $this->linepay_requests( 'confirm' ) );
+		$this->assertSame( 'processing', $this->reload( $order )->get_status() );
 	}
 }

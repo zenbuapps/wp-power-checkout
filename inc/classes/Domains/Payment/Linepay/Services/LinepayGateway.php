@@ -25,6 +25,7 @@ use J7\PowerCheckout\Domains\Payment\Shared\Enums\PaymentMode;
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\WebhookOutcome;
 use J7\PowerCheckout\Domains\Payment\Shared\Helpers\BlocksIntegration;
 use J7\PowerCheckout\Domains\Payment\Shared\Interfaces\IGateway;
+use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentActions;
 use J7\PowerCheckout\Domains\Payment\Shared\Utils\GatewayUtils;
 use J7\PowerCheckout\Plugin;
 use J7\PowerCheckout\Shared\Errors\ErrorCode;
@@ -159,7 +160,7 @@ final class LinepayGateway extends AbstractPaymentGateway implements IGateway {
 	 */
 	public static function render_thankyou( int $order_id ): void {
 		$order = \wc_get_order( $order_id );
-		if ( ! $order instanceof \WC_Order || self::ID !== $order->get_payment_method() || ! $order->needs_payment() || WoompCompat::is_woomp_order( $order ) ) {
+		if ( ! $order instanceof \WC_Order || self::ID !== $order->get_payment_method() || ! $order->needs_payment() || WoompCompat::is_woomp_order( $order ) || PendingPaymentActions::should_hide_payment_entry( $order ) ) {
 			return;
 		}
 

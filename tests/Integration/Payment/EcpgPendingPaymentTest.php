@@ -197,8 +197,81 @@ final class EcpgPendingPaymentTest extends TestCase {
 	public function test_送出後連線逾時_不知道有沒有成立_先擋下(): void {
 		$this->created = new \WP_Error( 'http_request_failed', 'cURL error 28' );
 		$order         = $this->create_order();
-		$this->assertSame( 400, $this->pay( $order )->get_status() );
+		$response      = $this->pay( $order );
+		$this->assertSame( 202, $response->get_status(), '可能已經扣款，不可說成失敗' );
+		$this->assertSame( 'pending', $response->get_data()['code'] );
+		$this->assertStringNotContainsString( '失敗', $response->get_data()['message'] );
 		$this->assert_blocked( $order );
+	}
+
+	/** @group error */
+	public function test_根本沒有送出_可直接再按一次(): void {
+		$this->created = new \WP_Error( 'http_request_failed', 'cURL error 7: Failed to connect' );
+		$order         = $this->create_order();
+		$this->assertSame( 400, $this->pay( $order )->get_status() );
+		$this->created = [ 'RtnCode' => 1 ];
+		$this->assertSame( 200, $this->pay( $order )->get_status() );
+	}
+
+	/** @return array<string, mixed> 完成頁給前端的資料 */
+	private function page( \WC_Order $order ): array {
+		$handle = \J7\PowerCheckout\Domains\Settings\Services\SettingTabService::$handle;
+		\wp_deregister_script( $handle );
+		$_GET['key'] = $order->get_order_key();
+		( new \ReflectionMethod( EcpgGateway::class, 'before_order_received' ) )->invoke( new EcpgGateway(), $this->reload( $order ) );
+		return 1 === \preg_match( '/var power_checkout_ecpg_data = (\{.*?\});/s', (string) \wp_scripts()->get_data( $handle, 'data' ), $m ) ? (array) \json_decode( $m[1], true ) : [];
+	}
+
+	/** @group error */
+	public function test_完成頁_已送出未定顯示確認中_過後可重新付款(): void {
+		$order = $this->create_order();
+		$this->assertSame( 'no', $this->page( $order )['awaiting_confirmation'], '還沒送出，照常顯示付款畫面' );
+
+		$this->created = new \WP_Error( 'http_request_failed', 'cURL error 28' );
+		$this->pay( $order );
+		$this->assertSame( 'yes', $this->page( $order )['awaiting_confirmation'] );
+		$this->assertSame( 'yes', $this->page( $order )['awaiting_confirmation'] );
+		$this->assertSame( 1, $this->count_requests( 'QueryTrade' ), '重新整理不會一直查詢' );
+
+		$this->travel( $order, PendingPaymentWindow::WAIT + 1 );
+		$this->assertSame( [], $this->page( $order ), '送過的編號不能再送，改顯示「前往付款」' );
+		\ob_start();
+		EcpgGateway::render_pending_payment_notice( $order->get_id() );
+		$this->assertStringContainsString( '前往付款', (string) \ob_get_clean() );
+	}
+
+	/** @group error */
+	public function test_明確失敗後_完成頁改為前往付款取得新編號(): void {
+		$this->created = [ 'RtnCode' => 5100011 ];
+		$order         = $this->create_order();
+		$response      = $this->pay( $order );
+		$this->assertTrue( $response->get_data()['data']['reload'] );
+		$this->assertStringContainsString( '失敗', $response->get_data()['message'] );
+		$this->assertSame( [], $this->page( $order ), '刷過的編號不能再送' );
+
+		$order->delete( true ); // 測試共用同一個付款編號，留著會對到這張
+		$this->created = [ 'RtnCode' => 1 ];
+		$other         = $this->create_sent_order();
+		$this->notify( [ ...$this->trade( '0' ), 'RtnCode' => 10100058 ] ); // 3D 驗證失敗
+		$this->assertSame( [], $this->page( $other ) );
+	}
+
+	/** @group happy */
+	public function test_完成頁_查到已付款就入帳(): void {
+		$this->created = new \WP_Error( 'http_request_failed', 'cURL error 28' );
+		$order         = $this->create_order();
+		$this->pay( $order );
+		$this->queried = $this->trade( '1' );
+		$this->assertSame( [], $this->page( $order ) );
+		$this->assertSame( 'processing', $this->reload( $order )->get_status() );
+	}
+
+	/** @group happy */
+	public function test_完成頁_上一筆未定但已換新編號_照常顯示付款畫面(): void {
+		$order = $this->create_sent_order();
+		( new EcpayMetaKeys( $order ) )->update_trade_no( 'NEW1' );
+		$order->save();
+		$this->assertSame( 'no', $this->page( $order )['awaiting_confirmation'] );
 	}
 
 	/** @group happy */

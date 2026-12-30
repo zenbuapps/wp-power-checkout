@@ -25,6 +25,7 @@ use J7\PowerCheckout\Domains\Payment\Shared\DTOs\PaymentCapabilitiesDTO;
 use J7\PowerCheckout\Domains\Payment\Shared\DTOs\ProviderMetaDTO;
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\OrderCreationStrategy;
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\PaymentMode;
+use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentActions;
 use J7\PowerCheckout\Shared\Errors\ErrorCode;
 use J7\PowerCheckout\Shared\Errors\NormalizedError;
 use J7\PowerCheckout\Shared\Utils\ProviderUtils;
@@ -156,6 +157,16 @@ final class PayuniUppGateway extends AbstractPaymentGateway implements IGateway 
 	}
 
 	/**
+	 * 顧客付款期間訂單被逾時自動取消：回到訂單完成頁時仍要確認付款結果
+	 *
+	 * @param \WC_Order $order 訂單
+	 * @return void
+	 */
+	protected function before_cancelled_order_received( \WC_Order $order ): void {
+		$this->sync_from_return_post( $order );
+	}
+
+	/**
 	 * ReturnURL 前景導回同步：PAYUNi 以 Form POST 帶回加密結果時，走與 NotifyURL 相同的驗證與狀態更新
 	 *
 	 * 安全：HashInfo（含 HashKey 的 SHA256）驗章 + AES-256-GCM 解密 + MerID / 金額 / 冪等防線全部沿用
@@ -217,7 +228,7 @@ final class PayuniUppGateway extends AbstractPaymentGateway implements IGateway 
 		}
 
 		$order = \wc_get_order( $order_id );
-		if ( ! $order instanceof \WC_Order || self::ID !== $order->get_payment_method() || ! $order->needs_payment() ) {
+		if ( ! $order instanceof \WC_Order || self::ID !== $order->get_payment_method() || ! $order->needs_payment() || PendingPaymentActions::should_hide_payment_entry( $order ) ) {
 			return;
 		}
 

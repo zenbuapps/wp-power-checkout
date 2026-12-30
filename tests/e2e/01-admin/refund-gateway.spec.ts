@@ -7,7 +7,7 @@
  * - 未登入 → 401/403
  * - order_id 不是數字 → 500，message 含「訂單編號必須是數字」
  * - 訂單不存在 → 500，message 含「找不到訂單」
- * - 已全額退款（餘額為 0）→ 500，message 含「已經沒有餘額可退」
+ * - 已全額退款（餘額為 0）→ 409（舊版 500），message 含「已經沒有餘額可退」
  * - Gateway 不是 AbstractPaymentGateway → 500，message 含「不是 AbstractPaymentGateway」
  * - 測試訂單嘗試退款（可能因 SLP 未連線而返回 500）
  * - 邊界值：負數、浮點數、超大數 order_id
@@ -143,7 +143,7 @@ test.describe('POST /refund — Gateway 退款', () => {
     expect(msg).toContain('數字')
   })
 
-  test('重複提交同一 order_id → 不應 crash（第二次可能因餘額為 0 返回 500）', async () => {
+  test('重複提交同一 order_id → 不應 crash（第二次可能因餘額為 0 返回 409）', async () => {
     test.skip(!testOrderId, '測試訂單未建立，跳過')
 
     // 第一次退款
@@ -152,7 +152,7 @@ test.describe('POST /refund — Gateway 退款', () => {
     const res2 = await wpPost(opts, EP.REFUND, { order_id: testOrderId })
     // 要嘛成功，要嘛提示「已經沒有餘額可退」，不應 crash
     expect(res2.status).toBeLessThan(600)
-    if (res2.status === 500) {
+    if (res2.status === 409) {
       const body = res2.data as Record<string, unknown>
       const msg = String(body.message ?? '')
       expect(msg).toContain('已經沒有餘額可退')

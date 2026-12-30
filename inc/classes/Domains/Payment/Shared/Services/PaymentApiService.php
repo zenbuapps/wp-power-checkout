@@ -16,6 +16,9 @@ use J7\WpUtils\Traits\SingletonTrait;
 class PaymentApiService extends ApiBase {
 	use SingletonTrait;
 
+	/** @var string raw_code：訂單沒有餘額可退（前端直接顯示 message，見 error-code.ts） */
+	private const NOTHING_TO_REFUND = 'no_remaining_amount';
+
 	/** @var string REST API namespace */
 	protected $namespace = 'power-checkout/v1';
 
@@ -59,8 +62,19 @@ class PaymentApiService extends ApiBase {
 		}
 		$remaining_refund_amount = $order->get_remaining_refund_amount();
 
-		if (!$remaining_refund_amount) {
-			throw new \Exception("訂單 #{$order_id} 已經沒有餘額可退");
+		// 有設小數位數時是字串 '0.00'，不能直接當成 false 判斷
+		if ( (float) $remaining_refund_amount <= 0.0 ) {
+			// 明確沒有送出：沒有 error_code 會被退款視窗當成主機錯誤頁，顯示「可能已經退款」
+			return self::error_response(
+				NormalizedError::from(
+					ErrorCode::CONFLICT,
+					"訂單 #{$order_id} 已經沒有餘額可退",
+					[
+						'provider' => $order->get_payment_method(),
+						'raw_code' => self::NOTHING_TO_REFUND,
+					]
+				)
+			);
 		}
 
 		$gateway = \wc_get_payment_gateway_by_order( $order );

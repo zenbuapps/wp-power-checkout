@@ -24,6 +24,7 @@ use J7\PowerCheckout\Domains\Payment\Shared\DTOs\PaymentCapabilitiesDTO;
 use J7\PowerCheckout\Domains\Payment\Shared\DTOs\ProviderMetaDTO;
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\OrderCreationStrategy;
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\PaymentMode;
+use J7\PowerCheckout\Domains\Payment\Shared\Services\PendingPaymentActions;
 use J7\PowerCheckout\Shared\Errors\ErrorCode;
 use J7\PowerCheckout\Shared\Errors\NormalizedError;
 use J7\PowerCheckout\Shared\Utils\ProviderUtils;
@@ -214,7 +215,7 @@ final class AioRedirectGateway extends AbstractPaymentGateway implements IGatewa
 		if ( ! $order instanceof \WC_Order || self::ID !== $order->get_payment_method() ) {
 			return;
 		}
-		if ( ! $order->needs_payment() ) {
+		if ( ! $order->needs_payment() || PendingPaymentActions::should_hide_payment_entry( $order ) ) {
 			return;
 		}
 
@@ -610,9 +611,20 @@ final class AioRedirectGateway extends AbstractPaymentGateway implements IGatewa
 				if ( $gateway instanceof AbstractPaymentGateway ) {
 					// 用 AIO 專屬 integration，block data 額外帶結帳頁信用卡分期欄位設定
 					$payment_method_registry->register( new AioBlocksIntegration( $gateway ) );
+					\add_filter( 'woocommerce_saved_payment_methods_list', [ __CLASS__, 'hide_saved_cards_in_blocks' ], 20 );
 				}
 			}
 		);
+	}
+
+	/**
+	 * 區塊結帳不列出這家的儲存卡片：卡片在綠界付款頁填寫，選了儲存卡片會無法下單（會員中心與傳統結帳不受影響）
+	 *
+	 * @param mixed $methods 儲存的付款方式，類型 => 清單
+	 * @return mixed
+	 */
+	public static function hide_saved_cards_in_blocks( mixed $methods ): mixed {
+		return GatewayUtils::hide_saved_cards_in_blocks( $methods, self::ID );
 	}
 
 	/**

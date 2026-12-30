@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace J7\PowerCheckout\Domains\Payment\Shared\Utils;
 
+use J7\PowerCheckout\Domains\Checkout\Shared\Helpers\CartInspector;
 use J7\PowerCheckout\Domains\Payment\Shared\Abstracts\AbstractPaymentGateway;
 use J7\PowerCheckout\Domains\Payment\Shared\Interfaces\IGateway;
 
@@ -46,5 +47,27 @@ abstract class GatewayUtils {
 		/** @var array<string> $ids */
 		$ids = \is_array($result) ? $result : [];
 		return $ids;
+	}
+
+	/**
+	 * 區塊結帳頁不列出某家金流的儲存卡片（選了會無法下單）；其他頁面與其他金流不變，不刪除卡片
+	 *
+	 * @param mixed  $methods    儲存的付款方式，類型 => 清單
+	 * @param string $gateway_id Gateway ID
+	 * @return mixed
+	 */
+	public static function hide_saved_cards_in_blocks( mixed $methods, string $gateway_id ): mixed {
+		if ( ! \is_array( $methods ) || ! CartInspector::is_block_checkout() ) {
+			return $methods;
+		}
+		return \array_map(
+			static fn( $items ) => \is_array( $items ) ? \array_values(
+				\array_filter(
+					$items,
+					static fn( $item ): bool => ! \is_array( $item ) || ! \is_array( $item['method'] ?? null ) || $gateway_id !== ( $item['method']['gateway'] ?? '' )
+				)
+			) : $items,
+			$methods
+		);
 	}
 }
