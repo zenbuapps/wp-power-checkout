@@ -3,6 +3,8 @@ import { getSetting } from '@woocommerce/settings'
 import { decodeEntities } from '@wordpress/html-entities'
 import { __ } from '@wordpress/i18n'
 
+import { PaymentLabel } from './components/PaymentLabel'
+
 const id = 'ecpay_ecpg'
 
 /**
@@ -42,8 +44,9 @@ const Content = () => {
  * @param {*} props Props from payment API.
  */
 const Label = (props: any) => {
-	const { PaymentMethodLabel } = props.components
-	return <PaymentMethodLabel text={label} />
+	return (
+		<PaymentLabel wcProps={props} text={label} iconSrc={settings.icons?.src} />
+	)
 }
 
 const options = {

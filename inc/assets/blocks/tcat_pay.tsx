@@ -24,6 +24,8 @@ import {
 } from '@wordpress/element'
 import { decodeEntities } from '@wordpress/html-entities'
 
+import { PaymentLabel } from './components/PaymentLabel'
+
 /** 子方式選項 */
 type TMethodOption = {
 	value: string
@@ -175,8 +177,11 @@ const Content = (props: TPaymentMethodProps): unknown =>
  * @return 元素
  */
 const Label = (props: TLabelProps) => {
-	const { PaymentMethodLabel } = props.components
-	return createElement(PaymentMethodLabel, { text: label })
+	return createElement(PaymentLabel, {
+		wcProps: props,
+		text: label,
+		iconSrc: settings.icons?.src,
+	})
 }
 
 registerPaymentMethod({

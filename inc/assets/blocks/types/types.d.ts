@@ -108,6 +108,8 @@ type TEcpgSettings = {
 	supports: string[]
 	/** 下單按鈕文字 */
 	order_button_text: string
+	/** 付款方式 logo（未設定時 src 為空字串） */
+	icons?: { src?: string; alt?: string }
 	/** 站內付 SDK 靜態設定 */
 	ecpg?: TEcpgSdkConfig
 }

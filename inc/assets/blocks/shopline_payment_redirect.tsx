@@ -3,6 +3,8 @@ import { __ } from '@wordpress/i18n'
 import { decodeEntities } from '@wordpress/html-entities'
 import { getSetting } from '@woocommerce/settings'
 
+import { PaymentLabel } from './components/PaymentLabel'
+
 const id = 'shopline_payment_redirect'
 const settings = getSetting(`${id}_data`, {})
 const { name, order_button_text, supports: features } = settings
@@ -18,8 +20,9 @@ const Content = () => {
  * @param {*} props Props from payment API.
  */
 const Label = (props: any) => {
-	const { PaymentMethodLabel } = props.components
-	return <PaymentMethodLabel text={label} />
+	return (
+		<PaymentLabel wcProps={props} text={label} iconSrc={settings.icons?.src} />
+	)
 }
 
 const options = {
