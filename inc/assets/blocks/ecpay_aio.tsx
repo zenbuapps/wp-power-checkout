@@ -25,6 +25,8 @@ import {
 } from '@wordpress/element'
 import { decodeEntities } from '@wordpress/html-entities'
 
+import { PaymentLabel } from './components/PaymentLabel'
+
 /** 分期下拉選項（value 為期數字串，'' 代表不分期） */
 type TInstallmentOption = {
 	value: string
@@ -166,8 +168,9 @@ const Content = (props: TPaymentMethodProps): unknown =>
  * @param {*} props Props from payment API.
  */
 const Label = (props: any) => {
-	const { PaymentMethodLabel } = props.components
-	return <PaymentMethodLabel text={label} />
+	return (
+		<PaymentLabel wcProps={props} text={label} iconSrc={settings.icons?.src} />
+	)
 }
 
 const options = {

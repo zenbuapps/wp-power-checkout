@@ -1,4 +1,5 @@
 import { registerPaymentMethod } from '@woocommerce/blocks-registry'
+import { PaymentLabel } from './components/PaymentLabel'
 import { getSetting } from '@woocommerce/settings'
 import { decodeEntities } from '@wordpress/html-entities'
 
@@ -17,8 +18,9 @@ const Content = () => {
  * @param {*} props Props from payment API.
  */
 const Label = (props: any) => {
-	const { PaymentMethodLabel } = props.components
-	return <PaymentMethodLabel text={label} />
+	return (
+		<PaymentLabel wcProps={props} text={label} iconSrc={settings.icons?.src} />
+	)
 }
 
 const options = {

@@ -30,6 +30,7 @@ inc/assets/blocks/
   payuni_subscription.tsx          # Active -- PAYUNi 信用卡定期定額 (form-redirect; description only, showSavedCards false)
   pc_logistics.tsx                 # Active -- NOT a payment method: shared logistics store picker for providers implementing ISupportsCheckoutStoreSelection (payuni_logistics); ExperimentalOrderShippingPackages slot fill; settings from window.pcLogistics (wp_localize_script), selected store from cart.extensions['pc_logistics']
   pc_free_shipping_hint.tsx        # Active -- NOT a payment method: free-shipping hint (registerPlugin + ExperimentalOrderMeta slot fill; data from Store API extension power-checkout.free_shipping_hint)
+  components/PaymentLabel.tsx      # Shared payment-method label: name left, gateway logo (24px high) right; no logo / load failure -> name only. Not an entry point (only top-level *.tsx are)
   types/types.d.ts                 # Shared type declarations
 ```
 
@@ -68,8 +69,7 @@ const label = decodeEntities(settings.title)
 
 const Content = () => decodeEntities(settings.description || '')
 const Label = (props: any) => {
-    const { PaymentMethodLabel } = props.components
-    return <PaymentMethodLabel text={label} />
+    return <PaymentLabel wcProps={props} text={label} iconSrc={settings.icons?.src} />
 }
 
 registerPaymentMethod({

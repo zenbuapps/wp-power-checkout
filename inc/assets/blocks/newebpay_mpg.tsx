@@ -2,6 +2,8 @@ import { registerPaymentMethod } from '@woocommerce/blocks-registry'
 import { getSetting } from '@woocommerce/settings'
 import { decodeEntities } from '@wordpress/html-entities'
 
+import { PaymentLabel } from './components/PaymentLabel'
+
 const id = 'newebpay_mpg'
 const settings = getSetting(`${id}_data`, {})
 const { name, order_button_text, supports: features } = settings
@@ -17,8 +19,9 @@ const Content = () => {
  * @param {*} props Props from payment API.
  */
 const Label = (props: any) => {
-	const { PaymentMethodLabel } = props.components
-	return <PaymentMethodLabel text={label} />
+	return (
+		<PaymentLabel wcProps={props} text={label} iconSrc={settings.icons?.src} />
+	)
 }
 
 const options = {
