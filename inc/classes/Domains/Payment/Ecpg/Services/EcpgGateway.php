@@ -37,6 +37,7 @@ use J7\PowerCheckout\Domains\Payment\Ecpg\Shared\Helpers\EcpgMetaKeys;
 use J7\PowerCheckout\Domains\Payment\EcpayAIO\Managers\CreditRefundRouter;
 use J7\PowerCheckout\Domains\Payment\EcpayAIO\Shared\Enums\EcpayPaymentMethod;
 use J7\PowerCheckout\Domains\Payment\EcpayAIO\Shared\Helpers\EcpayMetaKeys;
+use J7\PowerCheckout\Domains\Payment\EcpayAIO\Shared\Helpers\EcpayPaymentDetail;
 use J7\PowerCheckout\Domains\Payment\EcpayAIO\Shared\Helpers\EcpayPaymentType;
 use J7\PowerCheckout\Domains\Payment\Shared\Abstracts\AbstractPaymentGateway;
 use J7\PowerCheckout\Domains\Payment\Shared\Interfaces\IGateway;
@@ -45,6 +46,7 @@ use J7\PowerCheckout\Domains\Settings\Services\SettingTabService;
 use J7\PowerCheckout\Plugin;
 use J7\PowerCheckout\Domains\Payment\Shared\DTOs\PaymentCapabilitiesDTO;
 use J7\PowerCheckout\Domains\Payment\Shared\DTOs\ProviderMetaDTO;
+use J7\PowerCheckout\Domains\Payment\Shared\Services\OrderDetailView;
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\OrderCreationStrategy;
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\PaymentMode;
 use J7\PowerCheckout\Shared\Enums\Mode;
@@ -224,7 +226,7 @@ final class EcpgGateway extends AbstractPaymentGateway implements IGateway {
 
 		$payment_detail = ( new EcpayMetaKeys( $order ) )->get_payment_detail();
 		if ( $payment_detail ) {
-			echo WP::array_to_html( $payment_detail, [ 'title' => '綠界站內付 2.0 付款明細' ] );
+			OrderDetailView::render( \__( '綠界站內付 2.0 付款明細', 'power_checkout' ), [ EcpayPaymentDetail::to_rows( $payment_detail ) ] );
 		}
 	}
 

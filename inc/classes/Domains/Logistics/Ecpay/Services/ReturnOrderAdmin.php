@@ -85,7 +85,12 @@ final class ReturnOrderAdmin {
 			$hint = \__( '綠界建立宅配退貨單時不會提供單號，收到綠界的貨態通知後會顯示在這裡，也可以到綠界後台查看。', 'power_checkout' );
 		}
 		if ( ReturnOrderManager::STATUS_UNKNOWN === $record['status'] && !$record['released'] ) {
-			$hint = ReturnOrderManager::unknown_message();
+			// 需要店家先處理的狀態：用警告樣式，與一般說明文字區分（issue #245）
+			\printf(
+				'<div class="pc-return-warning" role="note" style="margin:0 0 12px;padding:10px 12px;border-left:3px solid #dba617;background:#fcf9e8;color:#1d2327;font-size:13px;line-height:1.5;overflow-wrap:anywhere;"><strong style="display:block;">%1$s</strong>%2$s</div>',
+				\esc_html__( '退貨單結果不明，請先確認', 'power_checkout' ),
+				\esc_html( ReturnOrderManager::unknown_message() )
+			);
 		}
 		if ( '' !== $hint ) {
 			echo '<p class="description">' . \esc_html( $hint ) . '</p>';

@@ -56,6 +56,25 @@ final class InvoiceOrderList {
 		\add_filter( 'request', [ __CLASS__, 'filter_legacy_request' ], 20 );
 
 		\add_filter( 'default_hidden_columns', [ __CLASS__, 'hide_column_by_default' ], 20, 2 );
+		\add_action( 'admin_head', [ __CLASS__, 'print_style' ] );
+	}
+
+	/**
+	 * 中等寬度時讓訂單列表依可用寬度縮放，不把整頁撐寬（issue #242）
+	 *
+	 * WooCommerce 的訂單列表用固定欄寬，多了發票欄後 1024 / 1100 寬放不下。
+	 * 只在顯示發票欄時套用；782px 以下是 WordPress 的收合版，不處理。
+	 *
+	 * @return void
+	 */
+	public static function print_style(): void {
+		if (!\in_array( \get_current_screen()?->id, self::SCREEN_IDS, true )) {
+			return;
+		}
+		\printf(
+			'<style>@media (min-width:783px) and (max-width:1280px){.wp-list-table:has(thead .column-%s:not(.hidden)){table-layout:auto}}</style>',
+			\esc_attr( self::COLUMN )
+		);
 	}
 
 	/**
@@ -275,9 +294,11 @@ final class InvoiceOrderList {
 		\printf( '<mark class="order-status status-%1$s"><span>%2$s</span></mark>', \esc_attr( $status ), \esc_html( $label ) );
 		if ('' !== $detail) {
 			\printf(
-				'<small style="display:block;margin-top:4px;color:#50575e;line-height:1.4;overflow-wrap:anywhere;" title="%1$s">%2$s</small>',
+				'<small style="display:block;margin-top:4px;color:#50575e;line-height:1.4;%3$s" title="%1$s">%2$s</small>',
 				\esc_attr( $detail ),
-				\esc_html( \mb_strimwidth( $detail, 0, 60, '…' ) )
+				\esc_html( \mb_strimwidth( $detail, 0, 60, '…' ) ),
+				// 發票號碼不斷字；失敗原因可換行
+				'completed' === $status ? 'white-space:nowrap;' : 'overflow-wrap:anywhere;'
 			);
 		}
 	}
