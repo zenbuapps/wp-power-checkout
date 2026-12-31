@@ -55,11 +55,31 @@ final class BlocksInvoiceIntegrationTest extends TestCase {
 		$wc->session->set_customer_session_cookie( true );
 	}
 
+	/** @return array<string, array{0: array<string>, 1: list<string>}> 啟用的服務商、預期說明 */
+	public function checkout_defaults(): array {
+		return [
+			'沒有啟用'         => [ [], [] ],
+			'光貿'           => [ [ 'amego' ], [ '沒填的話，會開立個人電子發票，並寄到你的 Email。' ] ],
+			'綠界'           => [ [ 'ecpay' ], [ '沒填的話，會開立個人雲端發票。' ] ],
+			'ezPay'        => [ [ 'ezpay' ], [ '沒填的話，會開立個人雲端發票，並寄到你的 Email。' ] ],
+			'PayNow'       => [ [ 'paynow_invoice' ], [ '沒填的話，會開立個人紙本發票。' ] ],
+			'光貿 + ezPay'   => [ [ 'amego', 'ezpay' ], [ '沒填的話，會開立個人電子發票，並寄到你的 Email。' ] ],
+			'綠界 + ezPay'   => [ [ 'ecpay', 'ezpay' ], [ '沒填的話，會開立個人雲端發票。' ] ],
+			'綠界 + PayNow'  => [ [ 'ecpay', 'paynow_invoice' ], [ '沒填的話，會開立個人雲端發票或個人紙本發票。' ] ],
+			'四家全開'         => [ [ 'amego', 'ecpay', 'ezpay', 'paynow_invoice' ], [ '沒填的話，會開立個人電子發票或個人紙本發票。' ] ],
+		];
+	}
+
 	/**
+	 * issue #248：只說客人會收到什麼，不寫廠商名稱與 B2C
+	 *
 	 * @test
 	 * @group happy
+	 * @dataProvider checkout_defaults
+	 * @param array<string> $enabled  啟用的服務商 id
+	 * @param list<string>  $expected 預期說明
 	 */
-	public function test_checkout_defaults_include_only_enabled_invoice_providers(): void {
+	public function test_沒填發票的說明與各服務商實際開立類型相符( array $enabled, array $expected ): void {
 		$original  = ProviderUtils::$container;
 		$providers = [
 			AmegoProvider::ID         => AmegoProvider::instance(),
@@ -69,19 +89,10 @@ final class BlocksInvoiceIntegrationTest extends TestCase {
 		];
 
 		try {
-			ProviderUtils::$container = \array_diff_key( $original, $providers );
-			$this->assertSame( [], BlocksInvoiceIntegration::get_block_data()['checkout_defaults'] );
-
-			ProviderUtils::$container[ EzpayInvoiceProvider::ID ] = $providers[ EzpayInvoiceProvider::ID ];
-			$settings = BlocksInvoiceIntegration::get_block_data();
-			$this->assertSame( [ 'ezPay：B2C 雲端載具' ], $settings['checkout_defaults'] );
-			$this->assertSame( [ 'ezpay' ], \array_column( $settings['providers'], 'id' ) );
-
-			ProviderUtils::$container = $providers + ProviderUtils::$container;
-			$this->assertSame(
-				[ '光貿：沿用訂單基本資料', '綠界：個人雲端載具', 'ezPay：B2C 雲端載具', 'PayNow：B2C 紙本發票' ],
-				BlocksInvoiceIntegration::get_block_data()['checkout_defaults']
-			);
+			ProviderUtils::$container = \array_intersect_key( $providers, \array_flip( $enabled ) ) + \array_diff_key( $original, $providers );
+			$settings                 = BlocksInvoiceIntegration::get_block_data();
+			$this->assertSame( $expected, $settings['checkout_defaults'] );
+			$this->assertEqualsCanonicalizing( $enabled, \array_column( $settings['providers'], 'id' ) );
 		} finally {
 			ProviderUtils::$container = $original;
 		}

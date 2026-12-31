@@ -26,7 +26,10 @@ Entry point `js/src/index.ts` creates four independent instances:
 
 3. **InvoiceApp** -- `MountInvoiceApp()` from `external/InvoiceApp/`
    - Mounts on order detail pages (admin MetaBox) AND checkout page (frontend invoice form)
-   - Renders on multiple DOM elements identified by `render_ids` from PHP
+   - Renders on multiple DOM elements identified by `render_ids` from PHP, as soon as the HTML is parsed (no delay)
+   - Classic checkout: PHP (`CheckoutInvoicePlaceholder`) already prints the mount container `{id}_container` with an invisible copy of the button and text, so nothing below moves when the app mounts. Its markup uses the same classes as `App.vue`; those styles are therefore **not** `scoped`
+   - Saved invoice data is also kept in `sessionStorage` `pc_invoice_classic_draft` (Chrome does not restore fields on reload); removed on order-received
+   - The checkout dialog has `.pc-invoice-dialog-checkout` (black / white); the admin dialog keeps the Element Plus colors
 
 4. **EcpgPayment** -- `MountEcpgPayment()` from `external/EcpgPayment/`
    - Mounts on order-received page for ECPay ECPG embedded payment

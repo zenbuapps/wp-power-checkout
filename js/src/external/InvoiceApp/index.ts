@@ -2,6 +2,7 @@
 
 import { createApp } from 'vue'
 import App from '@/external/InvoiceApp/App.vue'
+import { restoreDraft, saveDraft } from '@/external/InvoiceApp/Shared/form'
 import ElementPlus from 'element-plus'
 import 'element-plus/dist/index.css'
 import '@/index.css'
@@ -52,20 +53,42 @@ const Module = () => {
     app.use(VueQueryPlugin, { queryClient })
     app.use(ElementPlus)
 
-    setTimeout(() => {
+    const mount = () => {
+        // 下單完成，不把發票資料帶到下一張訂單
+        if (document.body.classList.contains('woocommerce-order-received')) {
+            saveDraft(null)
+        }
+
         CONTAINER_IDS?.forEach((id) => {
             const node = document.getElementById(id)
             if (!node) {
                 return
             }
-            // 在 node 隔壁創建 render div
-            const containerDiv = document.createElement('div')
-            containerDiv.id = `${id}_container`
-            node.insertAdjacentElement('afterend', containerDiv)
 
-            app.mount(`#${id}_container`)
+            restoreDraft(node)
+
+            // 傳統結帳由後端先輸出容器與預留位置（#246）；沒有時（後台、第三方結帳範本）在 node 隔壁建立
+            const containerId = `${id}_container`
+            let container = document.getElementById(containerId)
+            if (container) {
+                // 已填發票資料的摘要比按鈕矮，保留原高度，避免下方欄位往上跳
+                container.style.minHeight = `${container.offsetHeight}px`
+            } else {
+                container = document.createElement('div')
+                container.id = containerId
+                node.insertAdjacentElement('afterend', container)
+            }
+
+            app.mount(container)
         })
-    }, 1000)
+    }
+
+    // 掛載點與 input 都在 HTML 內，解析完就能掛載，不需等待（#246）
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', mount, { once: true })
+    } else {
+        mount()
+    }
 }
 
 export default Module

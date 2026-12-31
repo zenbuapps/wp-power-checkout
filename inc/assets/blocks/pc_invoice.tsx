@@ -401,12 +401,7 @@ const InvoiceForm = (): unknown => {
 			createElement(
 				'p',
 				{ key: 'defaults', className: 'pc-invoice-defaults' },
-				__(
-					'若未填寫，符合商家的開立條件時，將依下列方式開立：',
-					'power_checkout'
-				),
-				checkoutDefaults.join('；'),
-				__('。', 'power_checkout')
+				checkoutDefaults.join('')
 			)
 		)
 	}
