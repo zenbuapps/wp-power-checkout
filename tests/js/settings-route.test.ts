@@ -8,7 +8,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { resolveSettingsRoute, STALE_BUNDLE_MESSAGE } from '../../js/src/utils/settings-route.ts'
+import { resolveInitialPath, resolveSettingsRoute, STALE_BUNDLE_MESSAGE } from '../../js/src/utils/settings-route.ts'
 
 const MAPPER = {
 	payuni_upp: '/payments/payuni_upp',
@@ -36,4 +36,14 @@ test('原型鏈上的 key（toString / __proto__）不算路由', () => {
 
 test('提示文案', () => {
 	assert.equal(STALE_BUNDLE_MESSAGE, '外掛已更新，請重新整理頁面（Ctrl+Shift+R）')
+})
+
+test('網址帶 section=<金流 id> → 直接開該金流的設定頁（issue #240）', () => {
+	assert.equal(resolveInitialPath('?page=wc-settings&tab=power_checkout_wc_settings&section=payuni_upp', MAPPER), '/payments/payuni_upp')
+})
+
+test('沒帶 section、不認得、原型鏈 key 或不是金流 → 維持預設首頁', () => {
+	for (const search of ['', '?section=', '?section=unknown', '?section=toString', '?section=__proto__', '?section=payuni_logistics', '?section=/payments/payuni_upp']) {
+		assert.equal(resolveInitialPath(search, MAPPER), '', search)
+	}
 })

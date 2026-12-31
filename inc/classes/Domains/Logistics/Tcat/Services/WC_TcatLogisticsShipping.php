@@ -54,7 +54,6 @@ final class WC_TcatLogisticsShipping extends \WC_Shipping_Method {
 		$this->init_settings();
 
 		$this->title        = (string) $this->get_option( 'title', \__( '黑貓宅急便', 'power_checkout' ) );
-		$this->enabled      = (string) $this->get_option( 'enabled', 'yes' );
 		$this->cost         = (string) $this->get_option( 'cost', '0' );
 		$thermosphere       = (string) $this->get_option( 'thermosphere', TcatThermosphere::NORMAL->value );
 		$this->thermosphere = null !== TcatThermosphere::tryFrom( $thermosphere ) ? $thermosphere : TcatThermosphere::NORMAL->value;
@@ -79,12 +78,6 @@ final class WC_TcatLogisticsShipping extends \WC_Shipping_Method {
 		}
 
 		$this->instance_form_fields = [
-			'enabled'      => [
-				'title'   => \__( '啟用', 'power_checkout' ),
-				'type'    => 'checkbox',
-				'label'   => \__( '啟用黑貓宅急便運送方式', 'power_checkout' ),
-				'default' => 'yes',
-			],
 			'title'        => [
 				'title'       => \__( '名稱', 'power_checkout' ),
 				'type'        => 'text',

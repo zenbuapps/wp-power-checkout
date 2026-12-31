@@ -60,9 +60,8 @@ final class WC_PayuniLogisticsShipping extends \WC_Shipping_Method {
 		$this->init_form_fields();
 		$this->init_settings();
 
-		$this->title   = (string) $this->get_option( 'title', \__( 'PAYUNi 物流', 'power_checkout' ) );
-		$this->enabled = (string) $this->get_option( 'enabled', 'yes' );
-		$this->cost    = (string) $this->get_option( 'cost', $this->cost );
+		$this->title = (string) $this->get_option( 'title', \__( 'PAYUNi 物流', 'power_checkout' ) );
+		$this->cost  = (string) $this->get_option( 'cost', $this->cost );
 
 		\add_action(
 			'woocommerce_update_options_shipping_' . $this->id,
@@ -71,26 +70,20 @@ final class WC_PayuniLogisticsShipping extends \WC_Shipping_Method {
 	}
 
 	/**
-	 * 後台運送方式設定欄位（啟用 / 標題 / 固定運費）
+	 * 後台運送方式設定欄位（標題 / 固定運費）
 	 *
 	 * @return void
 	 */
 	public function init_form_fields(): void {
 		$this->instance_form_fields = [
-			'enabled' => [
-				'title'   => \__( '啟用', 'power_checkout' ),
-				'type'    => 'checkbox',
-				'label'   => \__( '啟用 PAYUNi 統一金流物流運送方式', 'power_checkout' ),
-				'default' => 'yes',
-			],
-			'title'   => [
+			'title' => [
 				'title'       => \__( '名稱', 'power_checkout' ),
 				'type'        => 'text',
 				'description' => \__( '結帳頁顯示的運送方式名稱，後面會自動加上（7-ELEVEN 超商取貨）或（黑貓宅配）。', 'power_checkout' ),
 				'default'     => \__( 'PAYUNi 物流', 'power_checkout' ),
 				'desc_tip'    => true,
 			],
-			'cost'    => [
+			'cost' => [
 				'title'       => \__( '運費', 'power_checkout' ),
 				'type'        => 'text',
 				'description' => \__( '固定運費（新台幣），預設 0；本期不支援依重量 / 地區的級距運費。', 'power_checkout' ),
