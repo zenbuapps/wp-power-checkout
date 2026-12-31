@@ -66,3 +66,22 @@
 		min-height: 40px;
 	}
 }
+
+/*
+ * Astra 替訂單完成頁的區塊標題加上底色與上、左、右框線，並假設標題下方接著表格；
+ * 本區塊下方是文字與清單，框線改畫在整個區塊上，內容左緣對齊標題（issue #255）。
+ */
+.theme-astra.woocommerce-checkout .woocommerce-order .pc-payment-info {
+	border: 1px solid var(--ast-border-color, #d1d5db);
+}
+
+.theme-astra.woocommerce-checkout .woocommerce-order .pc-payment-info h2.woocommerce-order-details__title {
+	padding: 1rem 1.25rem;
+	border-width: 0 0 1px;
+}
+
+.theme-astra.woocommerce-checkout .woocommerce-order .pc-payment-info > p:not(.pc-payment-info__status),
+.theme-astra.woocommerce-checkout .woocommerce-order .pc-payment-info > ul,
+.theme-astra.woocommerce-checkout .woocommerce-order .pc-payment-info > .pc-payment-info__status.is-error {
+	margin: 1rem 1.25rem;
+}

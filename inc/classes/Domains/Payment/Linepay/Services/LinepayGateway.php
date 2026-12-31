@@ -163,13 +163,13 @@ final class LinepayGateway extends AbstractPaymentGateway implements IGateway {
 			return;
 		}
 
-		$url   = \esc_url( $order->get_checkout_payment_url() );
-		$title = \esc_html__( 'LINE Pay 付款尚未完成（若剛完成付款，系統確認中，請稍後重新整理）', 'power_checkout' );
-		$link  = \esc_html__( '重新前往付款', 'power_checkout' );
-		$html  = <<<HTML
-		<section class="pc-linepay-pending"><p>{$title}</p><p><a class="button" href="{$url}">{$link}</a></p></section>
-		HTML;
-		echo \wp_kses_post( $html );
+		// 與綠界 / 藍新 / PAYUNi 相同的提示框與按鈕
+		\printf(
+			'<div class="woocommerce-info pc-linepay-pending">%1$s <a href="%2$s" class="button pay">%3$s</a></div>',
+			\esc_html__( '此訂單尚未完成付款。若剛完成付款，系統確認中，請稍後重新整理；如需重新付款或改用其他付款方式，請點選「前往付款」。', 'power_checkout' ),
+			\esc_url( $order->get_checkout_payment_url() ),
+			\esc_html__( '前往付款', 'power_checkout' )
+		);
 	}
 
 	/**

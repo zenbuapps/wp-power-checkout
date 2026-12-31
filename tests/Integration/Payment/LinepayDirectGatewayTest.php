@@ -265,4 +265,42 @@ final class LinepayDirectGatewayTest extends TestCase {
 		$this->setup_linepay( [ 'channel_secret' => '' ] );
 		$this->assertFalse( ( new LinepayGateway() )->is_available_for_currency( 'TWD' ) );
 	}
+
+	/** @return string 完成頁輸出 */
+	private function thankyou_html( int $order_id ): string {
+		\ob_start();
+		LinepayGateway::render_thankyou( $order_id );
+		return (string) \ob_get_clean();
+	}
+
+	/**
+	 * 未付款的完成頁：與其他金流相同的提示框與「前往付款」按鈕（issue #249）
+	 *
+	 * @group happy
+	 */
+	public function test_完成頁未付款提示與其他金流一致(): void {
+		$order = $this->make_linepay_order();
+		$html  = $this->thankyou_html( $order->get_id() );
+
+		$this->assertMatchesRegularExpression( '#^<div class="woocommerce-info [^"]*">.+ <a href="[^"]+" class="button pay">前往付款</a></div>$#u', $html );
+		$this->assertStringContainsString( \esc_url( $order->get_checkout_payment_url() ), $html );
+		$this->assertStringContainsString( '若剛完成付款，系統確認中，請稍後重新整理', $html );
+	}
+
+	/**
+	 * 已付款、非 LINE Pay、不存在的訂單不顯示
+	 *
+	 * @group edge
+	 */
+	public function test_完成頁不需付款時不顯示提示(): void {
+		$paid = $this->make_linepay_order();
+		$paid->update_status( 'processing' );
+		$this->assertSame( '', $this->thankyou_html( $paid->get_id() ) );
+
+		$other = $this->make_linepay_order();
+		$other->set_payment_method( 'bacs' );
+		$other->save();
+		$this->assertSame( '', $this->thankyou_html( $other->get_id() ) );
+		$this->assertSame( '', $this->thankyou_html( 0 ) );
+	}
 }
