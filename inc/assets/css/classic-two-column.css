@@ -645,8 +645,19 @@ form.checkout.pc-tc-form.pc-tc-form--block {
 	border-radius: var(--pc-tc-radius-card);
 }
 
+/* 帶 ID 才蓋得過上方版面重設的 margin: 0 */
+.pc-tc-layout:not(#pc-tc-scope):not(#pc-tc-scope-2) #order_review_heading {
+	margin-bottom: 16px;
+}
+
+/* Astra 把標題和內容各畫半個框再接在一起，標題有間距後會斷開；摘要本身已有底色，不需要這個框 */
+.pc-tc-layout:not(#pc-tc-scope):not(#pc-tc-scope-2) #order_review_heading,
+.pc-tc-layout:not(#pc-tc-scope):not(#pc-tc-scope-2) #order_review {
+	padding: 0;
+	border: 0;
+}
+
 .pc-tc-layout #order_review_heading {
-	margin: 0 0 16px;
 	padding: 0;
 	font-size: 13px;
 	font-weight: 600;

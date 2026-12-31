@@ -38,6 +38,8 @@ final class CheckoutEnhancementSettingsDTOTest extends TestCase {
 	public function set_up(): void {
 		parent::set_up();
 		\delete_option( self::OPTION );
+		// 本檔驗證既有網站的預設值；新安裝的底色見 FreeShippingColorDefaultsTest
+		\update_option( \J7\PowerCheckout\Domains\Checkout\Services\FreeShippingColorDefaults::OPTION, 'no' );
 	}
 
 	public function tear_down(): void {

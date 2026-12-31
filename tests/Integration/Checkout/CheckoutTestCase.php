@@ -92,6 +92,8 @@ abstract class CheckoutTestCase extends TestCase {
 
 		$this->captured_logs = [];
 		\delete_option( self::SETTINGS_OPTION );
+		// 本檔驗證既有網站的預設值；新安裝的底色見 FreeShippingColorDefaultsTest
+		\update_option( \J7\PowerCheckout\Domains\Checkout\Services\FreeShippingColorDefaults::OPTION, 'no' );
 		$this->reset_countries_cache();
 		$this->reset_checkout_fields_cache();
 	}

@@ -65,6 +65,8 @@ final class CheckoutEnhancementSettingsTest extends TestCase {
 	public function set_up(): void {
 		parent::set_up();
 		\delete_option( self::OPTION );
+		// 本檔驗證既有網站的預設值；新安裝的底色見 FreeShippingColorDefaultsTest
+		\update_option( \J7\PowerCheckout\Domains\Checkout\Services\FreeShippingColorDefaults::OPTION, 'no' );
 		// 讓每個測試重新建立 REST server，避免路由 / 請求狀態殘留
 		$GLOBALS['wp_rest_server'] = null;
 	}

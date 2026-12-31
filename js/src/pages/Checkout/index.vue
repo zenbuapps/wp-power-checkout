@@ -33,7 +33,7 @@ const { isPending, data } = useQuery({
 
 const formRef = ref<FormInstance>()
 
-// 表單資料（預設值對齊 CheckoutEnhancementSettingsDTO::DEFAULTS）
+// 表單資料（初始值；實際預設值依新／既有站由後端決定，見 CheckoutEnhancementSettingsDTO::get_defaults()）
 const form = reactive<TCheckoutEnhancementSettings>({
 	checkout_two_column: 'yes',
 	last_name_first: 'no',

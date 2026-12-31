@@ -42,6 +42,9 @@ final class FreeShippingHintService {
 	/** @var string 傳統提示列 CSS class */
 	private const ROW_CLASS = 'pc-free-shipping-hint';
 
+	/** @var string 傳統購物車提示列樣式 handle */
+	public const CART_STYLE_HANDLE = 'pc-free-shipping-hint-cart';
+
 	/** @var string 色碼格式 */
 	private const COLOR_PATTERN = '/^#[0-9a-fA-F]{6}$/D';
 
@@ -57,6 +60,7 @@ final class FreeShippingHintService {
 		\add_action( 'woocommerce_cart_totals_before_shipping', [ __CLASS__, 'render_row' ] );
 		\add_action( 'woocommerce_review_order_before_shipping', [ __CLASS__, 'render_row' ] );
 		\add_action( 'wp_enqueue_scripts', [ __CLASS__, 'enqueue_block_assets' ], 20 );
+		\add_action( 'wp_enqueue_scripts', [ __CLASS__, 'enqueue_cart_style' ], 20 );
 
 		if ( \did_action( 'woocommerce_blocks_loaded' ) ) {
 			self::register_store_api();
@@ -85,12 +89,32 @@ final class FreeShippingHintService {
 			// phpcs:disable WordPress.Security.EscapeOutput.HeredocOutputNotEscaped -- 各值已於上方 esc_attr / esc_html
 			echo <<<HTML
 			<tr class="{$class}">
-				<td colspan="2" style="background-color:{$bg_color};color:{$text_color};text-align:center;">{$text}</td>
+				<td colspan="2" style="background-color:{$bg_color};color:{$text_color};text-align:center !important;">{$text}</td>
 			</tr>
 			HTML;
 			// phpcs:enable WordPress.Security.EscapeOutput.HeredocOutputNotEscaped
 		} catch ( \Throwable $e ) {
 			Plugin::logger( "FreeShippingHintService::render_row 失敗：{$e->getMessage()}", 'error' );
+		}
+	}
+
+	/**
+	 * 傳統購物車：拿掉手機版表格在提示列前面加的「欄位名稱：」
+	 *
+	 * WooCommerce 手機版以 td::before 印出 data-title + 冒號；提示列沒有欄位名稱，只會剩下冒號（issue #251）。
+	 *
+	 * @return void
+	 */
+	public static function enqueue_cart_style(): void {
+		try {
+			if ( !CheckoutEnhancementSettingsDTO::is_on( self::SETTING_KEY ) || !\is_cart() ) {
+				return;
+			}
+			\wp_register_style( self::CART_STYLE_HANDLE, false, [], Plugin::$version );
+			\wp_enqueue_style( self::CART_STYLE_HANDLE );
+			\wp_add_inline_style( self::CART_STYLE_HANDLE, 'tr.' . self::ROW_CLASS . '>td::before{content:none!important}' );
+		} catch ( \Throwable $e ) {
+			Plugin::logger( "FreeShippingHintService::enqueue_cart_style 失敗：{$e->getMessage()}", 'error' );
 		}
 	}
 
@@ -268,7 +292,7 @@ final class FreeShippingHintService {
 	 */
 	private static function color( string $key ): string {
 		$value = CheckoutEnhancementSettingsDTO::get_string( $key );
-		return 1 === \preg_match( self::COLOR_PATTERN, $value ) ? $value : CheckoutEnhancementSettingsDTO::DEFAULTS[ $key ];
+		return 1 === \preg_match( self::COLOR_PATTERN, $value ) ? $value : CheckoutEnhancementSettingsDTO::get_defaults()[ $key ];
 	}
 
 	/**
