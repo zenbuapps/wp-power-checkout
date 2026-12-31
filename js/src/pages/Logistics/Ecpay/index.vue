@@ -327,6 +327,8 @@ const rules = computed<FormRules<TFormData>>(() => {
 				<TrimmedInput
 					v-model="form.b2c_hash_key"
 					:disabled="isTestMode"
+					type="password"
+					show-password
 					clearable
 				/>
 			</el-form-item>
@@ -339,6 +341,8 @@ const rules = computed<FormRules<TFormData>>(() => {
 				<TrimmedInput
 					v-model="form.b2c_hash_iv"
 					:disabled="isTestMode"
+					type="password"
+					show-password
 					clearable
 				/>
 			</el-form-item>
@@ -370,6 +374,8 @@ const rules = computed<FormRules<TFormData>>(() => {
 				<TrimmedInput
 					v-model="form.c2c_hash_key"
 					:disabled="isTestMode"
+					type="password"
+					show-password
 					clearable
 				/>
 			</el-form-item>
@@ -382,6 +388,8 @@ const rules = computed<FormRules<TFormData>>(() => {
 				<TrimmedInput
 					v-model="form.c2c_hash_iv"
 					:disabled="isTestMode"
+					type="password"
+					show-password
 					clearable
 				/>
 			</el-form-item>

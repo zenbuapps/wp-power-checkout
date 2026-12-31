@@ -248,7 +248,13 @@ const rules = computed<FormRules<TFormData>>(() => {
 					</el-tooltip>
 				</span>
 			</template>
-			<TrimmedInput v-model="form.apicode" :disabled="isTestMode" clearable />
+			<TrimmedInput
+				v-model="form.apicode"
+				:disabled="isTestMode"
+				type="password"
+				show-password
+				clearable
+			/>
 		</el-form-item>
 
 		<el-form-item class="[&_.el-form-item\_\_content]:justify-center">

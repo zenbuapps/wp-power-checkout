@@ -240,7 +240,11 @@ const webhookEvents = [
             <el-input v-model="form.title" clearable />
         </el-form-item>
         <el-form-item prop="description" label="描述">
-            <el-input v-model="form.description" clearable />
+            <el-input
+                v-model="form.description"
+                type="textarea"
+                :autosize="{ minRows: 2, maxRows: 6 }"
+            />
         </el-form-item>
 
         <el-form-item prop="order_button_text" label="結帳按鈕文字">
@@ -404,11 +408,23 @@ const webhookEvents = [
         </el-form-item>
 
         <el-form-item :required="!isTestMode" prop="apiKey" label="API Key">
-            <TrimmedInput v-model="form.apiKey" :disabled="isTestMode" clearable />
+            <TrimmedInput
+                v-model="form.apiKey"
+                :disabled="isTestMode"
+                type="password"
+                show-password
+                clearable
+            />
         </el-form-item>
 
         <el-form-item :required="!isTestMode" prop="clientKey" label="Client Key">
-            <TrimmedInput v-model="form.clientKey" :disabled="isTestMode" clearable />
+            <TrimmedInput
+                v-model="form.clientKey"
+                :disabled="isTestMode"
+                type="password"
+                show-password
+                clearable
+            />
         </el-form-item>
 
         <el-form-item
@@ -416,7 +432,12 @@ const webhookEvents = [
                 prop="signKey"
                 label="Sign Key"
         >
-            <TrimmedInput v-model="form.signKey" clearable />
+            <TrimmedInput
+                v-model="form.signKey"
+                type="password"
+                show-password
+                clearable
+            />
         </el-form-item>
 
         <el-form-item label="通知網址（Webhook）">
@@ -481,7 +502,7 @@ const webhookEvents = [
                         :key="period"
                         :label="period"
                 >
-                    {{ period }}
+                    {{ period === '0' ? '不分期' : `${period} 期` }}
                 </el-checkbox>
             </el-checkbox-group>
         </el-form-item>
@@ -501,7 +522,7 @@ const webhookEvents = [
                         :key="period"
                         :label="period"
                 >
-                    {{ period }}
+                    {{ period === '0' ? '不分期' : `${period} 期` }}
                 </el-checkbox>
             </el-checkbox-group>
         </el-form-item>

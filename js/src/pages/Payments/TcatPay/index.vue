@@ -177,29 +177,51 @@ const rules = reactive<FormRules<TFormData>>({
 			<el-input v-model="form.title" clearable />
 		</el-form-item>
 		<el-form-item prop="description" label="描述">
-			<el-input v-model="form.description" clearable />
+			<el-input
+				v-model="form.description"
+				type="textarea"
+				:autosize="{ minRows: 2, maxRows: 6 }"
+			/>
 		</el-form-item>
 		<el-form-item prop="order_button_text" label="結帳按鈕文字">
 			<el-input v-model="form.order_button_text" clearable />
 		</el-form-item>
 
-		<el-form-item prop="min_amount" label="最小金額限制">
+		<el-form-item prop="min_amount">
+			<template #label>
+				<span class="flex gap-x-2 items-center">
+					<span>最小金額限制</span>
+					<el-tooltip content="低於此金額，無法使用此付款方式，輸入 0 則不限制" placement="top">
+						<el-icon><InfoFilled /></el-icon>
+					</el-tooltip>
+				</span>
+			</template>
 			<el-input-number
 				v-model="form.min_amount"
 				step="1000"
 				:min="0"
 				:max="10000000"
+				align="right"
 				class="w-full"
 			>
 				<template #suffix><span>NT$</span></template>
 			</el-input-number>
 		</el-form-item>
-		<el-form-item prop="max_amount" label="最大金額限制">
+		<el-form-item prop="max_amount">
+			<template #label>
+				<span class="flex gap-x-2 items-center">
+					<span>最大金額限制</span>
+					<el-tooltip content="超過此金額，無法使用此付款方式，輸入 0 則不限制（仍受下方各付款方式的單筆上限限制）" placement="top">
+						<el-icon><InfoFilled /></el-icon>
+					</el-tooltip>
+				</span>
+			</template>
 			<el-input-number
 				v-model="form.max_amount"
 				step="1000"
 				:min="0"
 				:max="10000000"
+				align="right"
 				class="w-full"
 			>
 				<template #suffix><span>NT$</span></template>
@@ -231,7 +253,15 @@ const rules = reactive<FormRules<TFormData>>({
 					</el-tooltip>
 				</span>
 			</template>
-			<el-input-number v-model="form.expire_days" :min="1" :max="30" />
+			<el-input-number
+				v-model="form.expire_days"
+				:min="1"
+				:max="30"
+				align="right"
+				class="w-full"
+			>
+				<template #suffix><span>天</span></template>
+			</el-input-number>
 		</el-form-item>
 
 		<el-form-item prop="max_amount_credit" label="信用卡單筆上限">

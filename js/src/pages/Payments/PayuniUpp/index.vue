@@ -169,7 +169,11 @@ const rules = reactive<FormRules<TFormData>>({
 			<el-input v-model="form.title" clearable />
 		</el-form-item>
 		<el-form-item prop="description" label="描述">
-			<el-input v-model="form.description" clearable />
+			<el-input
+				v-model="form.description"
+				type="textarea"
+				:autosize="{ minRows: 2, maxRows: 6 }"
+			/>
 		</el-form-item>
 
 		<el-form-item prop="order_button_text" label="結帳按鈕文字">
@@ -308,6 +312,8 @@ const rules = reactive<FormRules<TFormData>>({
 				:placeholder="
 					isTestMode ? '測試模式可填 PAYUNi 沙盒帳號；留空只能跑本機模擬' : ''
 				"
+				type="password"
+				show-password
 				clearable
 			/>
 		</el-form-item>
@@ -318,6 +324,8 @@ const rules = reactive<FormRules<TFormData>>({
 				:placeholder="
 					isTestMode ? '測試模式可填 PAYUNi 沙盒帳號；留空只能跑本機模擬' : ''
 				"
+				type="password"
+				show-password
 				clearable
 			/>
 		</el-form-item>

@@ -131,7 +131,11 @@ const rules = reactive<FormRules<TFormData>>({
 			<el-input v-model="form.title" clearable />
 		</el-form-item>
 		<el-form-item prop="description" label="描述">
-			<el-input v-model="form.description" clearable />
+			<el-input
+				v-model="form.description"
+				type="textarea"
+				:autosize="{ minRows: 2, maxRows: 6 }"
+			/>
 		</el-form-item>
 
 		<el-form-item prop="auto_issue_order_statuses">
@@ -249,7 +253,13 @@ const rules = reactive<FormRules<TFormData>>({
 		</el-form-item>
 
 		<el-form-item :required="!isTestMode" prop="app_key" label="App Key">
-			<TrimmedInput v-model="form.app_key" :disabled="isTestMode" clearable />
+			<TrimmedInput
+				v-model="form.app_key"
+				:disabled="isTestMode"
+				type="password"
+				show-password
+				clearable
+			/>
 		</el-form-item>
 
 		<el-form-item class="[&_.el-form-item\_\_content]:justify-center">

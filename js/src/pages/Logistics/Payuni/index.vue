@@ -381,6 +381,8 @@ const rules = computed<FormRules<TFormData>>(() => {
 				:placeholder="
 					isTestMode ? '測試模式可填 PAYUNi 沙盒帳號；留空只能跑本機模擬' : ''
 				"
+				type="password"
+				show-password
 				clearable
 			/>
 		</el-form-item>
@@ -391,6 +393,8 @@ const rules = computed<FormRules<TFormData>>(() => {
 				:placeholder="
 					isTestMode ? '測試模式可填 PAYUNi 沙盒帳號；留空只能跑本機模擬' : ''
 				"
+				type="password"
+				show-password
 				clearable
 			/>
 		</el-form-item>
