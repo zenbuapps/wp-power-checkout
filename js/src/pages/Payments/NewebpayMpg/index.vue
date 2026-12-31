@@ -200,7 +200,11 @@ const rules = reactive<FormRules<TFormData>>({
 			<el-input v-model="form.title" clearable />
 		</el-form-item>
 		<el-form-item prop="description" label="描述">
-			<el-input v-model="form.description" clearable />
+			<el-input
+				v-model="form.description"
+				type="textarea"
+				:autosize="{ minRows: 2, maxRows: 6 }"
+			/>
 		</el-form-item>
 
 		<el-form-item prop="orderButtonText" label="結帳按鈕文字">
@@ -365,11 +369,23 @@ const rules = reactive<FormRules<TFormData>>({
 		</el-form-item>
 
 		<el-form-item :required="!isTestMode" prop="hashKey" label="HashKey">
-			<TrimmedInput v-model="form.hashKey" :disabled="isTestMode" clearable />
+			<TrimmedInput
+				v-model="form.hashKey"
+				:disabled="isTestMode"
+				type="password"
+				show-password
+				clearable
+			/>
 		</el-form-item>
 
 		<el-form-item :required="!isTestMode" prop="hashIv" label="HashIV">
-			<TrimmedInput v-model="form.hashIv" :disabled="isTestMode" clearable />
+			<TrimmedInput
+				v-model="form.hashIv"
+				:disabled="isTestMode"
+				type="password"
+				show-password
+				clearable
+			/>
 		</el-form-item>
 
 		<el-divider>付款方式</el-divider>

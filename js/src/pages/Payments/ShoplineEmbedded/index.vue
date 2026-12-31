@@ -120,7 +120,11 @@ const rules = reactive<FormRules<TFormData>>({
 			<el-input v-model="form.title" clearable />
 		</el-form-item>
 		<el-form-item prop="description" label="描述">
-			<el-input v-model="form.description" clearable />
+			<el-input
+				v-model="form.description"
+				type="textarea"
+				:autosize="{ minRows: 2, maxRows: 6 }"
+			/>
 		</el-form-item>
 		<el-form-item prop="order_button_text" label="結帳按鈕文字">
 			<el-input v-model="form.order_button_text" clearable />

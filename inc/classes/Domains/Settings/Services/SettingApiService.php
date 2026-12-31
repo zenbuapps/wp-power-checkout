@@ -18,6 +18,7 @@ use J7\PowerCheckout\Domains\Payment\Shared\Interfaces\IPaymentProvider;
 use J7\PowerCheckout\Domains\Payment\Linepay\Managers\WoompCompat;
 use J7\PowerCheckout\Domains\Payment\Linepay\Services\LinepayGateway;
 use J7\PowerCheckout\Domains\Payment\Shared\Utils\GatewayUtils;
+use J7\PowerCheckout\Plugin;
 use J7\PowerCheckout\Shared\Utils\ProviderUtils;
 use J7\PowerCheckout\Shared\Utils\StrHelper;
 use J7\WpUtils\Classes\ApiBase;
@@ -190,9 +191,39 @@ final class SettingApiService extends ApiBase {
 	}
 
 	/**
-	 * 停用中的供應商補上「要貼到物流後台的通知網址」（issue #138）
+	 * 停用中且沒存過名稱 / 描述的供應商，補上與啟用後相同的預設文字（issue #250）
 	 *
-	 * 網址只跟站台網址有關，商家啟用前就要拿得到。只補這個唯讀欄位、不合併其他預設值，
+	 * 只補這兩個欄位：金鑰、模式等預設值可能是測試用資料，不可帶進設定頁。
+	 * 已存過的值（包含空字串）優先，也不寫回 wp_options。
+	 *
+	 * @param string               $provider_id     provider id
+	 * @param array<string, mixed> $stored_settings 已儲存的設定
+	 * @return array<string, mixed>
+	 */
+	private static function with_default_texts( string $provider_id, array $stored_settings ): array {
+		if ( isset( $stored_settings['title'], $stored_settings['description'] ) ) {
+			return $stored_settings;
+		}
+		try {
+			$dto = ProviderRegister::get_registered_provider_dtos()[ $provider_id ]
+			?? ReceiptProviderRegister::get_registered_provider_dtos()[ $provider_id ]
+			?? LogisticsProviderRegister::get_registered_provider_dtos()[ $provider_id ]
+			?? null;
+		} catch ( \Throwable $e ) {
+			// 只是預設文字，不可讓設定頁打不開
+			Plugin::logger( "取得 {$provider_id} 預設名稱失敗：{$e->getMessage()}", 'error' );
+			return $stored_settings;
+		}
+		return null === $dto ? $stored_settings : $stored_settings + [
+			'title'       => $dto->title,
+			'description' => $dto->description,
+		];
+	}
+
+	/**
+	 * 停用中的供應商補上預設名稱 / 描述，以及「要貼到物流後台的通知網址」（issue #138、#250）
+	 *
+	 * 網址只跟站台網址有關，商家啟用前就要拿得到。只補這些欄位、不合併其他預設值，
 	 * 也不寫回 wp_options；已自訂的網址優先。
 	 *
 	 * @param string               $provider_id     provider id
@@ -200,6 +231,7 @@ final class SettingApiService extends ApiBase {
 	 * @return array<string, mixed>
 	 */
 	private static function with_notify_url( string $provider_id, array $stored_settings ): array {
+		$stored_settings = self::with_default_texts( $provider_id, $stored_settings );
 		if ( SfExpressProvider::ID === $provider_id ) {
 			$stored_settings['track_push_url'] = SfTrackPushCallback::url();
 		}

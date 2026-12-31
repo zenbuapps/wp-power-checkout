@@ -18,6 +18,7 @@
  * 特性：
  *  - 透過 defineModel() 雙向綁定 v-model
  *  - inheritAttrs: false + v-bind="$attrs" 透傳所有 el-input prop
+ *  - type="password" 的欄位（金鑰）不讓瀏覽器自動填入登入密碼
  *  - slot 透傳 prefix / suffix / prepend / append
  */
 import { useAttrs } from 'vue'
@@ -48,7 +49,9 @@ const handleBlur = (event: FocusEvent): void => {
 </script>
 
 <template>
+    <!-- 密碼型欄位標成「新密碼」：Chrome 對 current-password / off 仍會填入後台登入密碼 -->
     <el-input
+        :autocomplete="$attrs.type === 'password' ? 'new-password' : 'off'"
         v-bind="$attrs"
         v-model="modelValue"
         @blur="handleBlur"

@@ -78,14 +78,16 @@ final class SettingApiDisabledNotifyUrlTest extends TestCase {
 		$this->assertSame( 'https://example.com/custom', $this->read( 'payuni_logistics' )['notify_url'] );
 	}
 
-	/** 其他供應商停用時的回應內容不變 */
-	public function test_其他供應商停用時只回傳已儲存設定(): void {
+	/** 其他供應商停用時只補預設名稱與描述（issue #250），不帶其他預設值 */
+	public function test_其他供應商停用時只補名稱與描述(): void {
 		$stored = [
 			'enabled' => 'no',
 			'company' => 'X',
 		];
 		\update_option( 'woocommerce_hct_logistics_settings', $stored );
 
-		$this->assertSame( $stored, $this->read( 'hct_logistics' ) );
+		$data = $this->read( 'hct_logistics' );
+		$this->assertSame( [ 'enabled', 'company', 'title', 'description' ], \array_keys( $data ) );
+		$this->assertSame( $stored, \array_intersect_key( $data, $stored ) );
 	}
 }
