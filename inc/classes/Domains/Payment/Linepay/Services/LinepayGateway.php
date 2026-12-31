@@ -16,10 +16,12 @@ use J7\PowerCheckout\Domains\Payment\Linepay\Shared\Enums\LinepayConfirmResult;
 use J7\PowerCheckout\Domains\Payment\Linepay\Shared\Enums\LinepayReturnCode;
 use J7\PowerCheckout\Domains\Payment\Linepay\Shared\Exceptions\LinepayApiException;
 use J7\PowerCheckout\Domains\Payment\Linepay\Shared\Helpers\LinepayMetaKeys;
+use J7\PowerCheckout\Domains\Payment\Linepay\Shared\Helpers\LinepayOrderDetail;
 use J7\PowerCheckout\Domains\Payment\Linepay\Shared\Helpers\LinepayOrderId;
 use J7\PowerCheckout\Domains\Payment\Shared\Abstracts\AbstractPaymentGateway;
 use J7\PowerCheckout\Domains\Payment\Shared\DTOs\PaymentCapabilitiesDTO;
 use J7\PowerCheckout\Domains\Payment\Shared\DTOs\ProviderMetaDTO;
+use J7\PowerCheckout\Domains\Payment\Shared\Services\OrderDetailView;
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\OrderCreationStrategy;
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\PaymentMode;
 use J7\PowerCheckout\Domains\Payment\Shared\Enums\WebhookOutcome;
@@ -29,7 +31,6 @@ use J7\PowerCheckout\Domains\Payment\Shared\Utils\GatewayUtils;
 use J7\PowerCheckout\Plugin;
 use J7\PowerCheckout\Shared\Errors\ErrorCode;
 use J7\PowerCheckout\Shared\Errors\NormalizedError;
-use J7\WpUtils\Classes\WP;
 
 /**
  * LINE Pay 直連付款閘道 `linepay`（Online API v4，商家自有 Channel ID / Secret）
@@ -182,17 +183,8 @@ final class LinepayGateway extends AbstractPaymentGateway implements IGateway {
 		if ( self::ID !== $order->get_payment_method() ) {
 			return;
 		}
-		$meta = new LinepayMetaKeys( $order );
-		if ( $meta->get_payment_detail() ) {
-			echo WP::array_to_html( $meta->get_payment_detail(), [ 'title' => 'LINE Pay 付款明細' ] ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
-		}
-		$refunds = [];
-		foreach ( $meta->get_refund_detail() as $index => $record ) {
-			$refunds[ '#' . ( $index + 1 ) ] = $record;
-		}
-		if ( $refunds ) {
-			echo WP::array_to_html( $refunds, [ 'title' => 'LINE Pay 退款紀錄' ] ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
-		}
+		OrderDetailView::render( \__( 'LINE Pay 付款明細', 'power_checkout' ), [ LinepayOrderDetail::payment_rows( $order ) ] );
+		OrderDetailView::render( \__( 'LINE Pay 退款紀錄', 'power_checkout' ), LinepayOrderDetail::refund_rows( $order ) );
 	}
 
 	// endregion

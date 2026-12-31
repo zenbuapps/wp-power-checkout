@@ -12,11 +12,13 @@ use J7\PowerCheckout\Domains\Payment\EcpayAIO\Http\DoActionClient;
 use J7\PowerCheckout\Domains\Payment\EcpayAIO\Managers\CreditRefundRouter;
 use J7\PowerCheckout\Domains\Payment\EcpayAIO\Shared\Helpers\AioBlocksIntegration;
 use J7\PowerCheckout\Domains\Payment\EcpayAIO\Shared\Helpers\EcpayMetaKeys;
+use J7\PowerCheckout\Domains\Payment\EcpayAIO\Shared\Helpers\EcpayPaymentDetail;
 use J7\PowerCheckout\Domains\Payment\EcpayAIO\Shared\Helpers\EcpayPaymentType;
 use J7\PowerCheckout\Domains\Payment\EcpayAIO\Shared\Helpers\TradeNo;
 use J7\PowerCheckout\Domains\Payment\Shared\Abstracts\AbstractPaymentGateway;
 use J7\PowerCheckout\Domains\Payment\Shared\Helpers\PaymentInfoResolver;
 use J7\PowerCheckout\Domains\Payment\Shared\Interfaces\IGateway;
+use J7\PowerCheckout\Domains\Payment\Shared\Services\OrderDetailView;
 use J7\PowerCheckout\Domains\Payment\Shared\Services\PaymentInfoView;
 use J7\PowerCheckout\Domains\Payment\Shared\Utils\GatewayUtils;
 use J7\PowerCheckout\Plugin;
@@ -257,7 +259,7 @@ final class AioRedirectGateway extends AbstractPaymentGateway implements IGatewa
 
 		$payment_detail = $meta_keys->get_payment_detail();
 		if ( $payment_detail ) {
-			echo WP::array_to_html( $payment_detail, [ 'title' => '綠界付款明細' ] );
+			OrderDetailView::render( \__( '綠界付款明細', 'power_checkout' ), [ EcpayPaymentDetail::to_rows( $payment_detail ) ] );
 		}
 	}
 
