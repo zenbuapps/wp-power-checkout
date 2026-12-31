@@ -1,8 +1,7 @@
 import { registerPaymentMethod } from '@woocommerce/blocks-registry'
+import { PaymentLabel } from './components/PaymentLabel'
 import { getSetting } from '@woocommerce/settings'
 import { decodeEntities } from '@wordpress/html-entities'
-
-import { PaymentLabel } from './components/PaymentLabel'
 
 const id = 'payuni_uni_embed'
 const settings = getSetting(`${id}_data`, {})
