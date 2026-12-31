@@ -13,6 +13,7 @@ use J7\PowerCheckout\Domains\Invoice\Shared\Helpers\MetaKeys;
 use J7\PowerCheckout\Domains\Invoice\Shared\Interfaces\IInvoiceService;
 use J7\PowerCheckout\Domains\Invoice\Shared\Interfaces\ISupportsAllowance;
 use J7\PowerCheckout\Domains\Invoice\Shared\Services\BlocksInvoiceIntegration;
+use J7\PowerCheckout\Domains\Invoice\Shared\Services\CheckoutInvoicePlaceholder;
 use J7\PowerCheckout\Domains\Invoice\Shared\Services\ClassicCheckoutInvoiceValidation;
 use J7\PowerCheckout\Domains\Invoice\Shared\Services\InvoiceApiService;
 use J7\PowerCheckout\Domains\Invoice\Shared\Services\InvoiceFailureDefaults;
@@ -92,6 +93,9 @@ final class ProviderRegister {
 					'label' => '發票資料',
 				]
 				) )->register();
+
+			// 傳統結帳發票按鈕的預留位置
+			CheckoutInvoicePlaceholder::register_hooks();
 		}
 	}
 
@@ -520,24 +524,54 @@ final class ProviderRegister {
 	}
 
 	/**
-	 * 結帳未填發票資料時，各啟用中服務商的開立方式說明。
+	 * 結帳未填發票資料時，客人會收到什麼（給客人看的一句話；沒有啟用中的服務商則為空陣列）
+	 *
+	 * 各服務商沒有發票資料時實際開立的類型（各自的 issue 參數 DTO）：
+	 * - 光貿：無載具的電子發票，帶買方 Email，由光貿寄通知
+	 * - 綠界：綠界雲端載具（官方文件未說明會寄通知，不承諾 Email）
+	 * - ezPay：ezPay 雲端載具，寄到買方 Email
+	 * - PayNow：紙本發票，不寄送
 	 *
 	 * @return list<string>
 	 */
 	public static function get_checkout_defaults(): array {
-		$descriptions = [
-			AmegoProvider::ID         => \__( '光貿：沿用訂單基本資料', 'power_checkout' ),
-			EcpayInvoiceProvider::ID  => \__( '綠界：個人雲端載具', 'power_checkout' ),
-			EzpayInvoiceProvider::ID  => \__( 'ezPay：B2C 雲端載具', 'power_checkout' ),
-			PaynowInvoiceProvider::ID => \__( 'PayNow：B2C 紙本發票', 'power_checkout' ),
+		$electronic = \__( '個人電子發票', 'power_checkout' );
+		$cloud      = \__( '個人雲端發票', 'power_checkout' );
+		$paper      = \__( '個人紙本發票', 'power_checkout' );
+
+		/** @var array<string, array{0: string, 1: bool}> $results 服務商 id => [ 發票類型, 是否寄 Email ] */
+		$results = [
+			AmegoProvider::ID         => [ $electronic, true ],
+			EcpayInvoiceProvider::ID  => [ $cloud, false ],
+			EzpayInvoiceProvider::ID  => [ $cloud, true ],
+			PaynowInvoiceProvider::ID => [ $paper, false ],
 		];
-		$defaults     = [];
-		foreach ($descriptions as $id => $description) {
-			if (ProviderUtils::get_provider( $id ) instanceof IInvoiceService) {
-				$defaults[] = $description;
-			}
+		$enabled = \array_filter(
+			$results,
+			static fn( string $id ): bool => ProviderUtils::get_provider( $id ) instanceof IInvoiceService,
+			\ARRAY_FILTER_USE_KEY
+		);
+		if (!$enabled) {
+			return [];
 		}
-		return $defaults;
+
+		$types = \array_values( \array_unique( \array_column( $enabled, 0 ) ) );
+		if (\in_array( $electronic, $types, true )) {
+			// 雲端發票也是電子發票，不並列
+			$types = \array_values( \array_diff( $types, [ $cloud ] ) );
+		}
+		$type = \implode( \__( '或', 'power_checkout' ), $types );
+
+		// 每一家都會寄才寫 Email
+		$is_emailed = !\in_array( false, \array_column( $enabled, 1 ), true );
+
+		return [
+			$is_emailed
+				/* translators: %s: 發票類型，例：個人電子發票 */
+				? \sprintf( \__( '沒填的話，會開立%s，並寄到你的 Email。', 'power_checkout' ), $type )
+				/* translators: %s: 發票類型，例：個人雲端發票 */
+				: \sprintf( \__( '沒填的話，會開立%s。', 'power_checkout' ), $type ),
+		];
 	}
 
 	/** @return array<string> 取得渲染的 ids */

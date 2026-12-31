@@ -858,6 +858,8 @@ Citizen certificate (`moica`): MOF format is 2 uppercase letters + 14 digits; **
 
 Amego cloud invoice (`CarrierType=amego`): `CarrierId1/2` = billing email, else `a` + Taiwan mobile (https://invoice.amego.tw/api_doc/ `CarrierType`), neither → `VALIDATION` + order note, no request (issue #183). The mobile goes into the carrier even with「只傳開立發票必要欄位」on, because the carrier id is mandatory; Amego sends no notification mail in that case (no `BuyerEmailAddress`)
 
+What a customer gets without filling in the form is `Invoice\ProviderRegister::get_checkout_defaults()`: one full customer-facing sentence (no provider names, no「B2C」), printed as-is by classic and Blocks. Email is mentioned only when every enabled provider sends it. When a provider's no-data behaviour changes, update the table there
+
 `InvoiceParams::create()` treats `''` for `invoiceType` / `individual` as "not specified" (Blocks checkout stores every key, unused ones as `''`).
 
 ## Invoice Issue Failure (shared by all invoice providers; issue #150)

@@ -2,14 +2,15 @@
 import { Tickets } from '@element-plus/icons-vue'
 import { useMutation } from '@tanstack/vue-query'
 import { ElMessageBox } from 'element-plus'
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 
 import apiClient from '@/api'
 import { resolveErrorMessage, getNormalizedError } from '@/utils/error-code'
 
 import { EIndividual, EInvoiceType, individuals } from './Shared/constants'
 import { notifyAndReload, notifyIfSilent } from './Shared/feedback'
-import { getSavedForm } from './Shared/form'
+import { getSavedForm, saveDraft } from './Shared/form'
+import type { TFormData } from './Shared/types'
 import Steps from './Steps/index.vue'
 
 import { appData, isAdmin, MAPPER } from './index'
@@ -22,6 +23,21 @@ const handleBeforeClose = (done: () => void) => {
 	if (!isIssuing.value) done()
 }
 const savedForm = ref(isAdmin ? null : getSavedForm())
+
+// 結帳頁按「儲存」
+const handleSaved = (form: TFormData) => {
+	savedForm.value = form
+	saveDraft(form)
+}
+
+// 按上一頁回到結帳頁時，瀏覽器可能在掛載之後才還原欄位內容，還原後再讀一次
+onMounted(() => {
+	if (isAdmin) return
+	window.addEventListener('pageshow', () => {
+		savedForm.value = getSavedForm()
+	})
+})
+
 const checkoutDefaults = appData?.checkout_defaults ?? []
 const hasProviders = Boolean(appData?.invoice_providers?.length)
 
@@ -181,8 +197,7 @@ const handleCancel = async () => {
 				{{ MAPPER.ISSUE_INVOICE }}
 			</el-button>
 			<p v-if="checkoutDefaults.length" class="pc-invoice-defaults">
-				若未填寫，符合商家的開立條件時，將依下列方式開立：
-				{{ checkoutDefaults.join('；') }}。
+				{{ checkoutDefaults.join('') }}
 			</p>
 		</template>
 	</div>
@@ -196,10 +211,11 @@ const handleCancel = async () => {
 		:z-index="999999"
 		:before-close="handleBeforeClose"
 		class="p-4 sm:p-8"
+		:class="{ 'pc-invoice-dialog-checkout': !isAdmin }"
 	>
 		<Steps
 			:dialog-visible="dialogVisible"
-			@saved="savedForm = $event"
+			@saved="handleSaved"
 			@close="dialogVisible = false"
 			@pending="isIssuing = $event"
 		/>
@@ -213,7 +229,8 @@ const handleCancel = async () => {
 }
 </style>
 
-<style scoped>
+<!-- 不用 scoped：後端輸出的預留位置（CheckoutInvoicePlaceholder）要套到同一組樣式才會同高 -->
+<style>
 /*
  * #95：結帳頁「設定發票資訊」= 次要（外框）按鈕
  * 白底、1px #d1d5db 邊框、6px 圓角、深色字，hover / focus 邊框轉深色並有 focus ring；
@@ -254,7 +271,7 @@ const handleCancel = async () => {
 	box-shadow: var(--pc-tc-focus-ring, 0 0 0 3px rgba(26, 26, 26, 0.12));
 }
 
-.pc-invoice-summary {
+.pc-invoice-checkout .pc-invoice-summary {
 	display: grid;
 	grid-template-columns: auto minmax(0, 1fr) auto;
 	align-items: center;
@@ -265,23 +282,26 @@ const handleCancel = async () => {
 	background: var(--el-fill-color-light);
 }
 
-.pc-invoice-summary-icon {
+.pc-invoice-checkout .pc-invoice-summary-icon {
 	display: grid;
 	place-items: center;
 	width: 32px;
 	height: 32px;
 	border-radius: 8px;
-	background: var(--el-color-primary-light-9);
-	color: var(--el-color-primary);
+	background: #f3f4f6;
+	color: #1a1a1a;
 }
 
-.pc-invoice-summary-copy strong {
+.pc-invoice-checkout .pc-invoice-summary-copy strong {
+	/* 固定行高：摘要與按鈕狀態同高，重新整理後帶回資料時下方欄位不移動（#246） */
+	display: block;
+	line-height: 1.4;
 	font-size: 14px;
 	color: var(--el-text-color-primary);
 }
 
-.pc-invoice-summary-copy p,
-.pc-invoice-defaults {
+.pc-invoice-checkout .pc-invoice-summary-copy p,
+.pc-invoice-checkout .pc-invoice-defaults {
 	margin: 4px 0 0;
 	font-size: 13px;
 	line-height: 1.55;
@@ -289,14 +309,46 @@ const handleCancel = async () => {
 	overflow-wrap: anywhere;
 }
 
-.pc-invoice-defaults {
+.pc-invoice-checkout .pc-invoice-defaults {
 	margin-top: 8px;
 }
 
-.pc-invoice-summary-copy p {
+.pc-invoice-checkout .pc-invoice-summary-copy p {
 	display: flex;
 	flex-wrap: wrap;
 	gap: 0 12px;
+}
+
+/*
+ * #257：結帳頁的發票視窗用與付款方式卡片相同的黑白配色；後台「開立發票」視窗維持原色。
+ * Element Plus 的選項、步驟、輸入框與按鈕都由這組變數取色。
+ */
+.pc-invoice-dialog-checkout {
+	--el-color-primary: #1a1a1a;
+	--el-color-primary-light-3: #404040;
+	--el-color-primary-light-5: #8c8c8c;
+	--el-color-primary-light-7: #d1d5db;
+	--el-color-primary-light-8: #e5e7eb;
+	--el-color-primary-light-9: #f9fafb;
+	--el-color-primary-dark-2: #000;
+}
+
+.pc-invoice-dialog-checkout .pc-invoice-radio-grid .el-radio.is-bordered:hover {
+	border-color: #1a1a1a;
+}
+
+.pc-invoice-dialog-checkout
+	.pc-invoice-radio-grid
+	.el-radio.is-bordered.is-checked {
+	border-color: #1a1a1a;
+	background: #f9fafb;
+}
+
+.pc-invoice-dialog-checkout
+	.pc-invoice-radio-grid
+	.el-radio.is-bordered:has(.el-radio__original:focus-visible) {
+	outline: 2px solid #1a1a1a;
+	outline-offset: 2px;
 }
 </style>
 
