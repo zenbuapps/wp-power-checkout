@@ -392,7 +392,7 @@ Table wp_options_checkout_enhancement_settings {
   free_shipping_hint yes_no [not null, default: 'no', note: '差多少免運提示（購物車+結帳；傳統+區塊）']
   free_shipping_text_left varchar [not null, default: '再買 {price} 元即可享免運', note: '未達門檻文案，必須含 {price}']
   free_shipping_text_achieved varchar [not null, default: '已享免運', note: '已達門檻文案']
-  free_shipping_bg_color varchar [not null, default: '#d36f6f', note: '#RRGGBB']
+  free_shipping_bg_color varchar [not null, default: '#d36f6f', note: '#RRGGBB；新安裝預設 #b84a4a（對比 4.5:1 以上），既有站維持 #d36f6f']
   free_shipping_text_color varchar [not null, default: '#ffffff', note: '#RRGGBB']
   checkout_two_column yes_no [not null, default: 'yes', note: '新版兩欄式結帳頁（左欄欄位+付款方式、右欄訂單摘要+下單按鈕；僅傳統結帳，區塊結帳不變；關閉即舊版）。預設僅限新安裝（option 不存在）；既有站（option 存在缺此鍵 / 已有任何 provider 設定）視為 no']
 

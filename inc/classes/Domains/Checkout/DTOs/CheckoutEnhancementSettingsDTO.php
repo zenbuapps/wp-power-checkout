@@ -11,6 +11,7 @@ declare(strict_types=1);
 
 namespace J7\PowerCheckout\Domains\Checkout\DTOs;
 
+use J7\PowerCheckout\Domains\Checkout\Services\FreeShippingColorDefaults;
 use J7\PowerCheckout\Shared\Utils\ProviderUtils;
 use J7\PowerCheckout\Shared\Utils\StrHelper;
 
@@ -49,7 +50,7 @@ final class CheckoutEnhancementSettingsDTO {
 	/** @var string 未達門檻文案必須包含的金額佔位符 */
 	public const PRICE_PLACEHOLDER = '{price}';
 
-	/** @var array<string, string> 預設值（對齊 specs/erm.dbml 1.5.0；checkout_two_column 為 1.6.0 新增，預設 yes） */
+	/** @var array<string, string> 預設值（對齊 specs/erm.dbml 1.5.0；checkout_two_column 為 1.6.0 新增，預設 yes）；依站台狀態的有效預設值一律用 get_defaults() */
 	public const DEFAULTS = [
 		'last_name_first'             => 'no',
 		'tw_address'                  => 'no',
@@ -101,6 +102,8 @@ final class CheckoutEnhancementSettingsDTO {
 	 * 另見 TwoColumnLayoutService::resolve_default_for_existing_site()：既有站但從未存過結帳強化設定時，
 	 * 升級後第一次載入會明確寫入 no。
 	 *
+	 * 免運提示底色：新安裝用對比足夠的深色，既有站維持 DEFAULTS 的原底色（見 FreeShippingColorDefaults）。
+	 *
 	 * @return array<string, string> 預設值
 	 */
 	public static function get_defaults(): array {
@@ -108,6 +111,9 @@ final class CheckoutEnhancementSettingsDTO {
 		$raw      = \get_option( self::get_option_name(), null );
 		if ( \is_array( $raw ) && !\array_key_exists( self::TWO_COLUMN_KEY, $raw ) ) {
 			$defaults[ self::TWO_COLUMN_KEY ] = 'no';
+		}
+		if ( FreeShippingColorDefaults::is_new_install() ) {
+			$defaults['free_shipping_bg_color'] = FreeShippingColorDefaults::NEW_INSTALL_BG_COLOR;
 		}
 		return $defaults;
 	}
