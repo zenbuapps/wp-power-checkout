@@ -53,7 +53,6 @@ final class WC_HctLogisticsShipping extends \WC_Shipping_Method {
 		$this->init_settings();
 
 		$this->title        = (string) $this->get_option( 'title', \__( '新竹物流', 'power_checkout' ) );
-		$this->enabled      = (string) $this->get_option( 'enabled', 'yes' );
 		$this->cost         = (string) $this->get_option( 'cost', '0' );
 		$product_type       = (string) $this->get_option( 'product_type', HctProductType::NORMAL->value );
 		$this->product_type = null !== HctProductType::tryFrom( $product_type ) ? $product_type : HctProductType::NORMAL->value;
@@ -78,12 +77,6 @@ final class WC_HctLogisticsShipping extends \WC_Shipping_Method {
 		}
 
 		$this->instance_form_fields = [
-			'enabled'      => [
-				'title'   => \__( '啟用', 'power_checkout' ),
-				'type'    => 'checkbox',
-				'label'   => \__( '啟用新竹物流運送方式', 'power_checkout' ),
-				'default' => 'yes',
-			],
 			'title'        => [
 				'title'       => \__( '名稱', 'power_checkout' ),
 				'type'        => 'text',

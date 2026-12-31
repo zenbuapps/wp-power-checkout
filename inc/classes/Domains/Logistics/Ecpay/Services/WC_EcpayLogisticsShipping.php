@@ -64,10 +64,9 @@ final class WC_EcpayLogisticsShipping extends \WC_Shipping_Method {
 		$this->init_form_fields();
 		$this->init_settings();
 
-		// 從設定讀取（含啟用狀態與標題、固定運費）
-		$this->title   = (string) $this->get_option( 'title', \__( '綠界超商取貨 / 宅配', 'power_checkout' ) );
-		$this->enabled = (string) $this->get_option( 'enabled', 'yes' );
-		$this->cost    = (string) $this->get_option( 'cost', $this->cost );
+		// 從設定讀取（標題、固定運費；是否啟用由運送區域清單的開關決定）
+		$this->title = (string) $this->get_option( 'title', \__( '綠界超商取貨 / 宅配', 'power_checkout' ) );
+		$this->cost  = (string) $this->get_option( 'cost', $this->cost );
 
 		\add_action(
 			'woocommerce_update_options_shipping_' . $this->id,
@@ -76,26 +75,20 @@ final class WC_EcpayLogisticsShipping extends \WC_Shipping_Method {
 	}
 
 	/**
-	 * 後台運送方式設定欄位（最小切片：啟用 / 標題 / 固定運費）
+	 * 後台運送方式設定欄位（最小切片：標題 / 固定運費）
 	 *
 	 * @return void
 	 */
 	public function init_form_fields(): void {
 		$this->instance_form_fields = [
-			'enabled' => [
-				'title'   => \__( '啟用', 'power_checkout' ),
-				'type'    => 'checkbox',
-				'label'   => \__( '啟用綠界全方位物流運送方式', 'power_checkout' ),
-				'default' => 'yes',
-			],
-			'title'   => [
+			'title' => [
 				'title'       => \__( '名稱', 'power_checkout' ),
 				'type'        => 'text',
 				'description' => \__( '結帳頁顯示的運送方式名稱。', 'power_checkout' ),
 				'default'     => \__( '綠界超商取貨 / 宅配', 'power_checkout' ),
 				'desc_tip'    => true,
 			],
-			'cost'    => [
+			'cost' => [
 				'title'       => \__( '運費', 'power_checkout' ),
 				'type'        => 'text',
 				'description' => \__( '固定運費（新台幣），預設 0；本期不支援依重量 / 地區的級距運費。', 'power_checkout' ),

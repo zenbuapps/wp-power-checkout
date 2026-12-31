@@ -63,7 +63,7 @@ final class ProviderRegister {
 
 	/** 註冊 hooks @return void */
 	public static function register_hooks(): void {
-		// WC 運送方式（classic 結帳）— 不論啟用與否皆註冊類別，啟用狀態由運送方式自身設定控制
+		// WC 運送方式（classic 結帳）— 不論啟用與否皆註冊類別，啟用狀態由運送區域清單的開關控制
 		\add_filter( 'woocommerce_shipping_methods', [ __CLASS__, 'add_shipping_method' ] );
 		\add_action( 'woocommerce_checkout_create_order', [ __CLASS__, 'save_checkout_meta' ], 10, 2 );
 		// 物流「測試連線」ping（admin；不需任何物流已啟用，設定頁啟用前即可測試）

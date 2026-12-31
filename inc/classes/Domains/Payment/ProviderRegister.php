@@ -39,6 +39,8 @@ final class ProviderRegister {
 
 		\add_filter( 'woocommerce_payment_gateways', [ __CLASS__, 'add_method' ] );
 		\add_filter( 'option_woocommerce_gateway_order', [ __CLASS__, 'keep_slp_gateways_adjacent' ] );
+		Shared\Services\AddPaymentMethodPage::register_hooks();
+		Shared\Services\GatewaySettingsEntry::register_hooks();
 		\add_action( 'woocommerce_refund_created', [ __CLASS__, 'default_refund_reason' ], 10, 2 );
 		\add_action( 'woocommerce_order_refunded', [ __CLASS__, 'add_order_note__manual_refund' ], 100, 2 );
 		\add_action( 'admin_enqueue_scripts', [ __CLASS__, 'refund_script' ], 20 );

@@ -53,7 +53,6 @@ final class WC_KerrytjLogisticsShipping extends \WC_Shipping_Method {
 		$this->init_settings();
 
 		$this->title       = (string) $this->get_option( 'title', \__( '嘉里大榮', 'power_checkout' ) );
-		$this->enabled     = (string) $this->get_option( 'enabled', 'yes' );
 		$this->cost        = (string) $this->get_option( 'cost', '0' );
 		$temperature       = (string) $this->get_option( 'temperature', KerrytjTemperature::AMBIENT->value );
 		$this->temperature = null !== KerrytjTemperature::tryFrom( $temperature ) ? $temperature : KerrytjTemperature::AMBIENT->value;
@@ -78,12 +77,6 @@ final class WC_KerrytjLogisticsShipping extends \WC_Shipping_Method {
 		}
 
 		$this->instance_form_fields = [
-			'enabled'     => [
-				'title'   => \__( '啟用', 'power_checkout' ),
-				'type'    => 'checkbox',
-				'label'   => \__( '啟用嘉里大榮運送方式', 'power_checkout' ),
-				'default' => 'yes',
-			],
 			'title'       => [
 				'title'       => \__( '名稱', 'power_checkout' ),
 				'type'        => 'text',

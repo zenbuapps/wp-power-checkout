@@ -10,9 +10,10 @@ import MountRefundDialog from '@/external/RefundDialog/index'
 import MountRefundState from '@/external/RefundState/index'
 import MountShoplineEmbedded from '@/external/ShoplineEmbedded/index'
 import { isPowerCheckoutSettingsPage } from '@/utils/settings-mount'
+import { resolveInitialPath } from '@/utils/settings-route'
 
 import App from './App.vue'
-import router from './router'
+import router, { ROUTER_MAPPER } from './router'
 import 'element-plus/dist/index.css'
 import './index.css'
 
@@ -35,6 +36,11 @@ if (form && isPowerCheckoutSettingsPage(window.location.search)) {
 
 	// Mount Vue app
 	const app = createApp(App)
+	// 從 WooCommerce「付款」點「管理」進來時，直接開該金流的設定頁（issue #240）
+	const initialPath = resolveInitialPath(window.location.search, ROUTER_MAPPER)
+	if (initialPath) {
+		router.options.history.replace(initialPath)
+	}
 	app.use(router)
 	app.use(ElementPlus)
 

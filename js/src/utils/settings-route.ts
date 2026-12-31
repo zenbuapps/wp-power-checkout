@@ -50,3 +50,21 @@ export function resolveStatusProviderId(
 		Object.keys(mapper).find((providerId) => mapper[providerId] === path) ?? ''
 	return PROVIDERS_WITHOUT_STATUS.includes(id) ? '' : id
 }
+
+/**
+ * 設定 app 的起始頁：網址帶 section=<金流 id> 時直接開該金流的設定頁（issue #240）
+ *
+ * @param search location.search
+ * @param mapper ROUTER_MAPPER（provider id → 路由 path）
+ * @return 路由 path；沒帶、看不懂或不是金流時回傳空字串（維持預設首頁）
+ */
+export function resolveInitialPath(
+	search: string,
+	mapper: Readonly<Record<string, string>>
+): string {
+	const id = new URLSearchParams(search).get('section') ?? ''
+	const path = Object.prototype.hasOwnProperty.call(mapper, id)
+		? mapper[id]
+		: ''
+	return path.startsWith('/payments/') ? path : ''
+}
